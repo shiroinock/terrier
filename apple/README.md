@@ -1,0 +1,24 @@
+# apple/ — Mac・iPhone のアプリ
+
+- `TerrierKit/`: 2 つのアプリが共有する Swift Package(索引 `library.sqlite` の読み出し、manifest、置き場の解決、日時の整形)。外部の依存は無い(SQLite は OS のもの)。
+- `Terrier/`: Mac アプリ(SwiftUI。作っている途中)。サイドバー(受信箱・すべて・未視聴・視聴済み・アーカイブ・コレクションのツリー・タグ)、一覧、検索、資料の表示。
+- `TerrierTests/`: アプリの試験(画面の書き出しを含む)。
+- `Shortcuts/`: iPhone・Mac のショートカット。
+- `project.yml`: xcodegen の定義。`Terrier.xcodeproj` はコミットしない。
+
+## 作る・試験する
+
+Xcode(27.x)が要る。署名は ad-hoc(Sign to Run Locally)まで。Apple Developer のアカウントやプロビジョニングは使わない。
+
+```sh
+cd apple
+nix develop -c xcodegen generate                       # Terrier.xcodeproj を作る
+xcodebuild -project Terrier.xcodeproj -scheme Terrier -destination 'platform=macOS' build
+xcodebuild -project Terrier.xcodeproj -scheme Terrier -destination 'platform=macOS' test
+(cd TerrierKit && swift test)                          # Kit だけ。Nix の外(普通のシェル)で流す
+```
+
+- 置き場は、`$TERRIER_ROOT`、`~/.config/terrier/config.toml` の `root`、アプリで選んだ場所(⇧⌘O)の順で決める。既定は無い(本物の iCloud のフォルダを、うっかり読まないため)。iCloud コンテナの権限は Developer 署名を使うときに足すので、いまはパスで指定する。
+- 一覧と検索は、manifest の sha256 と合った `library.sqlite` を `~/Library/Caches/dev.shiroinock.terrier/` に写して開く(置き場の上の SQLite は直接開かない)。manifest の世代が変わると読み直す(5 秒ごとに見る)。
+- 画面の書き出し: `TEST_RUNNER_TERRIER_SNAPSHOT_DIR=<フォルダ> xcodebuild … test` で、見本の置き場(`TerrierKit/Tests/TerrierKitTests/Fixtures/library`、一時フォルダに写して使う)を描いた PNG が出る。画面収録の権限は使わない。
+- 見本の索引は、`sh TerrierKit/Tests/TerrierKitTests/Fixtures/make.sh`(CLI の `index build`)で作り直す。

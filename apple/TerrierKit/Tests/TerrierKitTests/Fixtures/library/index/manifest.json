@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "generation": 1,
+  "built_at": "2026-12-07T15:04:40Z",
+  "counts": {
+    "capture_failed": 1,
+    "collections": 2,
+    "conflicts": 0,
+    "items": 6
+  },
+  "files": {
+    "fulltext.sqlite": {
+      "sha256": "014de3e785d7a9a47edc0f432f0b955f0d74926a7d68a14ed64025cfd54bc209",
+      "bytes": 24576
+    },
+    "library.sqlite": {
+      "sha256": "7875fe06ba3c3e902007f4bc6a122454051f7afbe10c85767fe8f19f1e2dbcca",
+      "bytes": 81920
+    }
+  }
+}
