@@ -18,8 +18,8 @@ type Options struct {
 	Root     string // the library folder (the iCloud container's Documents)
 	LogFile  string // absolute path; outside iCloud
 	Path     string // PATH for the agent (where yt-dlp is); "" leaves it out
-	Interval int    // StartInterval seconds (design: 300)
-	Throttle int    // ThrottleInterval seconds (design: 30)
+	Interval int    // StartInterval seconds (300)
+	Throttle int    // ThrottleInterval seconds (30)
 }
 
 func esc(s string) string {

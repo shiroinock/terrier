@@ -284,7 +284,8 @@ func AttachmentsScript(dbPath, outDir, bucket string, w *os.File) error {
 	}
 	fmt.Fprintln(w, "#!/bin/sh")
 	fmt.Fprintln(w, "# nou のチェックアウトで流す(wrangler にログイン済みであること)")
-	fmt.Fprintln(w, "set -eu")
+	fmt.Fprintln(w, "set -u")
+	fmt.Fprintln(w, "failed=0")
 	for rows.Next() {
 		var key string
 		if err := rows.Scan(&key); err != nil {
@@ -296,9 +297,13 @@ func AttachmentsScript(dbPath, outDir, bucket string, w *os.File) error {
 			continue
 		}
 		fmt.Fprintf(w, "mkdir -p %s\n", shq(filepath.Dir(dst)))
-		fmt.Fprintf(w, "pnpm exec wrangler r2 object get %s --remote --file %s\n", shq(bucket+"/"+key), shq(dst))
+		fmt.Fprintf(w, "pnpm exec wrangler r2 object get %s --remote --file %s || { echo \"取れなかった: \"%s >&2; failed=1; }\n", shq(bucket+"/"+key), shq(dst), shq(key))
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	fmt.Fprintln(w, "exit $failed")
+	return nil
 }
 
 func mergeFeeds(path string, feeds any) error {

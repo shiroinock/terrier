@@ -31,8 +31,8 @@ type Options struct {
 	Root, StateDir, CacheDir string
 	Fetcher                  *capture.Fetcher
 	Now                      func() time.Time
-	MaxCaptures              int           // per run (design: 50)
-	PublishInterval          time.Duration // at most one index publish per interval (design: 5 min)
+	MaxCaptures              int           // per run (50)
+	PublishInterval          time.Duration // at most one index publish per interval (5 min)
 	Log                      io.Writer
 }
 
