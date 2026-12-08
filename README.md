@@ -70,6 +70,19 @@ terrier check       # 同じ id のファイル(衝突コピー)・壊れた fro
 - `collections` は ID か題で指す。見つからなければ警告を出し、`config/ingest.yaml` の `default_collection`(ID か題)があればそこに入れる。
 - yt-dlp は Nix のパッケージが wrapper で PATH に足す(`nix run` ・`nix build` したものはそのまま動く)。Nix を使わないときは PATH に yt-dlp を置くか `$TERRIER_YTDLP` で指す。
 
+### iPhone・Mac のショートカット
+
+`apple/Shortcuts/` に、共有シートから受付箱へ入れるショートカットの中身を置く。
+
+- `terrier-inbox.unsigned.plist`: ショートカットの中身(署名前。人が読める XML)。共有シートに出る(URL・Safari の Web ページ・テキスト)。入力から最初の URL を取り、メモを尋ね、`{"v":1,"url":…,"note":…,"source":"ios-shortcut","created":…}` の JSON を `<yyyyMMdd'T'HHmmss>-iphone-<乱数4桁>.json` で「ファイルを保存」し、「受付箱に入れた」と通知する。
+- `sign.sh`: `.unsigned.plist` を macOS の `shortcuts sign`(`anyone` モード)で署名して、配れる `terrier-inbox.shortcut` を作る。署名のとき Apple のサービスに繋がるので、人が流す。署名済みのファイルはリポジトリに入れない。
+- `sign.sh` で作った `terrier-inbox.shortcut` を、iPhone・Mac の Shortcuts アプリで開いて「ショートカットを追加」する。**そのあと 1 回だけ、「ファイルを保存」の保存先を `iCloud Drive/terrier/inbox`(置き場の `inbox/`)に選び直す**(保存先は端末ごとのブックマークで、配る側のファイルには入れられない)。「保存先を尋ねる」と「上書き」はオフのまま。
+- CLI の側は、このショートカットが書く形(タブ字下げ・`\/` に逃がした URL・空のメモ)と、1 行目が URL の `.txt` を、試験で確かめている(`cli/internal/inbox`・`cli/internal/ingest`)。
+
+ショートカットを自分で組むときは、上の JSON を保存する形にする。「ファイルを保存」のファイル名は何でもよい(`.json` で終わり、`.` で始まらず、重ならなければ。配るショートカットは日時と乱数 4 桁で重なりを避ける。Mac でも名前は `-iphone-` のまま)。URL が取れなかったときは、アラートを出して何も保存しない(URL の無いメモだけを入れたいときは、`terrier inbox add --note` ではなく JSON を手で置く)。
+
+**Mac の共有メニュー**: 同じショートカットで足りる。Mac の Shortcuts アプリで追加し、ショートカットの詳細で「共有シートに表示」をオンにする(`ActionExtension`。Safari・Chrome の「共有」メニューに出る)。Chrome の拡張は作らない。ターミナルからは `terrier inbox add <URL>` でもよい。
+
 ### launchd
 
 CLI は plist を作るところまでで、launchd には何も読み込ませない。

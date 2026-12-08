@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -78,7 +79,20 @@ func Parse(path string) (*Entry, error) {
 			e.Note = strings.TrimSpace(lines[1])
 		}
 	} else {
-		if err := json.Unmarshal(bytes.TrimPrefix(b, []byte("\ufeff")), e); err != nil {
+		// Shortcuts writes v as a Number: accept 1, 1.0 and "1"
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(bytes.TrimPrefix(b, []byte("\ufeff")), &raw); err != nil {
+			return nil, fmt.Errorf("JSON が読めない: %w", err)
+		}
+		if rv, ok := raw["v"]; ok {
+			f, perr := strconv.ParseFloat(strings.Trim(strings.TrimSpace(string(rv)), `"`), 64)
+			if perr != nil || f != float64(int(f)) {
+				return nil, fmt.Errorf("v が読めない(%s)", rv)
+			}
+			raw["v"] = json.RawMessage(strconv.Itoa(int(f)))
+		}
+		nb, _ := json.Marshal(raw)
+		if err := json.Unmarshal(nb, e); err != nil {
 			return nil, fmt.Errorf("JSON が読めない: %w", err)
 		}
 		if e.V != 1 {
