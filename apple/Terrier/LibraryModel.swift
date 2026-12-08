@@ -79,9 +79,11 @@ final class LibraryModel {
         Task {
             await tel.withSpan("item.select", ["item.id": .string(item.id), "item.type": .string(item.type)]) { span in
                 await editor.select(root: root, item: item)
-                if let e = editor.loadError {
+                if editor.itemID != item.id {
+                    tel.log(.debug, "item load superseded", ["item.id": .string(item.id)], span: span)
+                } else if let e = editor.loadError {
                     tel.log(.warn, "item load failed", ["item.id": .string(item.id)], content: ["error": e], span: span)
-                } else if editor.itemID != item.id || editor.base == nil {
+                } else if editor.base == nil {
                     tel.log(.debug, "item load superseded", ["item.id": .string(item.id)], span: span)
                 } else {
                     tel.log(.debug, "item loaded", ["item.id": .string(item.id)], span: span)
