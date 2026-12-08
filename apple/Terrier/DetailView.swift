@@ -1,7 +1,7 @@
 import SwiftUI
 import TerrierKit
 
-/// 閲覧と編集の画面は次の PR。ここでは索引にあるものを読み取り専用で見せる。
+/// 閲覧と編集の画面はまだ無い。ここでは索引にあるものを読み取り専用で見せる。
 struct DetailView: View {
     let model: LibraryModel
 

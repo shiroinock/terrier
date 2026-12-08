@@ -79,6 +79,22 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(m.items.count, 6)
     }
 
+    func testFirstLoadFailureStaysOnTheProblemScreen() async throws {
+        let tmp = try tempDir()
+        let root = try fixture(into: tmp)
+        let lib = root.appendingPathComponent("index/library.sqlite")
+        var bad = try Data(contentsOf: lib)
+        bad[bad.count - 1] ^= 0xff   // 大きさは同じで、中身が違う(同期の途中)
+        try bad.write(to: lib)
+        let m = makeModel(env: ["TERRIER_ROOT": root.path], cache: tmp.appendingPathComponent("cache"))
+        await m.reloadIndex()
+        XCTAssertNil(m.manifest)
+        XCTAssertNotNil(m.problem)
+        await m.reloadIndex()          // 同じ失敗は繰り返さない。それでも、空の一覧に切り替えない
+        XCTAssertNil(m.manifest, "一度も開けていないときは、開けない索引の画面のまま")
+        XCTAssertNotNil(m.problem)
+    }
+
     func testManifestBeingRewrittenKeepsThePreviousIndex() async throws {
         let tmp = try tempDir()
         let root = try fixture(into: tmp)

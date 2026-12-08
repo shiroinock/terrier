@@ -30,7 +30,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: terrier
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
-        # iCloud コンテナの権限は、Developer 署名の段で足す。いまは置き場をパスで指定する(サンドボックス無し)
+        # iCloud コンテナの権限は、Developer 署名を使うときに足す。いまは置き場をパスで指定する(サンドボックス無し)
         ENABLE_APP_SANDBOX: NO
   TerrierTests:
     type: bundle.unit-test

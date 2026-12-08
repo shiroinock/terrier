@@ -106,7 +106,8 @@ final class LibraryModel {
             if index == nil { manifest = nil }
             if index == nil { loadProblem = "索引がまだ無い(index/manifest.json が読めない)。Mac で terrier index build を流す" }
         case .unchanged(let m, let stillFailing):
-            manifest = m
+            // 一度も開けていないときは manifest を入れない(入れると、開けない索引の画面から空の 3 ペインに切り替わる)
+            if index != nil { manifest = m }
             if !stillFailing { loadProblem = nil }
         case .loaded(let m, let l):
             manifest = m

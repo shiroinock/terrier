@@ -62,7 +62,7 @@ struct SidebarView: View {
     }
 }
 
-/// 取り込みの状況(manifest の ingest ブロック)。詳しい画面は別の PR。
+/// 取り込みの状況(manifest の ingest ブロック)。詳しい画面はまだ無い。
 struct StatusFooter: View {
     let model: LibraryModel
 
