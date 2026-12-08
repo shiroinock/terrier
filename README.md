@@ -19,7 +19,7 @@ nix run github:shiroinock/terrier -- nou import --db ~/nou-export/nou-clip.db --
 nix run github:shiroinock/terrier -- index build --root "$TERRIER_ROOT"
 ```
 
-リポジトリは非公開なので、`nix run github:…` には GitHub へのアクセス権が要る。手元のチェックアウトなら `nix run . -- help` でよい。
+手元のチェックアウトなら `nix run . -- help` でも動く。
 
 ### 置き場の決め方
 
@@ -33,7 +33,7 @@ nix run github:shiroinock/terrier -- index build --root "$TERRIER_ROOT"
 
 ### nou からの移し替え
 
-D1 の書き出しの手順は設計書 §2.1。CLI は Cloudflare にもシークレットにも触れず、書き出した sqlite と、落とした添付だけを読む。
+nou 側で D1 を sqlite に書き出しておく。CLI は Cloudflare にもシークレットにも触れず、書き出した sqlite と、落とした添付だけを読む。
 
 ```sh
 terrier nou attachments-script --db ~/nou-export/nou-clip.db > ~/nou-export/fetch-attachments.sh   # 添付を R2 から落とす手順(人が流す)

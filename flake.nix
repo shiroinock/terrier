@@ -64,7 +64,7 @@
         };
       });
 
-      # nix-darwin: services.terrier.enable = true; で launchd の ingest を入れる(設計書 §4.3)
+      # nix-darwin: services.terrier.enable = true; で launchd の ingest を入れる
       darwinModules.default =
         {
           config,
