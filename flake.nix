@@ -55,12 +55,16 @@
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          packages = with pkgs; [
-            go
-            gopls
-            sqlite
-            yt-dlp
-          ];
+          packages =
+            with pkgs;
+            [
+              go
+              gopls
+              sqlite
+              yt-dlp
+            ]
+            # アプリ(apple/)の Xcode プロジェクトを project.yml から作る。Xcode 自体は Nix の外
+            ++ lib.optionals stdenv.hostPlatform.isDarwin [ xcodegen ];
         };
       });
 

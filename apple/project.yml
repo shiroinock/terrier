@@ -1,0 +1,52 @@
+# xcodegen で Terrier.xcodeproj を作る(`nix develop -c xcodegen` を apple/ で)。.xcodeproj はコミットしない。
+name: Terrier
+options:
+  bundleIdPrefix: dev.shiroinock
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    # 署名は ad-hoc(Sign to Run Locally)まで。Apple Developer のアカウント・プロビジョニングは使わない
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: NO
+packages:
+  TerrierKit:
+    path: TerrierKit
+targets:
+  Terrier:
+    type: application
+    platform: macOS
+    sources: [Terrier]
+    dependencies:
+      - package: TerrierKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.shiroinock.terrier
+        PRODUCT_NAME: Terrier
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: terrier
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        # iCloud コンテナの権限は、Developer 署名を使うときに足す。いまは置き場をパスで指定する(サンドボックス無し)
+        ENABLE_APP_SANDBOX: NO
+  TerrierTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [TerrierTests]
+    dependencies:
+      - target: Terrier
+      - package: TerrierKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.shiroinock.terrier.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Terrier:
+    build:
+      targets:
+        Terrier: all
+    test:
+      targets: [TerrierTests]

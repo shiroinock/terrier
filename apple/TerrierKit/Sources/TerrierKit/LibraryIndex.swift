@@ -1,0 +1,165 @@
+import Foundation
+
+/// 一覧用の索引(library.sqlite)の読み出し。
+/// SQLite の接続は読み出しだけで、OS の SQLite は直列(serialized)で動くので、スレッドをまたいで渡してよい。
+public final class LibraryIndex: @unchecked Sendable {
+    public let manifest: Manifest
+    private let db: SQLiteDB
+
+    public init(path: String, manifest: Manifest) throws {
+        self.db = try SQLiteDB(path: path)
+        self.manifest = manifest
+    }
+
+    // MARK: 一覧と検索
+
+    static let itemColumns = """
+        i.id, i.path, i.type, i.title, i.url, i.site, i.status, i.created, i.updated, i.published, i.thumbnail,
+        i.excerpt, i.capture_state, i.watch_state, i.video_id, i.channel_name, i.duration, i.shorts
+        """
+
+    /// 絞り込みと検索の組み合わせで、新しい順に返す。
+    public func items(filter: ItemFilter, search: String = "", limit: Int = 500, offset: Int = 0) throws -> [Item] {
+        var wheres: [String] = []
+        var binds: [SQLiteDB.Bind] = []
+        switch filter {
+        case .inbox: wheres.append("i.status = 'inbox'")
+        case .all: break
+        case .unwatched: wheres.append("i.type = 'video' AND i.watch_state = 'unwatched' AND i.status = 'inbox'")
+        case .watched: wheres.append("i.type = 'video' AND i.watch_state = 'watched'")
+        case .archived: wheres.append("i.status = 'archived'")
+        case .collection(let id):
+            wheres.append("i.id IN (SELECT item_id FROM item_collections WHERE collection_id = ?)")
+            binds.append(.text(id))
+        case .tag(let t):
+            wheres.append("i.id IN (SELECT item_id FROM item_tags WHERE tag = ?)")
+            binds.append(.text(t))
+        }
+        var from = "items i"
+        let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty {
+            if q.count >= 3 {
+                // trigram は 3 字以上にだけ効く。語全体を 1 つの句として探す
+                from = "items_fts f JOIN items i ON i.rowid = f.rowid"
+                wheres.append("items_fts MATCH ?")
+                binds.append(.text("\"" + q.replacingOccurrences(of: "\"", with: "\"\"") + "\""))
+            } else {
+                // 2 字以下は題・URL・タグへの LIKE に落とす
+                let like = "%" + Self.escapeLike(q) + "%"
+                wheres.append("""
+                    (i.title LIKE ? ESCAPE '\\' OR i.url LIKE ? ESCAPE '\\'
+                     OR i.id IN (SELECT item_id FROM item_tags WHERE tag LIKE ? ESCAPE '\\'))
+                    """)
+                binds += [.text(like), .text(like), .text(like)]
+            }
+        }
+        let whereSQL = wheres.isEmpty ? "" : "WHERE " + wheres.joined(separator: " AND ")
+        let sql = "SELECT \(Self.itemColumns) FROM \(from) \(whereSQL) ORDER BY julianday(i.created) DESC, i.id DESC LIMIT ? OFFSET ?"
+        binds += [.int(limit), .int(offset)]
+        var rows = try db.query(sql, binds, Self.itemRow)
+        let tags = try tagsFor(ids: rows.map(\.id))
+        for i in rows.indices { rows[i].tags = tags[rows[i].id] ?? [] }
+        return rows
+    }
+
+    public func item(id: String) throws -> Item? {
+        var rows = try db.query("SELECT \(Self.itemColumns) FROM items i WHERE i.id = ?", [.text(id)], Self.itemRow)
+        guard var it = rows.first else { return nil }
+        it.tags = try tagsFor(ids: [id])[id] ?? []
+        rows = [it]
+        return rows.first
+    }
+
+    static func escapeLike(_ s: String) -> String {
+        s.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "%", with: "\\%")
+            .replacingOccurrences(of: "_", with: "\\_")
+    }
+
+    static func itemRow(_ r: SQLiteDB.Row) -> Item {
+        Item(
+            id: r.text(0) ?? "", path: r.text(1) ?? "", type: r.text(2) ?? "clip", title: r.text(3) ?? "",
+            url: r.text(4), site: r.text(5), status: r.text(6) ?? "inbox", created: r.text(7) ?? "",
+            updated: r.text(8) ?? "", published: r.text(9), thumbnail: r.text(10), excerpt: r.text(11) ?? "",
+            captureState: r.text(12), watchState: r.text(13), videoID: r.text(14), channelName: r.text(15),
+            duration: r.int(16), shorts: (r.int(17) ?? 0) != 0, tags: [])
+    }
+
+    private func tagsFor(ids: [String]) throws -> [String: [String]] {
+        guard !ids.isEmpty else { return [:] }
+        let marks = ids.map { _ in "?" }.joined(separator: ",")
+        let rows = try db.query("SELECT item_id, tag FROM item_tags WHERE item_id IN (\(marks)) ORDER BY tag",
+                                ids.map { .text($0) }) { ($0.text(0) ?? "", $0.text(1) ?? "") }
+        var out: [String: [String]] = [:]
+        for (id, t) in rows { out[id, default: []].append(t) }
+        return out
+    }
+
+    // MARK: サイドバー
+
+    public func counts() throws -> Counts {
+        var c = Counts()
+        let rows = try db.query("""
+            SELECT
+              SUM(status = 'inbox'), COUNT(*),
+              SUM(type = 'video' AND watch_state = 'unwatched' AND status = 'inbox'),
+              SUM(type = 'video' AND watch_state = 'watched'),
+              SUM(status = 'archived'),
+              SUM(capture_state = 'failed')
+            FROM items
+            """, []) { r in (r.int(0), r.int(1), r.int(2), r.int(3), r.int(4), r.int(5)) }
+        if let r = rows.first {
+            c.inbox = r.0 ?? 0; c.all = r.1 ?? 0; c.unwatched = r.2 ?? 0
+            c.watched = r.3 ?? 0; c.archived = r.4 ?? 0; c.captureFailed = r.5 ?? 0
+        }
+        c.conflicts = try db.query("SELECT COUNT(*) FROM conflicts", []) { $0.int(0) ?? 0 }.first ?? 0
+        return c
+    }
+
+    public func tags() throws -> [(tag: String, count: Int)] {
+        try db.query("SELECT tag, COUNT(*) FROM item_tags GROUP BY tag ORDER BY COUNT(*) DESC, tag", []) {
+            ($0.text(0) ?? "", $0.int(1) ?? 0)
+        }.map { (tag: $0.0, count: $0.1) }
+    }
+
+    public func collections() throws -> [CollectionRow] {
+        let parents = try db.query("SELECT collection_id, parent_id FROM collection_parents", []) {
+            ($0.text(0) ?? "", $0.text(1) ?? "")
+        }
+        var pmap: [String: [String]] = [:]
+        for (c, p) in parents { pmap[c, default: []].append(p) }
+        return try db.query("SELECT id, path, title, kind, \"order\", excerpt FROM collections ORDER BY \"order\", title", []) {
+            CollectionRow(id: $0.text(0) ?? "", path: $0.text(1) ?? "", title: $0.text(2) ?? "", kind: $0.text(3) ?? "normal",
+                          order: $0.int(4) ?? 0, parents: pmap[$0.text(0) ?? ""] ?? [], excerpt: $0.text(5) ?? "")
+        }
+    }
+
+    /// 複数の親を持つコレクションは、それぞれの親の下に出す。親の見つからないものはルートに置く。
+    public func collectionTree() throws -> [CollectionNode] {
+        Self.tree(from: try collections())
+    }
+
+    static func tree(from rows: [CollectionRow]) -> [CollectionNode] {
+        let ids = Set(rows.map(\.id))
+        var kids: [String: [CollectionRow]] = [:]
+        var roots: [CollectionRow] = []
+        for r in rows {
+            let ps = r.parents.filter { ids.contains($0) && $0 != r.id }
+            if ps.isEmpty { roots.append(r) }
+            for p in ps { kids[p, default: []].append(r) }
+        }
+        func build(_ r: CollectionRow, _ trail: [String]) -> CollectionNode {
+            let here = trail + [r.id]
+            // 親子が輪になっていても止まるように、辿った道に自分がいたら子を持たせない
+            let cs = (kids[r.id] ?? []).filter { !here.contains($0.id) }.map { build($0, here) }
+            return CollectionNode(collection: r, children: cs.isEmpty ? nil : cs, path: here)
+        }
+        return roots.map { build($0, []) }
+    }
+
+    public func conflicts() throws -> [ConflictRow] {
+        try db.query("SELECT id, kind, paths, detail FROM conflicts ORDER BY kind, id", []) {
+            ConflictRow(itemID: $0.text(0), kind: $0.text(1) ?? "", paths: $0.text(2) ?? "", detail: $0.text(3) ?? "")
+        }
+    }
+}

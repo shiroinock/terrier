@@ -1,0 +1,6 @@
+Terrier.xcodeproj/
+.build/
+TerrierKit/.build/
+*.xcuserstate
+xcuserdata/
+DerivedData/
