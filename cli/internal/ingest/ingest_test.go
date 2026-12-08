@@ -468,3 +468,25 @@ func TestMissingRootIsNotCreated(t *testing.T) {
 		t.Fatal("inbox.Write がルートを作った")
 	}
 }
+
+func TestShortcutFileIsIngested(t *testing.T) {
+	e := setup(t)
+	if err := os.MkdirAll(filepath.Join(e.root, "inbox"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(e.root, "inbox", "20261207T091233-iphone-4821.json")
+	url := e.srv.URL + "/articles/fast"
+	src := "{\n\t\"v\" : 1,\n\t\"url\" : \"" + strings.ReplaceAll(url, "/", "\\/") + "\",\n\t\"note\" : \"電車の中で\",\n\t\"source\" : \"ios-shortcut\",\n\t\"created\" : \"2026-12-07T09:12:33+09:00\"\n}"
+	if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	age(t, p)
+	r, err := Run(context.Background(), e.opts())
+	if err != nil || r.Created != 1 || r.Failed != 0 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	_, d := find(e.items(t), "url", url)
+	if d == nil || !strings.Contains(d.Body, "電車の中で") {
+		t.Fatalf("資料が作られていない: %+v", d)
+	}
+}
