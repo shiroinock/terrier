@@ -67,14 +67,14 @@ final class LibraryModel {
         let span = tel.startSpan("item.select", ["item.id": .string(id ?? "")])
         if editor.isDirty {
             editor.notice = .failed("未保存の変更がある。保存か取り消しをしてから、別の資料を選ぶ")
-            tel.log(.info, "selection refused: unsaved changes", span: span)
+            tel.log(.info, "selection refused: unsaved changes", ["item.id": .string(id ?? "")], span: span)
             span.end()
             return
         }
         selection = id
         held = selectedItem
         let item = held
-        tel.log(.debug, "selection changed", ["item.type": .string(item?.type ?? "")], span: span)
+        tel.log(.debug, "selection changed", ["item.id": .string(id ?? ""), "item.type": .string(item?.type ?? "")], span: span)
         guard let item else {
             span.end()
             Task { await editor.select(root: root, item: nil) }
@@ -86,13 +86,13 @@ final class LibraryModel {
                 await editor.select(root: root, item: item)
             }
             if editor.itemID != item.id {
-                tel.log(.debug, "item load superseded", span: span)
+                tel.log(.debug, "item load superseded", ["item.id": .string(item.id)], span: span)
             } else if let e = editor.loadError {
-                tel.log(.warn, "item load failed", content: ["error": e], span: span)
+                tel.log(.warn, "item load failed", ["item.id": .string(item.id)], content: ["error": e], span: span)
             } else if editor.base == nil {
-                tel.log(.debug, "item load superseded", span: span)
+                tel.log(.debug, "item load superseded", ["item.id": .string(item.id)], span: span)
             } else {
-                tel.log(.debug, "item loaded", span: span)
+                tel.log(.debug, "item loaded", ["item.id": .string(item.id)], span: span)
             }
             span.end()
         }
