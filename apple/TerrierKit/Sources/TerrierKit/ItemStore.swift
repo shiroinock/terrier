@@ -73,7 +73,8 @@ public enum ItemStore {
         var outcome: SaveOutcome = .unchanged
         var thrown: Error?
         var coordError: NSError?
-        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: [], error: &coordError) { u in
+        // 読んで直して書く(read-modify-write)ので .forMerging。落とされている iCloud のファイルも、この中の読み込みで落ちてくる
+        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forMerging, error: &coordError) { u in
             do {
                 let text = try String(contentsOf: u, encoding: .utf8)
                 guard var f = MarkdownFile(parsing: text) else { throw ItemStoreError.notAnItem(path) }
@@ -94,15 +95,13 @@ public enum ItemStore {
                     bodyText = mine.body
                     let stamp = Self.fileStamp(now)
                     // id は同期されたファイルの値なので、そのままはファイル名にしない(`..` や `/` で置き場の外へ出ないように)
-                    let id = Self.safe(f.scalar("id") ?? "item")
-                    var rel = "conflicts/\(id.isEmpty ? "item" : id)-\(stamp)-\(Self.safe(device)).md"
+                    // 名前が長すぎたり空になったりしないように切る(長い id で保存ごと失敗しないため)
+                    let id = String(Self.safe(f.scalar("id") ?? "").prefix(64))
+                    let dev = String(Self.safe(device).prefix(64))
+                    let stem = "conflicts/\(id.isEmpty ? "item" : id)-\(stamp)-\(dev.isEmpty ? "device" : dev)"
+                    var rel = stem + ".md"
                     var n = 2
-                    while FileManager.default.fileExists(atPath: root.appendingPathComponent(rel).path) {
-                        rel = "conflicts/\(id.isEmpty ? "item" : id)-\(stamp)-\(Self.safe(device))-\(n).md"; n += 1
-                    }
-                    let dest = try Self.resolve(root: root, path: rel)
-                    try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try text.write(to: dest, atomically: true, encoding: .utf8)
+                    while FileManager.default.fileExists(atPath: root.appendingPathComponent(rel).path) { rel = "\(stem)-\(n).md"; n += 1 }
                     conflictCopy = rel
                 }
 
@@ -126,7 +125,14 @@ public enum ItemStore {
 
                 if touched {
                     if bumpsUpdated { f.setScalar("updated", Self.iso(now), timestamp: true) }
-                    try f.render().write(to: u, atomically: true, encoding: .utf8)
+                    let out = f.render()
+                    // 相手の版の控えは、ほかの失敗が無いと分かってから、本体を書く直前に置く(失敗した保存に控えが残らないように)
+                    if let rel = conflictCopy {
+                        let dest = try Self.resolve(root: root, path: rel)
+                        try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try text.write(to: dest, atomically: true, encoding: .utf8)
+                    }
+                    try out.write(to: u, atomically: true, encoding: .utf8)
                 }
                 if let c = conflictCopy { outcome = .savedWithConflict(copy: c) }
                 else if touched { outcome = .saved(merged: changedMeanwhile) }

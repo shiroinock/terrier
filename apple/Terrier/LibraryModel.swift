@@ -93,6 +93,7 @@ final class LibraryModel {
         guard let id = selection, let outcome = await op(), outcome != .unchanged, let b = editor.base else { return }
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         var it = items[i]
+        // 重ねる前の索引の updated。前の保存の重ねが残っていれば、その元のまま
         let baseUpdated = pending[id]?.baseUpdated ?? it.updated
         it.title = b.title; it.status = b.status; it.tags = b.tags
         if let u = b.updated { it.updated = u }
@@ -106,7 +107,7 @@ final class LibraryModel {
         return list.map { idx in
             guard let p = pending[idx.id] else { return idx }
             // 索引の updated が保存前のままで、中身がまだ違う間だけ重ねる(索引が追いついたか、別の変更が入ったら外す)
-            if idx.updated == p.baseUpdated, !Self.same(idx, p.item) { return p.item }
+            if idx.updated == p.baseUpdated, p.item.updated != idx.updated || !Self.same(idx, p.item) { return p.item }
             pending[idx.id] = nil
             return idx
         }

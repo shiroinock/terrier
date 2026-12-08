@@ -204,7 +204,11 @@ private struct TagsField: View {
         TextField("タグ", text: $text)
             .textFieldStyle(.roundedBorder)
             .onAppear { if !started { text = tags.joined(separator: ", "); started = true } }
-            .onChange(of: text) { _, new in tags = EditableItem.parseTags(new) }
+            .onChange(of: text) { _, new in
+                // 欄を開いただけで(文字を直していないのに)タグを書き換えない
+                let parsed = EditableItem.parseTags(new)
+                if parsed != tags { tags = parsed }
+            }
     }
 }
 
