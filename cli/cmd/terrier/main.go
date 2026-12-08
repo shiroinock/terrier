@@ -76,12 +76,15 @@ func commandName(args []string) string {
 	if len(args) == 0 {
 		return ""
 	}
+	// 固定の名前だけ(知らない引数が URL やパスでも、スパン名・属性に入れない)
 	switch args[0] {
 	case "init", "ingest", "capture", "check":
 		return args[0]
-	case "index", "nou", "inbox", "launchd":
-		if len(args) > 1 && !strings.HasPrefix(args[1], "-") {
-			return args[0] + " " + args[1]
+	}
+	if len(args) > 1 {
+		switch name := args[0] + " " + args[1]; name {
+		case "index build", "nou import", "nou attachments-script", "inbox add", "launchd plist":
+			return name
 		}
 	}
 	return ""

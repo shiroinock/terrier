@@ -155,6 +155,8 @@ public final class Telemetry: @unchecked Sendable {
     private var pendingSpans: [OTLP.Span] = []
     private var flushScheduled = false
     private var fileFailed = false
+    /// 送信中のバッチ(終了のとき、これも待つ)
+    private let inflight = DispatchGroup()
 
     public init(config: TelemetryConfig) {
         self.config = config
@@ -286,6 +288,8 @@ public final class Telemetry: @unchecked Sendable {
 
     /// たまっている分を送る。送れなかった分は捨てる(再送しない)。
     public func flush() async {
+        inflight.enter()
+        defer { inflight.leave() }
         let (logs, spans) = takePending()
         if let url = config.logsEndpoint, !logs.isEmpty {
             let req = OTLP.LogsRequest(resourceLogs: [.init(resource: resource, scopeLogs: [.init(scope: scope, logRecords: logs)])])
@@ -301,7 +305,9 @@ public final class Telemetry: @unchecked Sendable {
     public func flushBlocking(timeout: TimeInterval = 2) {
         let sem = DispatchSemaphore(value: 0)
         Task.detached { [self] in await flush(); sem.signal() }
-        _ = sem.wait(timeout: .now() + timeout)
+        let deadline = DispatchTime.now() + timeout
+        _ = sem.wait(timeout: deadline)
+        _ = inflight.wait(timeout: deadline)   // 先に始まっていた送りも待つ
     }
 
     private func post<T: Encodable>(_ body: T, to url: URL) async {

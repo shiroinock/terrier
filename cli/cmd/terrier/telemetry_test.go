@@ -149,3 +149,14 @@ func TestHelpIsNotLoggedAsFailure(t *testing.T) {
 		t.Errorf("-h が失敗として記録された:\n%s", log)
 	}
 }
+
+func TestCommandNameIsAFixedString(t *testing.T) {
+	for args, want := range map[string]string{
+		"ingest": "ingest", "index build": "index build", "nou import": "nou import", "inbox add": "inbox add",
+		"inbox https://example.invalid/doc?token=fake": "", "nou /Users/fake/x.db": "", "bogus": "", "": "",
+	} {
+		if got := commandName(strings.Fields(args)); got != want {
+			t.Errorf("commandName(%q) = %q, want %q", args, got, want)
+		}
+	}
+}

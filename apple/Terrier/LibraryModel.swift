@@ -63,32 +63,38 @@ final class LibraryModel {
     func select(_ id: String?) {
         guard id != selection else { return }
         let tel = Telemetry.shared
+        // 選択の受付からひとつのスパンにする(拒否・選択解除の分岐でも閉じる)
+        let span = tel.startSpan("item.select", ["item.id": .string(id ?? "")])
         if editor.isDirty {
             editor.notice = .failed("未保存の変更がある。保存か取り消しをしてから、別の資料を選ぶ")
-            tel.log(.info, "selection refused: unsaved changes", ["item.id": .string(id ?? "")])
+            tel.log(.info, "selection refused: unsaved changes", span: span)
+            span.end()
             return
         }
         selection = id
         held = selectedItem
         let item = held
-        tel.log(.debug, "selection changed", ["item.id": .string(id ?? ""), "item.type": .string(item?.type ?? "")])
+        tel.log(.debug, "selection changed", ["item.type": .string(item?.type ?? "")], span: span)
         guard let item else {
+            span.end()
             Task { await editor.select(root: root, item: nil) }
             return
         }
+        span.setAttribute("item.type", .string(item.type))
         Task {
-            await tel.withSpan("item.select", ["item.id": .string(item.id), "item.type": .string(item.type)]) { span in
+            await Telemetry.$currentSpan.withValue(span) {
                 await editor.select(root: root, item: item)
-                if editor.itemID != item.id {
-                    tel.log(.debug, "item load superseded", ["item.id": .string(item.id)], span: span)
-                } else if let e = editor.loadError {
-                    tel.log(.warn, "item load failed", ["item.id": .string(item.id)], content: ["error": e], span: span)
-                } else if editor.base == nil {
-                    tel.log(.debug, "item load superseded", ["item.id": .string(item.id)], span: span)
-                } else {
-                    tel.log(.debug, "item loaded", ["item.id": .string(item.id)], span: span)
-                }
             }
+            if editor.itemID != item.id {
+                tel.log(.debug, "item load superseded", span: span)
+            } else if let e = editor.loadError {
+                tel.log(.warn, "item load failed", content: ["error": e], span: span)
+            } else if editor.base == nil {
+                tel.log(.debug, "item load superseded", span: span)
+            } else {
+                tel.log(.debug, "item loaded", span: span)
+            }
+            span.end()
         }
     }
 

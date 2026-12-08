@@ -117,10 +117,10 @@ ingest の launchd は **1 台の Mac だけ**で有効にする(ロックは Ma
 CLI(`terrier-cli`)とアプリ(`terrier-app`)は、OpenTelemetry のログのデータ形式(OTLP/JSON)で、不具合を追うための記録を出す。
 
 - **ファイル(既定)**: `$XDG_STATE_HOME/terrier/logs/`(既定 `~/.local/state/terrier/logs/`)に `terrier-cli-YYYY-MM-DD.jsonl`・`terrier-app-YYYY-MM-DD.jsonl`。1 行が 1 件の `ExportLogsServiceRequest`(OTLP/JSON)で、`resource`(`service.name`・`service.version`・`os.type`)、`timeUnixNano`・`observedTimeUnixNano`、`severityNumber`・`severityText`、`body`、`attributes`、`traceId`・`spanId` を持つ。ファイルは 0600(ディレクトリは 0700)で、置き場(iCloud)やリポジトリには書かない。
-- **回し方・上限**: 日(手元の日付)ごとにファイルを分け、14 日より古いものは消す。1 日 1 ファイルは 8 MiB まで(届いたら、その日の残りは捨てる)。CLI とアプリで合わせて最大でも 2 × 14 × 8 MiB ほど。
+- **回し方・上限**: 日(手元の日付)ごとにファイルを分け、14 日より古いものは消す。1 日 1 ファイルは 8 MiB まで(目安。届いたら、その日の残りは捨てる。同時に動く複数のプロセスは互いの残りを知らないので、少し超えることがある)。CLI とアプリで合わせて最大でも 2 × 14 × 8 MiB ほど。
 - **トレース**: 1 回の `ingest`・`nou import`・`index build` などの実行(CLI)と、アプリの 1 回の操作(置き場を開く・資料を選ぶ・保存する・索引を読み込む)にスパンを張り、その間の記録を同じ `traceId` でつなぐ。スパン自体は、送り先があるときだけ送る(ファイルにはログだけ)。
 - **重さ**: 既定は INFO。`TERRIER_LOG_LEVEL=debug`(`debug`・`info`・`warn`・`error`)で変える。OpenTelemetry の `OTEL_LOG_LEVEL` は読まない(あれは SDK 自身の診断の重さで、terrier が出す記録の重さではないため)。`OTEL_SDK_DISABLED=true` で全部止める。
-- **送り先**: OpenTelemetry の標準の環境変数 `OTEL_EXPORTER_OTLP_ENDPOINT`(と `_LOGS_ENDPOINT`・`_TRACES_ENDPOINT`・`_HEADERS`)を入れたときだけ、OTLP/HTTP で送る(ファイルにも書く)。CLI は `http/protobuf`(`OTEL_EXPORTER_OTLP_PROTOCOL` のほかの値は使えず、protobuf で送る)、アプリは JSON で送る。gRPC は使わない。送れなかった記録は捨てる(再送しない)。
+- **送り先**: OpenTelemetry の標準の環境変数 `OTEL_EXPORTER_OTLP_ENDPOINT`(と `_LOGS_ENDPOINT`・`_TRACES_ENDPOINT`・`_HEADERS`)を入れたときだけ、OTLP/HTTP で送る(ファイルにも書く)。CLI は `http/protobuf`(`OTEL_EXPORTER_OTLP_PROTOCOL` のほかの値は使えず、protobuf で送る)、アプリは JSON で送る。gRPC は使わない。送れなかった記録は、CLI は公式の exporter の短い再送のあとで、アプリは再送せずに捨てる。
 - **Console.app**: アプリは `os.Logger`(subsystem `dev.shiroinock.terrier`)にも同じ内容を出す。
 
 ```sh
