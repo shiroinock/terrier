@@ -19,7 +19,7 @@ final class LibraryModel {
     /// 直している途中の資料(絞り込みを変えて一覧から消えても、画面に残す)
     private var held: Item?
     /// 保存した資料の、索引にまだ出ていない変更(索引の `updated` が追いつくまで一覧に重ねて見せる)
-    private var pending: [String: Item] = [:]
+    private var pending: [String: (item: Item, baseUpdated: String)] = [:]
 
     private(set) var counts = Counts()
     private(set) var tree: [CollectionNode] = []
@@ -93,25 +93,27 @@ final class LibraryModel {
         guard let id = selection, let outcome = await op(), outcome != .unchanged, let b = editor.base else { return }
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         var it = items[i]
+        let baseUpdated = pending[id]?.baseUpdated ?? it.updated
         it.title = b.title; it.status = b.status; it.tags = b.tags
         if let u = b.updated { it.updated = u }
         if it.isVideo { it.watchState = b.watchState }
         items[i] = it
-        pending[id] = it
+        pending[id] = (it, baseUpdated)
     }
 
     private func overlay(_ list: [Item]) -> [Item] {
         guard !pending.isEmpty else { return list }
         return list.map { idx in
             guard let p = pending[idx.id] else { return idx }
-            if Self.time(p.updated) > Self.time(idx.updated) { return p }
-            pending[idx.id] = nil   // 索引が追いついた
+            // 索引の updated が保存前のままで、中身がまだ違う間だけ重ねる(索引が追いついたか、別の変更が入ったら外す)
+            if idx.updated == p.baseUpdated, !Self.same(idx, p.item) { return p.item }
+            pending[idx.id] = nil
             return idx
         }
     }
 
-    private static func time(_ s: String) -> TimeInterval {
-        ISO8601DateFormatter().date(from: s)?.timeIntervalSince1970 ?? 0
+    private static func same(_ a: Item, _ b: Item) -> Bool {
+        a.title == b.title && a.status == b.status && a.tags == b.tags && a.watchState == b.watchState
     }
 
     func start() {

@@ -85,6 +85,18 @@ final class MarkdownFileTests: XCTestCase {
         XCTAssertFalse(f.setNested("watch", "state", "watched"))
     }
 
+    func testBlankLineInsideBlockScalarStaysInTheBlock() throws {
+        var f = try XCTUnwrap(MarkdownFile(parsing: "---\ntitle: |\n  行1\n\n  行2\nstatus: inbox\n---\n"))
+        XCTAssertEqual(f.scalar("title"), "行1\n\n行2")
+        f.setScalar("title", "新")
+        XCTAssertEqual(f.render(), "---\ntitle: 新\nstatus: inbox\n---\n")
+    }
+
+    func testNestedWithFourSpaceIndentIsRefused() throws {
+        var f = try XCTUnwrap(MarkdownFile(parsing: "---\nwatch:\n    state: unwatched\n---\n"))
+        XCTAssertFalse(f.setNested("watch", "state", "watched"))
+    }
+
     func testNotAnItem() {
         XCTAssertNil(MarkdownFile(parsing: "# ただの文書\n"))
         XCTAssertNil(MarkdownFile(parsing: "---\ntitle: 閉じていない\n"))
@@ -118,6 +130,15 @@ final class Merge3Tests: XCTestCase {
         let r = Merge3.lines(base: ["a", "b", "c"], mine: ["a", "手元", "c"], theirs: ["a", "相手", "c"])
         XCTAssertTrue(r.conflict)
         XCTAssertEqual(r.lines, ["a", "手元", "c"])
+    }
+
+    func testHugeDifferingRegionsFallBackToConflict() {
+        let base = (0..<3000).map { "行\($0)" }
+        let mine = (0..<3000).map { "手元\($0)" }
+        let theirs = (0..<3000).map { "相手\($0)" }
+        let r = Merge3.lines(base: base, mine: mine, theirs: theirs)
+        XCTAssertTrue(r.conflict)
+        XCTAssertEqual(r.lines, mine)
     }
 
     func testDeleteAndEditElsewhere() {
@@ -224,6 +245,54 @@ final class ItemStoreTests: XCTestCase {
         XCTAssertTrue(copy.hasSuffix("-my-mac.md"))
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(copy), encoding: .utf8), theirsText)
         XCTAssertTrue(try read().contains("2行目(手元)"))
+    }
+
+    func testWatchOnlyDoesNotMoveUpdated() throws {
+        let base = try ItemStore.load(root: root, path: rel)
+        var mine = base
+        mine.watchState = "watched"
+        XCTAssertEqual(try ItemStore.save(root: root, path: rel, base: base, mine: mine), .saved(merged: false))
+        let f = try XCTUnwrap(MarkdownFile(parsing: try read()))
+        XCTAssertEqual(f.nested("watch", "state"), "watched")
+        XCTAssertEqual(f.scalar("updated"), "2026-12-07T09:12:33+09:00", "視聴済みだけでは updated を進めない")
+        mine.title = "題も変えた"
+        _ = try ItemStore.save(root: root, path: rel, base: try ItemStore.load(root: root, path: rel), mine: mine)
+        XCTAssertNotEqual(try XCTUnwrap(MarkdownFile(parsing: try read())).scalar("updated"), "2026-12-07T09:12:33+09:00")
+    }
+
+    func testHostileIdCannotWriteOutsideTheRoot() throws {
+        try write(original.replacingOccurrences(of: "id: 01jeq3m7k2x9v4t8b6n0c1d5fh", with: "id: ../../escape"))
+        let base = try ItemStore.load(root: root, path: rel)
+        try write(try read().replacingOccurrences(of: "2行目", with: "2行目(相手)"))
+        var mine = base
+        mine.body = base.body.replacingOccurrences(of: "2行目", with: "2行目(手元)")
+        guard case .savedWithConflict(let copy) = try ItemStore.save(root: root, path: rel, base: base, mine: mine) else { return XCTFail() }
+        XCTAssertTrue(copy.hasPrefix("conflicts/"))
+        XCTAssertFalse(copy.dropFirst("conflicts/".count).contains("/"), copy)
+        XCTAssertFalse(copy.contains(".."))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.deletingLastPathComponent().appendingPathComponent("escape").path))
+    }
+
+    func testTwoConflictsInOneSecondKeepBothCopies() throws {
+        let now = Date(timeIntervalSince1970: 1_796_000_000)
+        var copies: [String] = []
+        for n in 1...2 {
+            try write(original)
+            let base = try ItemStore.load(root: root, path: rel)
+            try write(original.replacingOccurrences(of: "2行目", with: "2行目(相手\(n))"))
+            var mine = base
+            mine.body = base.body.replacingOccurrences(of: "2行目", with: "2行目(手元)")
+            guard case .savedWithConflict(let c) = try ItemStore.save(root: root, path: rel, base: base, mine: mine, now: now, device: "d") else { return XCTFail() }
+            copies.append(c)
+        }
+        XCTAssertEqual(Set(copies).count, 2)
+        XCTAssertTrue(try String(contentsOf: root.appendingPathComponent(copies[0]), encoding: .utf8).contains("相手1"))
+    }
+
+    func testTagsKeepSpacesAndSplitOnCommas() {
+        XCTAssertEqual(EditableItem.parseTags("machine learning, 推論、swift,, swift"), ["machine learning", "推論", "swift"])
+        XCTAssertEqual(EditableItem.parseTags("a, "), ["a"])
+        XCTAssertEqual(EditableItem.parseTags(""), [])
     }
 
     func testRefusesPathsOutsideTheRoot() {

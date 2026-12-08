@@ -66,14 +66,14 @@ public enum ItemStore {
     ///   - mine: 画面で直した値
     ///   - device: 混ぜられなかった版の名前に入れる端末の名前
     public static func save(root: URL, path: String, base: EditableItem, mine: EditableItem,
-                            now: Date = Date(), device: String = Host.current().localizedName ?? "mac") throws -> SaveOutcome {
+                            now: Date = Date(), device: String = ItemStore.deviceName) throws -> SaveOutcome {
         if base.title == mine.title, base.status == mine.status, base.tags == mine.tags,
            base.collections == mine.collections, base.watchState == mine.watchState, base.body == mine.body { return .unchanged }
         let url = try resolve(root: root, path: path)
         var outcome: SaveOutcome = .unchanged
         var thrown: Error?
         var coordError: NSError?
-        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forMerging, error: &coordError) { u in
+        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: [], error: &coordError) { u in
             do {
                 let text = try String(contentsOf: u, encoding: .utf8)
                 guard var f = MarkdownFile(parsing: text) else { throw ItemStoreError.notAnItem(path) }
@@ -93,33 +93,39 @@ public enum ItemStore {
                 if b.conflict {
                     bodyText = mine.body
                     let stamp = Self.fileStamp(now)
-                    let id = f.scalar("id") ?? "item"
-                    let rel = "conflicts/\(id)-\(stamp)-\(Self.safe(device)).md"
-                    let dest = root.appendingPathComponent(rel)
+                    // id は同期されたファイルの値なので、そのままはファイル名にしない(`..` や `/` で置き場の外へ出ないように)
+                    let id = Self.safe(f.scalar("id") ?? "item")
+                    var rel = "conflicts/\(id.isEmpty ? "item" : id)-\(stamp)-\(Self.safe(device)).md"
+                    var n = 2
+                    while FileManager.default.fileExists(atPath: root.appendingPathComponent(rel).path) {
+                        rel = "conflicts/\(id.isEmpty ? "item" : id)-\(stamp)-\(Self.safe(device))-\(n).md"; n += 1
+                    }
+                    let dest = try Self.resolve(root: root, path: rel)
                     try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try text.write(to: dest, atomically: true, encoding: .utf8)
                     conflictCopy = rel
                 }
 
                 var touched = false
-                if title != theirs.title { f.setScalar("title", title); touched = true }
+                var bumpsUpdated = false   // `watch` だけを変えたときは updated を進めない(再取り込みが「手元で編集した」と見ないように)
+                if title != theirs.title { f.setScalar("title", title); touched = true; bumpsUpdated = true }
                 if status != theirs.status {
                     f.setScalar("status", status)
                     f.setScalar("archived", status == "archived" ? Self.iso(now) : nil, timestamp: true)
-                    touched = true
+                    touched = true; bumpsUpdated = true
                 }
-                if tags != theirs.tags { f.setList("tags", tags); touched = true }
-                if collections != theirs.collections { f.setList("collections", collections); touched = true }
+                if tags != theirs.tags { f.setList("tags", tags); touched = true; bumpsUpdated = true }
+                if collections != theirs.collections { f.setList("collections", collections); touched = true; bumpsUpdated = true }
                 if watch != theirs.watchState, let w = watch {
                     guard f.setNested("watch", "state", w) else { throw ItemStoreError.unsupported("watch") }
                     f.setNested("watch", "at", w == "watched" ? Self.iso(now) : nil, timestamp: true)
                     f.setNested("watch", "by", w == "watched" ? "app" : nil)
                     touched = true
                 }
-                if bodyText != theirs.body { f.body = bodyText; touched = true }
+                if bodyText != theirs.body { f.body = bodyText; touched = true; bumpsUpdated = true }
 
                 if touched {
-                    f.setScalar("updated", Self.iso(now), timestamp: true)
+                    if bumpsUpdated { f.setScalar("updated", Self.iso(now), timestamp: true) }
                     try f.render().write(to: u, atomically: true, encoding: .utf8)
                 }
                 if let c = conflictCopy { outcome = .savedWithConflict(copy: c) }
@@ -153,6 +159,9 @@ public enum ItemStore {
         return try result.get()
     }
 
+    /// 端末の名前(混ぜられなかった版の名前に入れる)。`Host` は呼ぶたびに引くと遅いので、1 度だけ
+    public static let deviceName: String = Host.current().localizedName ?? "mac"
+
     public static func iso(_ d: Date) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -176,6 +185,14 @@ public enum ItemStore {
 }
 
 extension EditableItem {
+    /// 入力欄の文字をタグの並びにする。カンマ(、・，)と改行で区切り、空白はタグの一部として残す。同じものは 1 つに。
+    public static func parseTags(_ s: String) -> [String] {
+        var seen = Set<String>()
+        return s.split(whereSeparator: { ",、，\n".contains($0) })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
     /// 「元」と「いまのファイル」を、`updated` を除いて比べるための形。
     init(base: EditableItem, keepingUpdatedOf other: EditableItem) {
         self = base

@@ -27,6 +27,10 @@ private struct ItemDetail: View {
     @Bindable var editor: ItemEditor
     let item: Item
 
+    /// この資料の読み込み済みの中身。選んだ直後は、前の資料の中身が残っていることがあるので、ID が合うときだけ使う
+    private var loaded: EditableItem? { editor.itemID == item.id ? editor.base : nil }
+    private var isLoadingThis: Bool { editor.itemID != item.id || editor.isLoading }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -35,7 +39,7 @@ private struct ItemDetail: View {
                 Divider()
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
                     meta("作成", DateText.short(item.created))
-                    meta("更新", DateText.short(editor.base?.updated ?? item.updated))
+                    meta("更新", DateText.short(loaded?.updated ?? item.updated))
                     if let p = item.published { meta("公開", DateText.short(p)) }
                     meta("ファイル", item.path)
                 }
@@ -67,13 +71,13 @@ private struct ItemDetail: View {
     }
 
     @ViewBuilder private var bodyView: some View {
-        if let b = editor.base {
+        if let b = loaded {
             if b.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(item.captureState == "pending" ? "本文を取得中" : "本文は無い").foregroundStyle(Lievre.subtle)
             } else {
                 MarkdownView(markdown: b.body)
             }
-        } else if editor.isLoading {
+        } else if isLoadingThis {
             // ファイルが落ちてくるまでは、索引の抜粋を見せる
             VStack(alignment: .leading, spacing: 6) {
                 if !item.excerpt.isEmpty { Text(item.excerpt).lineSpacing(5).foregroundStyle(Lievre.muted) }
@@ -97,11 +101,11 @@ private struct ItemDetail: View {
     }
 
     private var watchButton: some View {
-        let watched = (editor.base?.watchState ?? item.watchState) == "watched"
+        let watched = (loaded?.watchState ?? item.watchState) == "watched"
         return Button(watched ? "未視聴に戻す" : "視聴済みにする") {
             Task { await model.mutate { await editor.setWatch(root: model.root, to: watched ? "unwatched" : "watched") } }
         }
-        .disabled(editor.base == nil || editor.isSaving)
+        .disabled(loaded == nil || editor.isSaving)
     }
 
     // MARK: 編集
@@ -127,11 +131,7 @@ private struct ItemDetail: View {
                     .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 240)
                 }
             }
-            LabeledField("タグ(カンマか空白で区切る)") {
-                TextField("タグ", text: Binding(get: { d.wrappedValue.tags.joined(separator: ", ") },
-                                               set: { d.wrappedValue.tags = Self.parseTags($0) }))
-                    .textFieldStyle(.roundedBorder)
-            }
+            LabeledField("タグ(カンマで区切る)") { TagsField(tags: d.tags) }
             LabeledField("コレクション") { collectionsMenu(d) }
             LabeledField("本文(Markdown)") {
                 TextEditor(text: d.body)
@@ -165,11 +165,6 @@ private struct ItemDetail: View {
         .frame(maxWidth: 320, alignment: .leading)
     }
 
-    static func parseTags(_ s: String) -> [String] {
-        var seen = Set<String>()
-        return s.split(whereSeparator: { ",、， \n\t".contains($0) }).map { String($0) }.filter { seen.insert($0).inserted }
-    }
-
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItemGroup {
             if editor.isEditing {
@@ -182,10 +177,10 @@ private struct ItemDetail: View {
                     let next = item.status == "archived" ? "inbox" : "archived"
                     Task { await model.mutate { await editor.setStatus(root: model.root, to: next) } }
                 }
-                .disabled(editor.base == nil || editor.isSaving)
+                .disabled(loaded == nil || editor.isSaving)
                 Button("編集") { editor.beginEdit() }
                     .keyboardShortcut("e", modifiers: .command)
-                    .disabled(editor.base == nil)
+                    .disabled(loaded == nil)
             }
         }
     }
@@ -195,6 +190,21 @@ private struct ItemDetail: View {
             Text(k).foregroundStyle(Lievre.subtle)
             Text(v).foregroundStyle(Lievre.text).textSelection(.enabled)
         }
+    }
+}
+
+/// タグの入力欄。打っている途中の文字(末尾のカンマや空白)は、入力欄の側で持つ。
+/// 空白はタグの一部として残す(`machine learning` のようなタグを割らない)。
+private struct TagsField: View {
+    @Binding var tags: [String]
+    @State private var text = ""
+    @State private var started = false
+
+    var body: some View {
+        TextField("タグ", text: $text)
+            .textFieldStyle(.roundedBorder)
+            .onAppear { if !started { text = tags.joined(separator: ", "); started = true } }
+            .onChange(of: text) { _, new in tags = EditableItem.parseTags(new) }
     }
 }
 

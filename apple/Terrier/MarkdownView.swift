@@ -14,6 +14,10 @@ struct MarkdownView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
+        // 本文の中のリンクも、http・https だけを開く(同期されたフォルダの値なので、`file:` などは開かない)
+        .environment(\.openURL, OpenURLAction { url in
+            ["http", "https"].contains(url.scheme?.lowercased()) ? .systemAction : .discarded
+        })
     }
 
     private static func inline(_ s: String) -> AttributedString {

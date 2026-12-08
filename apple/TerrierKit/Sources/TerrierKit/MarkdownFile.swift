@@ -59,12 +59,20 @@ public struct MarkdownFile: Equatable, Sendable {
             start = i; break
         }
         guard let s = start else { return nil }
-        var e = s + 1
-        while e < lines.count {
-            let l = lines[e]
+        func continues(_ l: String) -> Bool {
             let isIndented = l.hasPrefix(pad + " ") || l.hasPrefix(pad + "\t")
             let isDash = l.hasPrefix(pad + "- ") || l == pad + "-"
-            if indent == 0 ? (isIndented || isDash) : isIndented { e += 1 } else { break }
+            return indent == 0 ? (isIndented || isDash) : isIndented
+        }
+        var e = s + 1
+        while e < lines.count {
+            if continues(lines[e]) { e += 1; continue }
+            // 空行は、そのあとにまだ続きがあれば(ブロックの文字列の途中の空行)ブロックの中
+            if lines[e].trimmingCharacters(in: .whitespaces).isEmpty,
+               let next = lines[(e + 1)...].first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }), continues(next) {
+                e += 1; continue
+            }
+            break
         }
         return s..<e
     }
@@ -240,6 +248,8 @@ public struct MarkdownFile: Equatable, Sendable {
             return true
         }
         var sub = Array(front[pr].dropFirst())
+        // 子の字下げが 2 でない(4 など)形は、重複する項目を作ってしまうので直さない
+        if let first = sub.first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }), !first.hasPrefix("  ") || first.hasPrefix("   ") { return false }
         if let r = block(key, in: sub, indent: 2) { sub.replaceSubrange(r, with: [line]) } else { sub.append(line) }
         front.replaceSubrange(pr, with: [front[pr.lowerBound]] + sub)
         return true

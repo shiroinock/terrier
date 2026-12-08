@@ -28,8 +28,9 @@ public enum Merge3 {
         if mine == theirs { return LinesResult(lines: mine, conflict: false) }
         if mine == base { return LinesResult(lines: theirs, conflict: false) }
         if theirs == base { return LinesResult(lines: mine, conflict: false) }
-        let a = hunks(base: base, other: mine)
-        let b = hunks(base: base, other: theirs)
+        guard let a = hunks(base: base, other: mine), let b = hunks(base: base, other: theirs) else {
+            return LinesResult(lines: mine, conflict: true)   // 差分が大きすぎて計算できない(混ぜずに両方の版を残す)
+        }
         var out: [String] = []
         var pos = 0
         var i = 0, j = 0
@@ -73,7 +74,8 @@ public enum Merge3 {
     }
 
     /// base から other への変更を、base の範囲の置き換えの並びにする(LCS)。
-    static func hunks(base: [String], other: [String]) -> [Hunk] {
+    /// 変わった範囲が大きすぎる(表が 4 百万を超える)ときは nil。
+    static func hunks(base: [String], other: [String]) -> [Hunk]? {
         let n = base.count, m = other.count
         // 先頭と末尾の共通部分は外す(長い文書の計算を小さくする)
         var pre = 0
@@ -82,6 +84,7 @@ public enum Merge3 {
         while suf < n - pre, suf < m - pre, base[n - 1 - suf] == other[m - 1 - suf] { suf += 1 }
         let bn = n - pre - suf, om = m - pre - suf
         if bn == 0 && om == 0 { return [] }
+        if bn * om > 4_000_000 { return nil }
         let b = Array(base[pre..<(n - suf)]), o = Array(other[pre..<(m - suf)])
         var lcs = [[Int32]](repeating: [Int32](repeating: 0, count: om + 1), count: bn + 1)
         if bn > 0 && om > 0 {

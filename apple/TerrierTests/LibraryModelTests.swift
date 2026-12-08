@@ -122,6 +122,23 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(m.items.first { $0.id == target.id }?.title, "直した題")
     }
 
+    func testWatchToggleStaysVisibleUntilTheIndexCatchesUp() async throws {
+        let tmp = try tempDir()
+        let root = try fixture(into: tmp)
+        let m = makeModel(env: ["TERRIER_ROOT": root.path], cache: tmp.appendingPathComponent("cache"))
+        await m.reloadIndex()
+        m.filter = .all
+        let video = try XCTUnwrap(m.items.first { $0.isVideo && $0.watchState != "watched" })
+        m.select(video.id)
+        await m.editor.select(root: root, item: m.selectedItem)
+        await m.mutate { await m.editor.setWatch(root: m.root, to: "watched") }
+        XCTAssertEqual(m.selectedItem?.watchState, "watched")
+        XCTAssertEqual(m.selectedItem?.updated, video.updated, "視聴済みだけでは updated は進まない")
+        m.search = "x"
+        m.search = ""      // 一覧を引き直しても、索引が古い間は重ねたまま
+        XCTAssertEqual(m.items.first { $0.id == video.id }?.watchState, "watched")
+    }
+
     func testSelectionChanges() async throws {
         let tmp = try tempDir()
         let root = try fixture(into: tmp)
