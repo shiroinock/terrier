@@ -46,10 +46,12 @@ struct SidebarView: View {
             .scrollContentBackground(.hidden)
             StatusFooter(model: model)
         }
-        // サイドバーの面(Lievre の frame 色)。標準のサイドバーの素材は使わない
-        .background(Lievre.frame)
         .foregroundStyle(Lievre.onFrame)
+        // frame の上の部品は、明るい外観でも濃い面の上に置く扱い(文字を白・選択を薄く)にそろえる
         .environment(\.colorScheme, .dark)
+        // サイドバーの面は Lievre の frame 色。外観に合わせて切り替わる(明るい外観は Paper の群青、暗い外観は Ink の深い青)。
+        // 色の切り替えは、強制した暗い配色の外で解く
+        .background(Lievre.frame)
     }
 
     private func row(_ f: ItemFilter, _ icon: String, _ n: Int) -> some View {

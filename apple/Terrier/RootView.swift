@@ -22,6 +22,7 @@ struct RootView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Lievre.bg)
     }
 }
@@ -30,11 +31,8 @@ struct NoRootView: View {
     let model: LibraryModel
 
     var body: some View {
-        ContentUnavailableView {
-            Label("置き場が決まっていない", systemImage: "folder.badge.questionmark")
-        } description: {
-            Text("terrier の置き場を選ぶ。環境変数 TERRIER_ROOT か、~/.config/terrier/config.toml の root でも決められる(CLI と同じ)。")
-        } actions: {
+        Placeholder(icon: "folder.badge.questionmark", title: "置き場が決まっていない",
+                    message: "terrier の置き場を選ぶ。環境変数 TERRIER_ROOT か、~/.config/terrier/config.toml の root でも決められる(CLI と同じ)。") {
             Button("置き場を選ぶ…") { RootPicker.run(model) }.buttonStyle(.borderedProminent)
         }
     }
@@ -44,13 +42,33 @@ struct NoIndexView: View {
     let model: LibraryModel
 
     var body: some View {
-        ContentUnavailableView {
-            Label("索引がまだ読めない", systemImage: "externaldrive.badge.questionmark")
-        } description: {
-            Text(model.problem ?? "index/manifest.json が見つからない。Mac で terrier index build を流す。")
-            if let root = model.root { Text(root.path).font(.caption).foregroundStyle(.secondary) }
-        } actions: {
+        Placeholder(icon: "externaldrive.badge.questionmark", title: "索引がまだ読めない",
+                    message: model.problem ?? "index/manifest.json が見つからない。Mac で terrier index build を流す。",
+                    detail: model.root?.path) {
             Button("置き場を選び直す…") { RootPicker.run(model) }
         }
+    }
+}
+
+/// 何も表示できないときの案内。背景(Lievre の bg)の上で読める色(text・muted)を明示する。
+/// 標準の ContentUnavailableView は、暗い外観で灰色の字になり、紺の背景に沈む。
+struct Placeholder<Actions: View>: View {
+    let icon: String
+    let title: String
+    let message: String
+    var detail: String?
+    @ViewBuilder let actions: Actions
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: icon).font(.system(size: 38)).foregroundStyle(Lievre.accent)
+            Text(title).font(.title2.weight(.semibold)).foregroundStyle(Lievre.text)
+            Text(message).font(.body).foregroundStyle(Lievre.muted).multilineTextAlignment(.center).frame(maxWidth: 460)
+            if let detail { Text(detail).font(.caption).foregroundStyle(Lievre.subtle).textSelection(.enabled) }
+            actions.padding(.top, 4)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Lievre.bg)
     }
 }

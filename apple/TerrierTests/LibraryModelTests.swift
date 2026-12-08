@@ -95,6 +95,109 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertNotNil(m.problem)
     }
 
+    func testSavingPatchesTheListAndWritesOnlyTheChangedKeys() async throws {
+        let tmp = try tempDir()
+        let root = try fixture(into: tmp)
+        let m = makeModel(env: ["TERRIER_ROOT": root.path], cache: tmp.appendingPathComponent("cache"))
+        await m.reloadIndex()
+        let target = try XCTUnwrap(m.items.first { $0.title.hasPrefix("Transformer") })
+        m.select(target.id)
+        await m.editor.select(root: root, item: m.selectedItem)
+        let before = try String(contentsOf: root.appendingPathComponent(target.path), encoding: .utf8)
+        XCTAssertNotNil(m.editor.base)
+        m.editor.beginEdit()
+        m.editor.draft?.title = "直した題"
+        m.editor.draft?.tags = ["推論", "新しいタグ"]
+        await m.mutate { await m.editor.save(root: m.root) }
+        XCTAssertEqual(m.editor.notice, .saved)
+        XCTAssertEqual(m.selectedItem?.title, "直した題", "索引が追いつくまで、一覧に変更を重ねる")
+        XCTAssertEqual(m.selectedItem?.tags, ["推論", "新しいタグ"])
+        let after = try String(contentsOf: root.appendingPathComponent(target.path), encoding: .utf8)
+        XCTAssertTrue(after.contains("unknown_field: 知らない項目は消さずに残す"))
+        XCTAssertTrue(after.contains("title: 直した題"))
+        XCTAssertNotEqual(before, after)
+        // 索引を作り直さないまま一覧を引き直しても、重ねた変更は残る
+        m.search = "Transformer"
+        m.search = ""
+        XCTAssertEqual(m.items.first { $0.id == target.id }?.title, "直した題")
+    }
+
+    func testWatchToggleStaysVisibleUntilTheIndexCatchesUp() async throws {
+        let tmp = try tempDir()
+        let root = try fixture(into: tmp)
+        let m = makeModel(env: ["TERRIER_ROOT": root.path], cache: tmp.appendingPathComponent("cache"))
+        await m.reloadIndex()
+        m.filter = .all
+        let video = try XCTUnwrap(m.items.first { $0.isVideo && $0.watchState != "watched" })
+        m.select(video.id)
+        await m.editor.select(root: root, item: m.selectedItem)
+        await m.mutate { await m.editor.setWatch(root: m.root, to: "watched") }
+        XCTAssertEqual(m.selectedItem?.watchState, "watched")
+        XCTAssertEqual(m.selectedItem?.updated, video.updated, "視聴済みだけでは updated は進まない")
+        m.search = "x"
+        m.search = ""      // 一覧を引き直しても、索引が古い間は重ねたまま
+        XCTAssertEqual(m.items.first { $0.id == video.id }?.watchState, "watched")
+    }
+
+    func testSelectionChanges() async throws {
+        let tmp = try tempDir()
+        let root = try fixture(into: tmp)
+        let m = makeModel(env: ["TERRIER_ROOT": root.path], cache: tmp.appendingPathComponent("cache"))
+        await m.reloadIndex()
+        let first = m.items[0], second = m.items[1]
+
+        // 編集中に別の資料を選ぶ → 移らない。理由を出し、下書きは残る
+        m.select(first.id)
+        await m.editor.select(root: root, item: m.selectedItem)
+        m.editor.beginEdit()
+        m.editor.draft?.title = "途中"
+        m.select(second.id)
+        XCTAssertEqual(m.selection, first.id, "未保存のときは別の資料へ移らない")
+        if case .failed = m.editor.notice {} else { XCTFail("理由を出す") }
+        XCTAssertEqual(m.editor.draft?.title, "途中")
+
+        // 編集中に同じ資料を選び直す → 何も起きない(下書きも消えない)
+        m.select(first.id)
+        XCTAssertEqual(m.selection, first.id)
+        XCTAssertTrue(m.editor.isDirty)
+
+        // 編集中に選択を外す → 外れない
+        m.select(nil)
+        XCTAssertEqual(m.selection, first.id)
+
+        // 取り消せば移れる。選択を外すこともできる
+        m.editor.cancelEdit()
+        m.select(second.id)
+        XCTAssertEqual(m.selection, second.id)
+        m.select(nil)
+        XCTAssertNil(m.selection)
+        XCTAssertNil(m.selectedItem)
+        m.select(nil)                       // 外れたまま外す
+        XCTAssertNil(m.selection)
+
+        // 束縛を通した選択も同じ道を通る
+        m.selectionBinding.wrappedValue = first.id
+        XCTAssertEqual(m.selection, first.id)
+    }
+
+    func testDirtyItemStaysWhenTheFilterHidesIt() async throws {
+        let tmp = try tempDir()
+        let root = try fixture(into: tmp)
+        let m = makeModel(env: ["TERRIER_ROOT": root.path], cache: tmp.appendingPathComponent("cache"))
+        await m.reloadIndex()
+        let target = try XCTUnwrap(m.items.first { $0.status == "inbox" })
+        m.select(target.id)
+        await m.editor.select(root: root, item: m.selectedItem)
+        m.editor.beginEdit()
+        m.editor.draft?.title = "途中"
+        m.filter = .archived                // 一覧から消える絞り込み
+        XCTAssertEqual(m.selection, target.id)
+        XCTAssertEqual(m.selectedItem?.id, target.id, "直している途中の資料は画面に残す")
+        m.editor.cancelEdit()
+        m.search = "x"                      // 一覧を引き直すと、見えない選択は外れる
+        XCTAssertNil(m.selection)
+    }
+
     func testManifestBeingRewrittenKeepsThePreviousIndex() async throws {
         let tmp = try tempDir()
         let root = try fixture(into: tmp)
@@ -116,7 +219,7 @@ final class LibraryModelTests: XCTestCase {
         let root = try fixture(into: tmp)
         let m = makeModel(env: ["TERRIER_ROOT": root.path], cache: tmp.appendingPathComponent("cache"))
         await m.reloadIndex()
-        m.selection = m.items.first?.id
+        m.select(m.items.first?.id)
         XCTAssertFalse(m.items.isEmpty)
         let empty = tmp.appendingPathComponent("empty")
         try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)

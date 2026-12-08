@@ -5,9 +5,10 @@ struct ItemListView: View {
     @Bindable var model: LibraryModel
 
     var body: some View {
-        List(selection: $model.selection) {
+        List(selection: model.selectionBinding) {
             ForEach(model.items) { item in
                 ItemRow(item: item).tag(item.id)
+                    .listRowBackground(item.id == model.selection ? Lievre.selected : Color.clear)
             }
             if model.hasMore {
                 Button("さらに読み込む") { model.loadMore() }
@@ -15,6 +16,8 @@ struct ItemListView: View {
             }
         }
         .listStyle(.inset)
+        .scrollContentBackground(.hidden)
+        .background(Lievre.surface)
         .overlay {
             if model.items.isEmpty {
                 if model.search.isEmpty {
