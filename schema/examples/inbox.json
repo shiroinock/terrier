@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "url": "https://example.com/articles/fast-inference",
+  "title": "任意(無ければ CLI が取る)",
+  "note": "任意のメモ",
+  "collections": ["01hx2kq8w3e5r7t9y1v3j5m7pa"],
+  "tags": ["機械学習"],
+  "source": "ios-shortcut",
+  "created": "2026-12-07T09:12:33+09:00"
+}

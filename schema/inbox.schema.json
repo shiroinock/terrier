@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/shiroinock/terrier/schema/inbox.schema.json",
+  "title": "terrier の受付箱の 1 件(inbox/<UTC 時刻>-<端末>-<乱数 4 字>.json)",
+  "description": "url か note のどちらかが要る。collections は ID でも名前でもよい。",
+  "type": "object",
+  "required": ["v"],
+  "properties": {
+    "v": { "const": 1 },
+    "url": { "type": "string", "minLength": 1 },
+    "title": { "type": "string" },
+    "note": { "type": "string" },
+    "collections": { "type": "array", "items": { "type": "string" } },
+    "tags": { "type": "array", "items": { "type": "string" } },
+    "source": { "type": "string" },
+    "created": { "$ref": "item.schema.json#/$defs/timestamp" }
+  },
+  "anyOf": [{ "required": ["url"] }, { "required": ["note"] }]
+}
