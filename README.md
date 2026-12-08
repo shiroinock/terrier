@@ -15,7 +15,7 @@
 
 ```sh
 nix run github:shiroinock/terrier -- help
-nix run github:shiroinock/terrier -- nou import --db ~/nou-export/nou-clip.db --root "$TERRIER_ROOT"
+nix run github:shiroinock/terrier -- nou import --db ~/nou-export/export.db --root "$TERRIER_ROOT"
 nix run github:shiroinock/terrier -- index build --root "$TERRIER_ROOT"
 ```
 
@@ -36,8 +36,8 @@ nix run github:shiroinock/terrier -- index build --root "$TERRIER_ROOT"
 nou 側で D1 を sqlite に書き出しておく。CLI は Cloudflare にもシークレットにも触れず、書き出した sqlite と、落とした添付だけを読む。
 
 ```sh
-terrier nou attachments-script --db ~/nou-export/nou-clip.db --bucket <R2 のバケット名> > ~/nou-export/fetch-attachments.sh   # 添付を R2 から落とす手順(人が流す)
-terrier nou import --db ~/nou-export/nou-clip.db --attachments ~/nou-export/r2 --root "$TERRIER_ROOT"
+terrier nou attachments-script --db ~/nou-export/export.db --bucket <R2 のバケット名> > ~/nou-export/fetch-attachments.sh   # 添付を R2 から落とす手順(人が流す)
+terrier nou import --db ~/nou-export/export.db --attachments ~/nou-export/r2 --root "$TERRIER_ROOT"
 terrier nou import --db … --dry-run          # 書かずに件数だけ
 ```
 
