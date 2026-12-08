@@ -20,6 +20,7 @@ import (
 	"github.com/shiroinock/terrier/cli/internal/inbox"
 	"github.com/shiroinock/terrier/cli/internal/index"
 	"github.com/shiroinock/terrier/cli/internal/slug"
+	"github.com/shiroinock/terrier/cli/internal/telemetry"
 	"github.com/shiroinock/terrier/cli/internal/ulid"
 	"github.com/shiroinock/terrier/cli/internal/urlnorm"
 	"golang.org/x/text/unicode/norm"
@@ -123,6 +124,7 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 		res.Seen++
 		if err := o.processOne(f, lib, cfg, res); err != nil {
 			o.logf("受付箱 %s: %v", filepath.Base(f), err)
+			telemetry.Logger().WarnContext(ctx, "inbox entry not processed", telemetry.Err(err))
 		}
 	}
 
@@ -135,6 +137,7 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 		ok, err := o.captureFile(ctx, filepath.Join(o.Root, ref.Path), o.now())
 		if err != nil {
 			o.logf("取り込み %s: %v", ref.ID, err)
+			telemetry.Logger().WarnContext(ctx, "capture errored", "item.id", ref.ID, "item.type", ref.Type, telemetry.Err(err))
 			res.CaptureFailed++
 		} else if ok {
 			res.Captured++
@@ -158,6 +161,9 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 	if err := index.WriteIngestStatus(o.Root, st); err != nil {
 		return nil, err
 	}
+	telemetry.Logger().InfoContext(ctx, "ingest finished", "inbox.seen", res.Seen, "created", res.Created, "merged", res.Merged,
+		"inbox.failed", res.Failed, "deferred", res.Deferred, "captured", res.Captured, "capture.failed", res.CaptureFailed,
+		"warnings", len(res.Warnings))
 	return res, nil
 }
 
@@ -331,6 +337,7 @@ func (o *Options) processOne(path string, lib *library, cfg config, res *Result)
 				return fmt.Errorf("既存の資料に足せない(次回に回す): %w", err)
 			}
 			res.Merged++
+			telemetry.Logger().Debug("inbox entry merged into an item", "item.id", ex.ID, "item.type", ex.Type)
 			return o.done(path, now)
 		}
 	}
@@ -341,6 +348,7 @@ func (o *Options) processOne(path string, lib *library, cfg config, res *Result)
 	}
 	lib.add(ref)
 	res.Created++
+	telemetry.Logger().Debug("item created from inbox", "item.id", ref.ID, "item.type", ref.Type)
 	return o.done(path, now)
 }
 
@@ -573,6 +581,7 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 	}
 	raw := d.String("url")
 	stamp := doc.Stamp(now)
+	itemID, itemType := d.String("id"), d.String("type")
 	fail := func(cause error) (bool, error) {
 		// re-read: the file may have been edited while we were fetching
 		fb, rerr := os.ReadFile(path)
@@ -583,6 +592,8 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 		if rerr != nil {
 			return false, rerr
 		}
+		telemetry.Logger().WarnContext(ctx, "capture failed", "item.id", itemID, "item.type", itemType,
+			"attempt", captureAttempts(fd)+1, telemetry.Err(cause))
 		msg := strings.TrimSpace(cause.Error())
 		if rs := []rune(msg); len(rs) > 300 {
 			msg = string(rs[:300])
@@ -634,6 +645,7 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 	d.Body = doc.ReplaceManaged(d.Body, r.Sections)
 	d.SetFields("capture", "state", doc.Str("done"), "at", doc.TS(stamp), "error", doc.Null(), "attempts", doc.Int(attempts))
 	d.Set("updated", doc.TS(stamp))
+	telemetry.Logger().InfoContext(ctx, "captured", "item.id", itemID, "item.type", itemType, "attempt", attempts+1)
 	return true, writeDoc(path, d)
 }
 

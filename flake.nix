@@ -6,6 +6,7 @@
   outputs =
     { self, nixpkgs }:
     let
+      version = "0.1.0";
       systems = [
         "aarch64-darwin"
         "x86_64-linux"
@@ -17,7 +18,7 @@
       packages = forAllSystems (pkgs: rec {
         terrier = pkgs.buildGoModule {
           pname = "terrier";
-          version = "0.1.0";
+          inherit version;
           src = pkgs.lib.fileset.toSource {
             root = ./.;
             fileset = pkgs.lib.fileset.unions [
@@ -26,7 +27,7 @@
             ];
           };
           modRoot = "cli";
-          vendorHash = "sha256-yfm6kwexg0jz5gmhnWlGF8oA1wYDqw8yt1CbKkxr4T0=";
+          vendorHash = "sha256-RUkNlwTA34e0kdv3vRbjqPamZH359I1mz1/DDFBpYX4=";
           env.CGO_ENABLED = "0"; # modernc.org/sqlite は純 Go
           nativeBuildInputs = [ pkgs.makeWrapper ];
           # 実行時に呼ぶ外部コマンドは暗黙にシステムへ頼らず、wrapper で PATH に足す
@@ -36,6 +37,7 @@
           ldflags = [
             "-s"
             "-w"
+            "-X main.version=${version}"
           ];
           meta = {
             description = "terrier: 資料の置き場(Markdown + iCloud)の CLI";
@@ -62,6 +64,8 @@
               gopls
               sqlite
               yt-dlp
+              # ログ・トレースを手元で見る(README の「ログ」)。OTLP/HTTP を localhost:4318 で受ける
+              otel-desktop-viewer
             ]
             # アプリ(apple/)の Xcode プロジェクトを project.yml から作る。Xcode 自体は Nix の外
             ++ lib.optionals stdenv.hostPlatform.isDarwin [ xcodegen ];
