@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # Lets the workflow be started by hand from the Actions tab.
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # x86_64-linux runs `nix flake check --all-systems` (evaluates every output for all systems) and
+  # `nix build`, whose check phase runs the Go tests. aarch64-linux only evaluates (`--no-build`), on
+  # an x86 runner: the ARM build is not worth the minutes. The job keeps
+  # the name nix(aarch64-linux) because a required check is named after it; that check is green
+  # without an ARM build or ARM tests (the x86_64-linux job runs the tests). macOS is checked by
+  # hand.
+  nix:
+    name: nix(${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-24.04
+            build: true
+          - system: aarch64-linux
+            runner: ubuntu-24.04
+            build: false
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+
+      # The store is restored on every run but saved only on main (a PR cannot write the cache that
+      # main and other PRs read). The key follows flake.nix, flake.lock and go.mod/go.sum (the
+      # dependencies, not the Go sources); a miss falls back to the newest cache with the same
+      # prefix.
+      - name: Nix store cache
+        if: matrix.build
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-${{ matrix.system }}-${{ hashFiles('flake.nix', 'flake.lock', '**/go.sum', '**/go.mod') }}
+          restore-prefixes-first-match: nix-${{ matrix.system }}-
+          gc-max-store-size-linux: 5G
+          save: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: nix flake check
+        if: matrix.build
+        run: nix flake check --all-systems --print-build-logs
+
+      - name: nix flake check (evaluation only)
+        if: "!matrix.build"
+        run: nix flake check --all-systems --no-build --print-build-logs
+
+      - name: nix build (runs the Go tests)
+        if: matrix.build
+        run: nix build --print-build-logs

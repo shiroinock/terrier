@@ -1,0 +1,122 @@
+{
+  description = "terrier — 資料の置き場(Markdown + iCloud)の CLI";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+
+  outputs =
+    { self, nixpkgs }:
+    let
+      systems = [
+        "aarch64-darwin"
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
+      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+    in
+    {
+      packages = forAllSystems (pkgs: rec {
+        terrier = pkgs.buildGoModule {
+          pname = "terrier";
+          version = "0.1.0";
+          src = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [
+              ./cli
+              ./schema
+            ];
+          };
+          modRoot = "cli";
+          vendorHash = "sha256-yfm6kwexg0jz5gmhnWlGF8oA1wYDqw8yt1CbKkxr4T0=";
+          env.CGO_ENABLED = "0"; # modernc.org/sqlite は純 Go
+          nativeBuildInputs = [ pkgs.makeWrapper ];
+          # 実行時に呼ぶ外部コマンドは暗黙にシステムへ頼らず、wrapper で PATH に足す
+          postInstall = ''
+            wrapProgram $out/bin/terrier --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.yt-dlp ]}
+          '';
+          ldflags = [
+            "-s"
+            "-w"
+          ];
+          meta = {
+            description = "terrier: 資料の置き場(Markdown + iCloud)の CLI";
+            mainProgram = "terrier";
+          };
+        };
+        default = terrier;
+      });
+
+      apps = forAllSystems (pkgs: {
+        default = {
+          type = "app";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/terrier";
+          meta.description = "terrier の CLI";
+        };
+      });
+
+      devShells = forAllSystems (pkgs: {
+        default = pkgs.mkShell {
+          packages = with pkgs; [
+            go
+            gopls
+            sqlite
+            yt-dlp
+          ];
+        };
+      });
+
+      # nix-darwin: services.terrier.enable = true; で launchd の ingest を入れる
+      darwinModules.default =
+        {
+          config,
+          lib,
+          pkgs,
+          ...
+        }:
+        let
+          cfg = config.services.terrier;
+        in
+        {
+          options.services.terrier = {
+            enable = lib.mkEnableOption "terrier の ingest(launchd の user agent)";
+            package = lib.mkOption {
+              type = lib.types.package;
+              default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+              description = "terrier のパッケージ。";
+            };
+            root = lib.mkOption {
+              type = lib.types.str;
+              example = "/Users/me/Library/Mobile Documents/iCloud~dev~shiroinock~terrier/Documents";
+              description = "置き場(iCloud コンテナの Documents)の絶対パス。";
+            };
+            logFile = lib.mkOption {
+              type = lib.types.str;
+              example = "/Users/me/Library/Logs/terrier/ingest.log";
+              description = "ログのファイル(iCloud の外)の絶対パス。";
+            };
+            interval = lib.mkOption {
+              type = lib.types.int;
+              default = 300;
+              description = "StartInterval(秒)。";
+            };
+          };
+          config = lib.mkIf cfg.enable {
+            launchd.user.agents.terrier-ingest.serviceConfig = {
+              Label = "dev.shiroinock.terrier.ingest";
+              ProgramArguments = [
+                "${cfg.package}/bin/terrier"
+                "ingest"
+              ];
+              EnvironmentVariables.TERRIER_ROOT = cfg.root;
+              StartInterval = cfg.interval;
+              WatchPaths = [ "${cfg.root}/inbox" ];
+              ThrottleInterval = 30;
+              ProcessType = "Background";
+              StandardOutPath = cfg.logFile;
+              StandardErrorPath = cfg.logFile;
+            };
+          };
+        };
+
+      formatter = forAllSystems (pkgs: pkgs.nixfmt);
+    };
+}

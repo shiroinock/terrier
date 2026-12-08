@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>推論を速くする 5 つの方法 - サンプルブログ</title>
+<meta property="og:title" content="推論を速くする 5 つの方法">
+<meta property="og:image" content="https://example.com/og-image.png">
+<meta property="article:published_time" content="2026-12-05T09:00:00+09:00">
+</head>
+<body>
+<header><nav><a href="/">ホーム</a> <a href="/about">About</a></nav></header>
+<main>
+<article>
+<h1>推論を速くする 5 つの方法</h1>
+<p>Transformer の推論は、注意機構の計算量が系列長の二乗に比例するため、長い入力で急に遅くなります。この記事では、実運用で効果のあった方法を順に紹介します。</p>
+<h2>1. KV キャッシュ</h2>
+<p>一度計算したキーと値を保存しておくことで、生成の各ステップで過去のトークンを再計算せずに済みます。メモリの使用量は増えますが、遅延は大きく下がります。</p>
+<h2>2. 量子化</h2>
+<p>重みを 8 ビットや 4 ビットに量子化すると、メモリ帯域がボトルネックの環境では推論がほぼ線形に速くなります。精度の低下は多くのタスクで許容範囲に収まります。</p>
+<pre><code>## これはコードの中の行
+model.quantize(bits=4)
+</code></pre>
+<p>3 つ目以降の方法では、バッチ処理のまとめ方、投機的デコード、そしてモデルの蒸留を扱います。それぞれ実測の数字をあわせて載せていますので、自分の環境に近いものを選んでください。</p>
+<p>最後に、どの方法も組み合わせることができます。まず計測してボトルネックを特定し、効果の大きいものから順に入れていくのがよい進め方です。</p>
+</article>
+</main>
+<footer><p>© サンプルブログ</p></footer>
+</body>
+</html>
