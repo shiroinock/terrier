@@ -1,0 +1,271 @@
+import XCTest
+@testable import TerrierKit
+
+final class MarkdownFileTests: XCTestCase {
+    let sample = """
+    ---
+    id: 01jeq3m7k2x9v4t8b6n0c1d5fh
+    type: clip
+    title: 元の題
+    collections:
+      - 01hx2kq8w3e5r7t9y1v3j5m7pa
+    tags: [機械学習, 推論]
+    status: inbox
+    archived: null
+    updated: 2026-12-07T09:12:33+09:00
+    capture:
+      state: done
+      error: null
+    unknown_field: 知らない項目は消さずに残す   # 注釈
+    ---
+    ## メモ
+
+    本文。
+    """
+
+    func testRoundTripIsByteExact() throws {
+        let f = try XCTUnwrap(MarkdownFile(parsing: sample))
+        XCTAssertEqual(f.render(), sample)
+        let crlf = sample.replacingOccurrences(of: "\n", with: "\r\n")
+        XCTAssertEqual(MarkdownFile(parsing: crlf)?.render(), crlf)
+    }
+
+    func testReadsValues() throws {
+        let f = try XCTUnwrap(MarkdownFile(parsing: sample))
+        XCTAssertEqual(f.scalar("title"), "元の題")
+        XCTAssertEqual(f.scalar("status"), "inbox")
+        XCTAssertNil(f.scalar("archived"))
+        XCTAssertEqual(f.list("tags"), ["機械学習", "推論"])
+        XCTAssertEqual(f.list("collections"), ["01hx2kq8w3e5r7t9y1v3j5m7pa"])
+        XCTAssertEqual(f.nested("capture", "state"), "done")
+        XCTAssertNil(f.nested("capture", "error"))
+        XCTAssertEqual(f.scalar("unknown_field"), "知らない項目は消さずに残す")
+        XCTAssertNil(f.scalar("tit"), "前方一致で別の項目に当たらない")
+    }
+
+    func testEditingTouchesOnlyTheChosenLines() throws {
+        var f = try XCTUnwrap(MarkdownFile(parsing: sample))
+        f.setScalar("title", "新しい題: 副題")
+        f.setList("tags", ["機械学習", "新しい", "a, b"])
+        f.setList("collections", [])
+        f.setScalar("status", "archived")
+        f.setScalar("archived", "2026-12-08T10:00:00+09:00", timestamp: true)
+        f.setNested("watch", "state", "watched")
+        f.body = "## メモ\n\n直した。"
+        let out = f.render()
+        XCTAssertTrue(out.contains("title: \"新しい題: 副題\"\n"))
+        XCTAssertTrue(out.contains("tags: [機械学習, 新しい, \"a, b\"]\n"), "元が [..] の形なら同じ形で書く")
+        XCTAssertTrue(out.contains("collections: []\n"))
+        XCTAssertTrue(out.contains("unknown_field: 知らない項目は消さずに残す   # 注釈\n"), "知らない項目と注釈はそのまま")
+        XCTAssertTrue(out.contains("capture:\n  state: done\n  error: null\n"))
+        XCTAssertTrue(out.contains("watch:\n  state: watched\n"))
+        let again = try XCTUnwrap(MarkdownFile(parsing: out))
+        XCTAssertEqual(again.scalar("title"), "新しい題: 副題")
+        XCTAssertEqual(again.list("tags"), ["機械学習", "新しい", "a, b"])
+        XCTAssertEqual(again.scalar("archived"), "2026-12-08T10:00:00+09:00")
+    }
+
+    func testBlockListIsKeptAsBlock() throws {
+        var f = try XCTUnwrap(MarkdownFile(parsing: sample))
+        f.setList("collections", ["a", "b"])
+        XCTAssertTrue(f.render().contains("collections:\n  - a\n  - b\ntags:"))
+    }
+
+    func testValuesThatNeedQuotingSurvive() throws {
+        for v in ["true", "null", "123", "# 見出し", "- x", "a: b", " 前後 ", "2026-12-07T09:12:33+09:00", "引用 \"符\" と \\ と\n改行"] {
+            var f = try XCTUnwrap(MarkdownFile(parsing: sample))
+            f.setScalar("title", v)
+            let back = try XCTUnwrap(MarkdownFile(parsing: f.render()))
+            XCTAssertEqual(back.scalar("title"), v, v)
+        }
+    }
+
+    func testNestedFlowParentIsRefused() throws {
+        var f = try XCTUnwrap(MarkdownFile(parsing: "---\nwatch: {state: unwatched, at: null}\n---\n"))
+        XCTAssertFalse(f.setNested("watch", "state", "watched"))
+    }
+
+    func testNotAnItem() {
+        XCTAssertNil(MarkdownFile(parsing: "# ただの文書\n"))
+        XCTAssertNil(MarkdownFile(parsing: "---\ntitle: 閉じていない\n"))
+    }
+}
+
+final class Merge3Tests: XCTestCase {
+    func testSetMergeAppliesBothSides() {
+        XCTAssertEqual(Merge3.set(base: ["a", "b"], mine: ["a", "b", "c"], theirs: ["b", "d"]).sorted(), ["b", "c", "d"])
+        XCTAssertEqual(Merge3.set(base: ["a"], mine: [], theirs: ["a", "x"]), ["x"])
+    }
+
+    func testLinesNonOverlappingChangesMerge() {
+        let base = ["1", "2", "3", "4", "5"]
+        let r = Merge3.lines(base: base, mine: ["1", "二", "3", "4", "5"], theirs: ["1", "2", "3", "4", "五"])
+        XCTAssertEqual(r, .init(lines: ["1", "二", "3", "4", "五"], conflict: false))
+    }
+
+    func testLinesSameChangeOnBothSides() {
+        let r = Merge3.lines(base: ["a", "b"], mine: ["a", "B"], theirs: ["a", "B"])
+        XCTAssertFalse(r.conflict)
+        XCTAssertEqual(r.lines, ["a", "B"])
+    }
+
+    func testLinesInsertionsAtDifferentPlaces() {
+        let r = Merge3.lines(base: ["a", "b", "c"], mine: ["x", "a", "b", "c"], theirs: ["a", "b", "c", "y"])
+        XCTAssertEqual(r, .init(lines: ["x", "a", "b", "c", "y"], conflict: false))
+    }
+
+    func testLinesConflictKeepsMine() {
+        let r = Merge3.lines(base: ["a", "b", "c"], mine: ["a", "手元", "c"], theirs: ["a", "相手", "c"])
+        XCTAssertTrue(r.conflict)
+        XCTAssertEqual(r.lines, ["a", "手元", "c"])
+    }
+
+    func testDeleteAndEditElsewhere() {
+        let r = Merge3.lines(base: ["a", "b", "c", "d"], mine: ["a", "c", "d"], theirs: ["a", "b", "c", "D"])
+        XCTAssertEqual(r, .init(lines: ["a", "c", "D"], conflict: false))
+    }
+}
+
+final class ItemStoreTests: XCTestCase {
+    var root: URL!
+    let rel = "items/clip/2026/12/x.md"
+    let original = """
+    ---
+    id: 01jeq3m7k2x9v4t8b6n0c1d5fh
+    type: video
+    title: 元の題
+    tags: [a]
+    collections: []
+    status: inbox
+    archived: null
+    updated: 2026-12-07T09:12:33+09:00
+    watch:
+      state: unwatched
+      at: null
+      by: null
+    mystery: そのまま
+    ---
+    1行目
+    2行目
+    3行目
+    """
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("terrier-edit-\(UUID().uuidString)")
+        let f = root.appendingPathComponent(rel)
+        try FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try original.write(to: f, atomically: true, encoding: .utf8)
+    }
+
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: root) }
+
+    func read() throws -> String { try String(contentsOf: root.appendingPathComponent(rel), encoding: .utf8) }
+    func write(_ s: String) throws { try s.write(to: root.appendingPathComponent(rel), atomically: true, encoding: .utf8) }
+
+    func testNothingChangedWritesNothing() throws {
+        let base = try ItemStore.load(root: root, path: rel)
+        XCTAssertEqual(try ItemStore.save(root: root, path: rel, base: base, mine: base), .unchanged)
+        XCTAssertEqual(try read(), original)
+    }
+
+    func testSavesOnlyWhatChanged() throws {
+        let base = try ItemStore.load(root: root, path: rel)
+        var mine = base
+        mine.title = "新しい題"
+        mine.tags = ["a", "b"]
+        let now = Date(timeIntervalSince1970: 1_796_000_000)
+        XCTAssertEqual(try ItemStore.save(root: root, path: rel, base: base, mine: mine, now: now, device: "test"), .saved(merged: false))
+        let out = try read()
+        XCTAssertTrue(out.contains("title: 新しい題\n"))
+        XCTAssertTrue(out.contains("tags: [a, b]\n"))
+        XCTAssertTrue(out.contains("mystery: そのまま\n"))
+        XCTAssertTrue(out.contains("updated: \(ItemStore.iso(now))\n"))
+        XCTAssertTrue(out.hasSuffix("---\n1行目\n2行目\n3行目"))
+        XCTAssertTrue(out.contains("status: inbox\n"), "触っていない項目はそのまま")
+    }
+
+    func testArchiveAndWatchSetTheirOwnKeys() throws {
+        let base = try ItemStore.load(root: root, path: rel)
+        var mine = base
+        mine.status = "archived"
+        mine.watchState = "watched"
+        _ = try ItemStore.save(root: root, path: rel, base: base, mine: mine)
+        let f = try XCTUnwrap(MarkdownFile(parsing: try read()))
+        XCTAssertEqual(f.scalar("status"), "archived")
+        XCTAssertNotNil(f.scalar("archived"))
+        XCTAssertEqual(f.nested("watch", "state"), "watched")
+        XCTAssertNotNil(f.nested("watch", "at"))
+        XCTAssertEqual(f.nested("watch", "by"), "app")
+        XCTAssertEqual(f.scalar("mystery"), "そのまま")
+    }
+
+    func testOtherWriterChangesAreMerged() throws {
+        let base = try ItemStore.load(root: root, path: rel)
+        // 読み込んだあとに、別の書き手がタグと本文の最後の行を変えた
+        try write(original.replacingOccurrences(of: "tags: [a]", with: "tags: [a, 相手]").replacingOccurrences(of: "3行目", with: "3行目(相手)"))
+        var mine = base
+        mine.tags = ["a", "手元"]
+        mine.body = base.body.replacingOccurrences(of: "1行目", with: "1行目(手元)")
+        XCTAssertEqual(try ItemStore.save(root: root, path: rel, base: base, mine: mine), .saved(merged: true))
+        let f = try XCTUnwrap(MarkdownFile(parsing: try read()))
+        XCTAssertEqual(Set(f.list("tags")), ["a", "手元", "相手"])
+        XCTAssertEqual(f.body, "1行目(手元)\n2行目\n3行目(相手)")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("conflicts").path))
+    }
+
+    func testBodyConflictKeepsMineAndStoresTheirs() throws {
+        let base = try ItemStore.load(root: root, path: rel)
+        let theirsText = original.replacingOccurrences(of: "2行目", with: "2行目(相手)")
+        try write(theirsText)
+        var mine = base
+        mine.body = base.body.replacingOccurrences(of: "2行目", with: "2行目(手元)")
+        guard case .savedWithConflict(let copy) = try ItemStore.save(root: root, path: rel, base: base, mine: mine, device: "my mac") else { return XCTFail("衝突のはず") }
+        XCTAssertTrue(copy.hasPrefix("conflicts/01jeq3m7k2x9v4t8b6n0c1d5fh-"))
+        XCTAssertTrue(copy.hasSuffix("-my-mac.md"))
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(copy), encoding: .utf8), theirsText)
+        XCTAssertTrue(try read().contains("2行目(手元)"))
+    }
+
+    func testRefusesPathsOutsideTheRoot() {
+        XCTAssertThrowsError(try ItemStore.load(root: root, path: "../outside.md"))
+    }
+}
+
+final class MarkdownBlocksTests: XCTestCase {
+    func testBlocks() {
+        let md = """
+        # 見出し
+
+        段落の 1 行目
+        段落の 2 行目
+
+        - 一つ
+        - 二つ
+
+        1. 番号
+        2. 番号 2
+
+        > 引用
+
+        ```swift
+        let x = 1
+
+        ```
+
+        ---
+        """
+        XCTAssertEqual(MarkdownBlocks.parse(md), [
+            .heading(level: 1, text: "見出し"),
+            .paragraph("段落の 1 行目\n段落の 2 行目"),
+            .bullets(["一つ", "二つ"]),
+            .numbered(["番号", "番号 2"]),
+            .quote("引用"),
+            .code(language: "swift", text: "let x = 1\n"),
+            .rule,
+        ])
+    }
+
+    func testHashWithoutSpaceIsAParagraph() {
+        XCTAssertEqual(MarkdownBlocks.parse("#タグ"), [.paragraph("#タグ")])
+    }
+}

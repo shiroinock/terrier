@@ -43,7 +43,8 @@ final class SnapshotTests: XCTestCase {
         await m.reloadIndex()
         XCTAssertNotNil(m.manifest)
         XCTAssertEqual(m.items.count, 4)
-        m.selection = m.items.first?.id
+        m.select(m.items.first?.id)
+        await m.editor.select(root: root, item: m.selectedItem)
         // NavigationSplitView は画面の外へ描くとサイドバーが空になるので、同じ 3 つの部品を並べて書き出す
         func window(_ m: LibraryModel) -> some View {
             HStack(spacing: 0) {
@@ -58,7 +59,26 @@ final class SnapshotTests: XCTestCase {
         try render(window(m), size: CGSize(width: 1180, height: 640), name: "mac-library-dark.png", dark: true)
         m.search = "推論"
         XCTAssertEqual(m.items.count, 1)
-        m.selection = m.items.first?.id
+        m.select(m.items.first?.id)
+        await m.editor.select(root: root, item: m.selectedItem)
+        XCTAssertNotNil(m.editor.base, "本文を読めている")
         try render(window(m), size: CGSize(width: 1180, height: 640), name: "mac-library-search-light.png")
+        // 閲覧の画面(本文の Markdown を表示)
+        try render(window(m), size: CGSize(width: 1180, height: 760), name: "mac-view-light.png")
+        // 編集の画面
+        m.editor.beginEdit()
+        try render(window(m), size: CGSize(width: 1180, height: 760), name: "mac-edit-light.png")
+        try render(window(m), size: CGSize(width: 1180, height: 760), name: "mac-edit-dark.png", dark: true)
+    }
+
+    /// 置き場が決まっていない画面(明暗)
+    func testRenderNoRoot() throws {
+        let d = UserDefaults(suiteName: "terrier-snap-\(UUID().uuidString)")!
+        let m = LibraryModel(cacheDir: FileManager.default.temporaryDirectory.appendingPathComponent("terrier-snap-cache-\(UUID().uuidString)"),
+                             defaults: d, env: [:], configFile: nil)
+        XCTAssertNil(m.root)
+        let v = RootView(model: m)
+        try render(v, size: CGSize(width: 900, height: 560), name: "mac-noroot-light.png")
+        try render(v, size: CGSize(width: 900, height: 560), name: "mac-noroot-dark.png", dark: true)
     }
 }

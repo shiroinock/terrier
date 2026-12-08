@@ -12,7 +12,14 @@ final class LibraryModel {
     var root: URL?
     var filter: ItemFilter = .inbox { didSet { if oldValue != filter { reloadItems() } } }
     var search = "" { didSet { if oldValue != search { reloadItems() } } }
-    var selection: String?
+    /// 選んでいる資料の ID。変えるのは `select(_:)` だけ
+    /// (`didSet` の中で書き戻すと、Observation の setter を通ってまた `didSet` が呼ばれ、終わらなくなる)
+    private(set) var selection: String?
+    let editor = ItemEditor()
+    /// 直している途中の資料(絞り込みを変えて一覧から消えても、画面に残す)
+    private var held: Item?
+    /// 保存した資料の、索引にまだ出ていない変更(索引の `updated` が追いつくまで一覧に重ねて見せる)
+    private var pending: [String: Item] = [:]
 
     private(set) var counts = Counts()
     private(set) var tree: [CollectionNode] = []
@@ -46,7 +53,66 @@ final class LibraryModel {
     }
 
 
-    var selectedItem: Item? { items.first { $0.id == selection } }
+    /// List の選択の束縛。選び直しは `select(_:)` を通す
+    var selectionBinding: Binding<String?> {
+        Binding(get: { self.selection }, set: { self.select($0) })
+    }
+
+    /// 資料を選ぶ(nil は選択を外す)。同じ資料なら何もしない。
+    /// 直している途中の資料からは離れない(未保存の変更を失わないため)。
+    func select(_ id: String?) {
+        guard id != selection else { return }
+        if editor.isDirty {
+            editor.notice = .failed("未保存の変更がある。保存か取り消しをしてから、別の資料を選ぶ")
+            return
+        }
+        selection = id
+        held = selectedItem
+        let item = held
+        Task { await editor.select(root: root, item: item) }
+    }
+
+    var selectedItem: Item? { items.first { $0.id == selection } ?? (editor.isDirty && held?.id == selection ? held : nil) }
+
+    /// コレクションの選択肢(ツリーを平らにして、同じ ID は 1 つに)
+    var flatCollections: [CollectionRow] {
+        var seen = Set<String>()
+        var out: [CollectionRow] = []
+        func walk(_ nodes: [CollectionNode]) {
+            for n in nodes {
+                if seen.insert(n.collection.id).inserted { out.append(n.collection) }
+                walk(n.children ?? [])
+            }
+        }
+        walk(tree)
+        return out
+    }
+
+    /// 編集・保存の操作。保存できたら、索引が追いつくまでの間、一覧に変更を重ねる。
+    func mutate(_ op: () async -> SaveOutcome?) async {
+        guard let id = selection, let outcome = await op(), outcome != .unchanged, let b = editor.base else { return }
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        var it = items[i]
+        it.title = b.title; it.status = b.status; it.tags = b.tags
+        if let u = b.updated { it.updated = u }
+        if it.isVideo { it.watchState = b.watchState }
+        items[i] = it
+        pending[id] = it
+    }
+
+    private func overlay(_ list: [Item]) -> [Item] {
+        guard !pending.isEmpty else { return list }
+        return list.map { idx in
+            guard let p = pending[idx.id] else { return idx }
+            if Self.time(p.updated) > Self.time(idx.updated) { return p }
+            pending[idx.id] = nil   // 索引が追いついた
+            return idx
+        }
+    }
+
+    private static func time(_ s: String) -> TimeInterval {
+        ISO8601DateFormatter().date(from: s)?.timeIntervalSince1970 ?? 0
+    }
 
     func start() {
         watcher?.cancel()
@@ -69,6 +135,7 @@ final class LibraryModel {
         defaults.set(url.path, forKey: "root")
         root = url
         // 前の置き場の中身を残さない(新しい置き場の索引が開けないときに、前の一覧が見えないように)
+        editor.cancelEdit(); held = nil; pending = [:]
         index = nil; loadedSum = nil; failedKey = nil; manifest = nil; loadProblem = nil; queryProblem = nil
         counts = Counts(); tree = []; tags = []; items = []; hasMore = false; selection = nil
         await reloadIndex()
@@ -143,9 +210,9 @@ final class LibraryModel {
     func reloadItems() {
         guard let index else { items = []; hasMore = false; return }
         do {
-            items = try index.items(filter: filter, search: search, limit: Self.pageSize)
+            items = overlay(try index.items(filter: filter, search: search, limit: Self.pageSize))
             hasMore = items.count == Self.pageSize
-            if let s = selection, !items.contains(where: { $0.id == s }) { selection = nil }
+            if let s = selection, !items.contains(where: { $0.id == s }), !editor.isDirty { select(nil) }
             queryProblem = nil
         } catch {
             queryProblem = "\(error)"
@@ -155,7 +222,7 @@ final class LibraryModel {
     func loadMore() {
         guard let index, hasMore else { return }
         if let more = try? index.items(filter: filter, search: search, limit: Self.pageSize, offset: items.count) {
-            items += more
+            items += overlay(more)
             hasMore = more.count == Self.pageSize
         }
     }
