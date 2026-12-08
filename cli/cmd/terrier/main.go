@@ -54,7 +54,11 @@ func realMain(args []string) int {
 	} else {
 		_, end := tel.Start(context.Background(), name)
 		err = run(args)
-		end(err)
+		if errors.Is(err, flag.ErrHelp) {
+			end(nil) // -h は失敗ではない
+		} else {
+			end(err)
+		}
 	}
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {

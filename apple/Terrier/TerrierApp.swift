@@ -4,6 +4,7 @@ import TerrierKit
 
 @main
 struct TerrierApp: App {
+    @NSApplicationDelegateAdaptor(TerminationFlusher.self) private var terminationFlusher
     @State private var model: LibraryModel
 
     init() {
@@ -21,10 +22,6 @@ struct TerrierApp: App {
             RootView(model: model)
                 .frame(minWidth: 960, minHeight: 560)
                 .task { model.start() }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-                    Telemetry.shared.log(.info, "app terminating")
-                    Telemetry.shared.flushBlocking()
-                }
         }
         .commands {
             CommandGroup(after: .newItem) {
@@ -32,6 +29,14 @@ struct TerrierApp: App {
                     .keyboardShortcut("o", modifiers: [.command, .shift])
             }
         }
+    }
+}
+
+/// 終了のとき 1 回だけ、送り先に未送信の記録を送る(窓の数に左右されない)
+final class TerminationFlusher: NSObject, NSApplicationDelegate {
+    func applicationWillTerminate(_ notification: Notification) {
+        Telemetry.shared.log(.info, "app terminating")
+        Telemetry.shared.flushBlocking()
     }
 }
 

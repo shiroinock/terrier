@@ -228,4 +228,17 @@ final class TelemetryTests: XCTestCase {
         let attrs = try FileManager.default.attributesOfItem(atPath: dir.appendingPathComponent("terrier-app-2026-12-09.jsonl").path)
         XCTAssertEqual((attrs[.posixPermissions] as? Int), 0o600)
     }
+
+    func testTwoWritersOnTheSameFileKeepEveryLine() throws {
+        let dir = try tempDir()
+        let a = DailyLogFile(dir: dir, prefix: "terrier-app")
+        let b = DailyLogFile(dir: dir, prefix: "terrier-app")
+        for i in 0..<20 {
+            try a.write(Data("a\(i)\n".utf8))
+            try b.write(Data("b\(i)\n".utf8))
+        }
+        let name = try FileManager.default.contentsOfDirectory(atPath: dir.path)[0]
+        let lines = try String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(lines.count, 40, "互いの行を上書きしない")
+    }
 }

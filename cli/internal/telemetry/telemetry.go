@@ -12,6 +12,7 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -92,10 +93,30 @@ func protocolOK(signal string) bool {
 	return p == "" || p == "http/protobuf"
 }
 
-var warnOnce sync.Once
+var (
+	warnMu   sync.Mutex
+	warnSeen = map[string]bool{}
+)
 
+// warn prints each distinct message once on stderr.
 func warn(msg string) {
-	warnOnce.Do(func() { fmt.Fprintln(os.Stderr, "terrier: テレメトリ:", msg) })
+	warnMu.Lock()
+	seen := warnSeen[msg]
+	warnSeen[msg] = true
+	warnMu.Unlock()
+	if !seen {
+		fmt.Fprintln(os.Stderr, "terrier: テレメトリ:", msg)
+	}
+}
+
+func innerType(err error) string {
+	for {
+		u := errors.Unwrap(err)
+		if u == nil {
+			return fmt.Sprintf("%T", err)
+		}
+		err = u
+	}
 }
 
 // Setup starts logging and tracing and installs the result as Logger(). It
@@ -107,7 +128,7 @@ func Setup(ctx context.Context, o Options) *Telemetry {
 		return t
 	}
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
-		warn("送れなかった、または書けなかった: " + fmt.Sprintf("%T", err))
+		warn("送れなかった、または書けなかった: " + innerType(err))
 	}))
 	res := resource.NewSchemaless(
 		attribute.String("service.name", Service),

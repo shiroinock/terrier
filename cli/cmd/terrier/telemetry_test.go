@@ -138,3 +138,14 @@ func TestLogsSendToEndpoint(t *testing.T) {
 		t.Error("ファイルにも出るはず")
 	}
 }
+
+func TestHelpIsNotLoggedAsFailure(t *testing.T) {
+	_, state := telemetryEnv(t)
+	if code := realMain([]string{"ingest", "-h"}); code != 0 {
+		t.Fatal(code)
+	}
+	log := cliLog(t, state)
+	if strings.Contains(log, `"failed"`) || strings.Contains(log, "ERROR") {
+		t.Errorf("-h が失敗として記録された:\n%s", log)
+	}
+}

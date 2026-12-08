@@ -43,13 +43,12 @@ final class DailyLogFile {
         let fm = FileManager.default
         try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let url = dir.appendingPathComponent("\(prefix)-\(today).jsonl")
-        if !fm.fileExists(atPath: url.path) {
-            guard fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-        }
-        let h = try FileHandle(forWritingTo: url)
-        size = Int(try h.seekToEnd())
+        // O_APPEND: 同じファイルに書くプロセスが 2 つあっても、行が互いを上書きしない
+        let fd = Darwin.open(url.path, O_WRONLY | O_APPEND | O_CREAT, 0o600)
+        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        let h = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var st = stat()
+        size = fstat(fd, &st) == 0 ? Int(st.st_size) : 0
         handle = h
         day = today
         prune(today: today)
