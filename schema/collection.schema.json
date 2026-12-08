@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/shiroinock/terrier/schema/collection.schema.json",
+  "title": "terrier のコレクションの frontmatter",
+  "type": "object",
+  "required": ["id", "type", "title", "kind", "created", "updated"],
+  "properties": {
+    "id": { "$ref": "item.schema.json#/$defs/ulid" },
+    "type": { "const": "collection" },
+    "title": { "type": "string" },
+    "kind": { "enum": ["normal", "youtube_playlist", "youtube_channel"] },
+    "parents": { "type": "array", "items": { "$ref": "item.schema.json#/$defs/ulid" } },
+    "order": { "type": "integer" },
+    "sort": { "enum": ["added_desc", "published_asc", "published_desc", "manual"] },
+    "members": { "type": "array", "items": { "$ref": "item.schema.json#/$defs/ulid" } },
+    "url": { "type": ["string", "null"] },
+    "created": { "$ref": "item.schema.json#/$defs/timestamp" },
+    "updated": { "$ref": "item.schema.json#/$defs/timestamp" },
+    "nou_id": { "type": "string" },
+    "nou_updated": { "$ref": "item.schema.json#/$defs/timestamp" },
+    "nou_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+  }
+}
