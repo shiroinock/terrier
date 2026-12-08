@@ -1,0 +1,66 @@
+package doc
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestReplaceManaged(t *testing.T) {
+	body := "前置き\n\n## メモ\n\n自分のメモ\n\n## 本文\n\n古い本文\n\n## 考察\n\n自分の考察\n\n## 字幕\n\n古い字幕\n"
+	got := ReplaceManaged(body, []Section{{"本文", "# 見出し\n新しい本文\n\n## 小見出し\n```\n# コード\n```"}, {"字幕", "[00:01] a"}})
+	for _, want := range []string{"前置き", "## メモ\n\n自分のメモ", "## 考察\n\n自分の考察", "## 本文\n\n### 見出し\n新しい本文\n\n#### 小見出し\n```\n# コード\n```", "## 字幕\n\n[00:01] a"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q が無い:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "古い") {
+		t.Errorf("古い管理部分が残った:\n%s", got)
+	}
+	// 2 回流しても同じ(見出しが増えない)
+	if again := ReplaceManaged(got, []Section{{"本文", "# 見出し\n新しい本文\n\n## 小見出し\n```\n# コード\n```"}, {"字幕", "[00:01] a"}}); again != got {
+		t.Errorf("冪等でない:\n%s\n---\n%s", got, again)
+	}
+}
+
+func TestAppendToSection(t *testing.T) {
+	got := AppendToSection("## メモ\n\n一つ目\n\n## 本文\n\nx\n", "メモ", "二つ目")
+	if !strings.Contains(got, "## メモ\n\n一つ目\n\n二つ目\n") || !strings.Contains(got, "## 本文\n\nx") {
+		t.Errorf("%s", got)
+	}
+	got = AppendToSection("## 本文\n\nx\n", "メモ", "新規")
+	if !strings.HasPrefix(got, "## メモ\n\n新規\n") {
+		t.Errorf("%s", got)
+	}
+	if got := AppendToSection("", "メモ", "a"); got != "## メモ\n\na\n" {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestDemoteClosesOpenFence(t *testing.T) {
+	got := demote("# t\n```go\ncode\n")
+	if !strings.HasSuffix(got, "\n```") || !strings.HasPrefix(got, "### t") {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestSetFieldsKeepsUnknownKeys(t *testing.T) {
+	d, err := Parse([]byte("---\nid: a\ncapture:\n  state: pending\n  source: x\n---\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.SetFields("capture", "state", Str("done"), "attempts", Int(1))
+	out, _ := d.Render()
+	for _, w := range []string{"state: done", "source: x", "attempts: 1"} {
+		if !strings.Contains(string(out), w) {
+			t.Errorf("%q が無い:\n%s", w, out)
+		}
+	}
+}
+
+func TestReplaceManagedKeepsSectionsFreshLacks(t *testing.T) {
+	body := "## 本文\n\n古い\n\n## 字幕\n\n[00:01] 前回の字幕\n\n## メモ\n\nm\n"
+	got := ReplaceManaged(body, []Section{{Heading: "本文", Text: "新しい"}})
+	if !strings.Contains(got, "前回の字幕") || !strings.Contains(got, "新しい") || strings.Contains(got, "古い") {
+		t.Fatalf("%s", got)
+	}
+}

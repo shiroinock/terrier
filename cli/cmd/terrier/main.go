@@ -1,0 +1,337 @@
+// Command terrier is the CLI of the terrier library (design §4).
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/shiroinock/terrier/cli/internal/check"
+	"github.com/shiroinock/terrier/cli/internal/config"
+	"github.com/shiroinock/terrier/cli/internal/inbox"
+	"github.com/shiroinock/terrier/cli/internal/index"
+	"github.com/shiroinock/terrier/cli/internal/ingest"
+	"github.com/shiroinock/terrier/cli/internal/initroot"
+	"github.com/shiroinock/terrier/cli/internal/launchd"
+	"github.com/shiroinock/terrier/cli/internal/nou"
+)
+
+const usage = `terrier — 資料の置き場の CLI
+
+使い方:
+  terrier init [--root DIR]                     AGENTS.md と土台のフォルダを作る
+  terrier index build [--root DIR] [--full]     索引(library.sqlite・fulltext.sqlite・manifest.json)を作る
+  terrier ingest [--root DIR]                   受付箱を資料にし、本文を取り、索引を出す
+  terrier capture ID [--root DIR]               1 件の本文を取り直す
+  terrier check [--root DIR]                    衝突コピー・壊れた frontmatter・iCloud から落ちていないものを数える
+  terrier inbox add URL [--note TEXT] [--title T] [--collection C]... [--tag T]... [--root DIR]
+  terrier launchd plist --bin PATH --log FILE [--root DIR] [--path PATH]   launchd の plist を出す(読み込みはしない)
+  terrier nou import --db FILE [--attachments DIR] [--root DIR] [--dry-run]
+  terrier nou attachments-script --db FILE [--out DIR]
+
+置き場は --root、$TERRIER_ROOT、$XDG_CONFIG_HOME/terrier/config.toml の root の順で決める。
+`
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		fmt.Fprintln(os.Stderr, "terrier:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		fmt.Print(usage)
+		return nil
+	}
+	switch args[0] {
+	case "init":
+		fs := flag.NewFlagSet("init", flag.ContinueOnError)
+		root := fs.String("root", "", "置き場")
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 {
+			if err == nil {
+				err = fmt.Errorf("余計な引数: %v", fs.Args())
+			}
+			return err
+		}
+		r, err := config.Root(*root)
+		if err != nil {
+			return err
+		}
+		return initroot.Ensure(r)
+	case "index":
+		if len(args) < 2 || args[1] != "build" {
+			return fmt.Errorf("使い方: terrier index build")
+		}
+		fs := flag.NewFlagSet("index build", flag.ContinueOnError)
+		root := fs.String("root", "", "置き場")
+		full := fs.Bool("full", false, "全件を読み直す")
+		if err := fs.Parse(args[2:]); err != nil || fs.NArg() > 0 {
+			if err == nil {
+				err = fmt.Errorf("余計な引数: %v", fs.Args())
+			}
+			return err
+		}
+		r, err := config.Root(*root)
+		if err != nil {
+			return err
+		}
+		unlock, err := ingest.Lock(config.CacheDir())
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		res, err := index.Build(index.Options{Root: r, StateDir: config.StateDir(), Full: *full})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("資料 %d 件・コレクション %d 件・衝突 %d 件(読み直し %d 件、除外 %d 件)。世代 %d%s\n",
+			res.Items, res.Collections, res.Conflicts, res.Reread, res.Removed, res.Generation,
+			map[bool]string{true: "", false: "(変わりが無いので出し直さなかった)"}[res.Published])
+		return nil
+	case "nou":
+		return runNou(args[1:])
+	case "ingest":
+		return runIngest(args[1:])
+	case "capture":
+		return runCapture(args[1:])
+	case "check":
+		return runCheck(args[1:])
+	case "inbox":
+		return runInbox(args[1:])
+	case "launchd":
+		return runLaunchd(args[1:])
+	}
+	return fmt.Errorf("知らないコマンド: %s\n\n%s", args[0], usage)
+}
+
+func runNou(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("使い方: terrier nou import | attachments-script")
+	}
+	switch args[0] {
+	case "import":
+		fs := flag.NewFlagSet("nou import", flag.ContinueOnError)
+		root := fs.String("root", "", "置き場")
+		db := fs.String("db", "", "nou の書き出しの sqlite")
+		att := fs.String("attachments", "", "R2 から落とした添付のフォルダ")
+		dry := fs.Bool("dry-run", false, "書かずに件数だけ出す")
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 {
+			if err == nil {
+				err = fmt.Errorf("余計な引数: %v", fs.Args())
+			}
+			return err
+		}
+		if *db == "" {
+			return fmt.Errorf("--db が要る")
+		}
+		r, err := config.Root(*root)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(*db); err != nil {
+			return fmt.Errorf("nou の DB が開けない: %w", err)
+		}
+		if !*dry {
+			unlock, err := ingest.Lock(config.CacheDir())
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			if err := initroot.Ensure(r); err != nil {
+				return err
+			}
+		}
+		rep, err := nou.Import(nou.Options{DB: *db, Root: r, Attachments: *att, DryRun: *dry})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("作った: clip %d・note %d・video %d・collection %d / 書き直し %d / 変わりなし %d / 手元の編集で見送り %d\n",
+			rep.Created["clip"], rep.Created["note"], rep.Created["video"], rep.Created["collection"],
+			rep.Updated, rep.Unchanged, len(rep.EditedLocal))
+		if !*dry {
+			fmt.Println("報告: nou-export/import-report.md")
+		}
+		return nil
+	case "attachments-script":
+		fs := flag.NewFlagSet("nou attachments-script", flag.ContinueOnError)
+		db := fs.String("db", "", "nou の書き出しの sqlite")
+		out := fs.String("out", "", "落とし先(既定 ~/nou-export/r2)")
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 {
+			if err == nil {
+				err = fmt.Errorf("余計な引数: %v", fs.Args())
+			}
+			return err
+		}
+		if *db == "" {
+			return fmt.Errorf("--db が要る")
+		}
+		dir := *out
+		if dir == "" {
+			h, err := os.UserHomeDir()
+			if err != nil {
+				return err
+			}
+			dir = filepath.Join(h, "nou-export", "r2")
+		}
+		return nou.AttachmentsScript(*db, dir, os.Stdout)
+	}
+	return fmt.Errorf("知らないコマンド: nou %s", args[0])
+}
+
+type listFlag []string
+
+func (l *listFlag) String() string     { return strings.Join(*l, ",") }
+func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
+
+func parse(fs *flag.FlagSet, args []string, positional int) ([]string, error) {
+	// allow the positional arguments before or after the flags
+	var pos, rest []string
+	for i := 0; i < len(args); i++ {
+		if strings.HasPrefix(args[i], "-") {
+			rest = append(rest, args[i])
+			name := strings.TrimLeft(args[i], "-")
+			if !strings.Contains(name, "=") {
+				if f := fs.Lookup(name); f != nil {
+					if _, isBool := f.Value.(interface{ IsBoolFlag() bool }); !isBool && i+1 < len(args) {
+						i++
+						rest = append(rest, args[i])
+					}
+				}
+			}
+		} else {
+			pos = append(pos, args[i])
+		}
+	}
+	if err := fs.Parse(rest); err != nil {
+		return nil, err
+	}
+	if len(pos) != positional {
+		return nil, fmt.Errorf("引数の数が違う(%d 個のはず): %v", positional, pos)
+	}
+	return pos, nil
+}
+
+func runIngest(args []string) error {
+	fs := flag.NewFlagSet("ingest", flag.ContinueOnError)
+	root := fs.String("root", "", "置き場")
+	if _, err := parse(fs, args, 0); err != nil {
+		return err
+	}
+	r, err := config.Root(*root)
+	if err != nil {
+		return err
+	}
+	res, err := ingest.Run(context.Background(), ingest.Options{Root: r, StateDir: config.StateDir(), CacheDir: config.CacheDir(),
+		PublishInterval: 5 * time.Minute, Log: os.Stderr})
+	if err != nil {
+		return err
+	}
+	if res.Locked {
+		fmt.Println("別の ingest が動いているので何もしない")
+		return nil
+	}
+	fmt.Printf("受付箱 %d 件: 作った %d・既存に足した %d・読めない %d・次回に回す %d / 本文: 取れた %d・取れない %d\n",
+		res.Seen, res.Created, res.Merged, res.Failed, res.Deferred, res.Captured, res.CaptureFailed)
+	for _, w := range res.Warnings {
+		fmt.Println("注意:", w)
+	}
+	if res.Index != nil && !res.Index.Published {
+		fmt.Println("索引は出し直さなかった(変わりが無いか、前に出してから 5 分たっていない)")
+	}
+	return nil
+}
+
+func runCapture(args []string) error {
+	fs := flag.NewFlagSet("capture", flag.ContinueOnError)
+	root := fs.String("root", "", "置き場")
+	pos, err := parse(fs, args, 1)
+	if err != nil {
+		return err
+	}
+	r, err := config.Root(*root)
+	if err != nil {
+		return err
+	}
+	return ingest.CaptureByID(context.Background(), ingest.Options{Root: r, StateDir: config.StateDir(), CacheDir: config.CacheDir()}, pos[0])
+}
+
+func runCheck(args []string) error {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	root := fs.String("root", "", "置き場")
+	if _, err := parse(fs, args, 0); err != nil {
+		return err
+	}
+	r, err := config.Root(*root)
+	if err != nil {
+		return err
+	}
+	rep, err := check.Run(r)
+	if err != nil {
+		return err
+	}
+	fmt.Print(rep.Summary())
+	if rep.Problems() > 0 {
+		return fmt.Errorf("問題が %d 件ある", rep.Problems())
+	}
+	return nil
+}
+
+func runInbox(args []string) error {
+	if len(args) == 0 || args[0] != "add" {
+		return fmt.Errorf("使い方: terrier inbox add URL")
+	}
+	fs := flag.NewFlagSet("inbox add", flag.ContinueOnError)
+	root := fs.String("root", "", "置き場")
+	note := fs.String("note", "", "メモ")
+	title := fs.String("title", "", "題")
+	var colls, tags listFlag
+	fs.Var(&colls, "collection", "コレクションの ID か名前(複数可)")
+	fs.Var(&tags, "tag", "タグ(複数可)")
+	pos, err := parse(fs, args[1:], 1)
+	if err != nil {
+		return err
+	}
+	r, err := config.Root(*root)
+	if err != nil {
+		return err
+	}
+	p, err := inbox.Write(r, inbox.Entry{URL: pos[0], Title: *title, Note: *note, Collections: colls, Tags: tags, Source: "cli"}, "cli", time.Now())
+	if err != nil {
+		return err
+	}
+	fmt.Println(p)
+	return nil
+}
+
+func runLaunchd(args []string) error {
+	if len(args) == 0 || args[0] != "plist" {
+		return fmt.Errorf("使い方: terrier launchd plist --bin PATH --log FILE")
+	}
+	fs := flag.NewFlagSet("launchd plist", flag.ContinueOnError)
+	root := fs.String("root", "", "置き場")
+	bin := fs.String("bin", "", "terrier の絶対パス")
+	logf := fs.String("log", "", "ログのファイル(iCloud の外。例 ~/Library/Logs/terrier/ingest.log を絶対パスで)")
+	path := fs.String("path", "", "agent の PATH(yt-dlp のある場所)")
+	if _, err := parse(fs, args[1:], 0); err != nil {
+		return err
+	}
+	r, err := config.Root(*root)
+	if err != nil {
+		return err
+	}
+	out, err := launchd.Plist(launchd.Options{Binary: *bin, Root: r, LogFile: *logf, Path: *path})
+	if err != nil {
+		return err
+	}
+	fmt.Print(out)
+	return nil
+}
