@@ -65,6 +65,12 @@ struct ConflictsView: View {
         .background(Lievre.surface)
     }
 
+    /// 置き場を握ってから非同期に動かす(押している間に置き場が外れても落ちない)
+    private func act(_ f: @escaping (URL) async -> Void) {
+        guard let root = model.root else { return }
+        Task { await f(root) }
+    }
+
     private func rowBackground(_ e: StatusModel.Entry) -> some View {
         RoundedRectangle(cornerRadius: 6).fill(status.selection == e ? Lievre.selected : Color.clear).padding(.horizontal, 4)
     }
@@ -72,6 +78,7 @@ struct ConflictsView: View {
     @ViewBuilder
     private var detail: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let e = status.queryError { Banner(message: .init(text: e, isError: true)) }
             if let m = status.message { Banner(message: m) }
             switch status.selection {
             case nil:
@@ -96,17 +103,17 @@ struct ConflictsView: View {
                     .font(.callout).foregroundStyle(Lievre.muted)
                 sidesView { side in
                     Button("この版を残す") {
-                        Task { await status.resolveDuplicate(root: model.root!, rowID: r.id, keep: side.path, mergeMeta: false) }
+                        act { await status.resolveDuplicate(root: $0, rowID: r.id, keep: side.path, mergeMeta: false) }
                     }
                 }
                 HStack {
                     Spacer()
                     Button("混ぜる(新しい版を残し、タグとコレクションを足す)") {
                         if let keep = newest(status.sides) {
-                            Task { await status.resolveDuplicate(root: model.root!, rowID: r.id, keep: keep, mergeMeta: true) }
+                            act { await status.resolveDuplicate(root: $0, rowID: r.id, keep: keep, mergeMeta: true) }
                         }
                     }
-                    .disabled(status.sides.count < 2 || status.busy)
+                    .disabled(status.sides.count < 2 || newest(status.sides) == nil || status.busy)
                 }
             } else {
                 Text(r.detail).font(.callout).foregroundStyle(Lievre.danger).textSelection(.enabled)
@@ -133,11 +140,11 @@ struct ConflictsView: View {
                 .font(.callout).foregroundStyle(Lievre.muted)
             sidesView { side in
                 if side.label == "手元の版" {
-                    Button("手元の版を残す") { Task { await status.discardCopy(root: model.root!, copy: c.path) } }
+                    Button("手元の版を残す") { act { await status.discardCopy(root: $0, copy: c.path) } }
                 } else if status.sides.count > 1 {
-                    Button("相手の版にする") { Task { await status.adoptCopy(root: model.root!, copy: c.path) } }
+                    Button("相手の版にする") { act { await status.adoptCopy(root: $0, copy: c.path) } }
                 } else {
-                    Button("このコピーを捨てる") { Task { await status.discardCopy(root: model.root!, copy: c.path) } }
+                    Button("このコピーを捨てる") { act { await status.discardCopy(root: $0, copy: c.path) } }
                 }
             }
         }

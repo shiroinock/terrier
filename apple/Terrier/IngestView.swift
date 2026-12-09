@@ -11,6 +11,7 @@ struct IngestView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Text("取り込み").font(.title2.weight(.semibold)).foregroundStyle(Lievre.text)
+                if let e = status.queryError { Banner(message: .init(text: e, isError: true)) }
                 if let m = model.manifest {
                     lastRun(m)
                     inbox

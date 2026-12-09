@@ -117,8 +117,16 @@ final class LibraryModel {
     /// 衝突と取り込みの画面の中身を、索引と置き場から読み直す。
     func refreshStatus() async {
         guard let root, let index else { return }
-        let rows = (try? index.conflicts()) ?? []
-        let failed = (try? index.captureFailed()) ?? []
+        // 世代は最初に取る(あとから始めた読み直しが先に終わっても、古い結果が上書きしないように)
+        let token = status.beginScan()
+        let rows: [ConflictRow], failed: [Item]
+        do {
+            rows = try index.conflicts()
+            failed = try index.captureFailed()
+        } catch {
+            status.scanFailed(token: token, "索引を読めなかった: \(error)")
+            return
+        }
         // `conflicts/` の版の元の資料(索引から引く)
         let copies = await Task.detached(priority: .userInitiated) { ConflictStore.copies(root: root) }.value
         guard root == self.root else { return }
@@ -126,7 +134,7 @@ final class LibraryModel {
         for c in copies {
             if let id = c.itemID, mains[id] == nil, let it = try? index.item(id: id) { mains[id] = it.path }
         }
-        await status.reload(root: root, rows: rows, failed: failed, mainPaths: mains)
+        await status.reload(token: token, root: root, rows: rows, failed: failed, copies: copies, mainPaths: mains)
     }
 
     var selectedItem: Item? { items.first { $0.id == selection } ?? (editor.isDirty && held?.id == selection ? held : nil) }

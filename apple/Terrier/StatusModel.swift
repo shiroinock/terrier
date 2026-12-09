@@ -33,6 +33,8 @@ final class StatusModel {
     private(set) var loadingSides = false
     private(set) var busy = false
     var message: Message?
+    /// 索引の問い合わせに失敗した理由(前の内容を残したまま出す)
+    private(set) var queryError: String?
     private(set) var selection: Entry?
 
     /// 片付けたが、索引にはまだ残っている衝突(次の索引で消える)
@@ -61,13 +63,31 @@ final class StatusModel {
     }
 
     /// 索引から読んだもの(同じ id・読めないファイル・本文を取れなかった資料)と、置き場の様子を読み直す。
-    func reload(root: URL, rows: [ConflictRow], failed: [Item], mainPaths: [String: String]) async {
+    /// 読み直しを始める。返す世代を `reload(token:…)` に渡す。あとから始めた読み直しがあれば、この結果は捨てられる。
+    func beginScan() -> Int {
         scanToken += 1
-        let token = scanToken
-        let (copies, inbox, failures) = await Task.detached(priority: .userInitiated) {
-            (ConflictStore.copies(root: root), InboxStatus.scan(root: root), IngestStatus.failures(root: root, items: failed))
+        return scanToken
+    }
+
+    /// 索引の問い合わせに失敗した。前の内容は残し、理由を出す(空の一覧を「片付けるものはない」と見せない)。
+    func scanFailed(token: Int, _ message: String) {
+        guard token == scanToken else { return }
+        queryError = message
+    }
+
+    /// 索引から読んだもの(同じ id・読めないファイル・本文を取れなかった資料)と、置き場の様子で読み直す。
+    func reload(root: URL, rows: [ConflictRow], failed: [Item], mainPaths: [String: String]) async {
+        let token = beginScan()
+        let copies = await Task.detached(priority: .userInitiated) { ConflictStore.copies(root: root) }.value
+        await reload(token: token, root: root, rows: rows, failed: failed, copies: copies, mainPaths: mainPaths)
+    }
+
+    func reload(token: Int, root: URL, rows: [ConflictRow], failed: [Item], copies: [ConflictCopy], mainPaths: [String: String]) async {
+        let (inbox, failures) = await Task.detached(priority: .userInitiated) {
+            (InboxStatus.scan(root: root), IngestStatus.failures(root: root, items: failed))
         }.value
         guard !Task.isCancelled, token == scanToken else { return }
+        queryError = nil
         self.rows = rows
         self.mainPaths = mainPaths
         self.copies = copies
@@ -167,7 +187,7 @@ final class StatusModel {
         await run("copy.adopt", ["item.id": .string(id)]) {
             try ConflictStore.adoptCopy(root: root, main: main, copy: copy)
             return "相手の版に置き換えた。手元の版は conflicts/resolved/ に置いた"
-        } onSuccess: {}
+        }
         await refreshCopies(root: root)
     }
 
@@ -177,19 +197,17 @@ final class StatusModel {
         await run("copy.discard", ["item.id": .string(c.itemID ?? "")]) {
             try ConflictStore.discardCopy(root: root, copy: copy)
             return "相手の版をごみ箱へ移した"
-        } onSuccess: {}
+        }
         await refreshCopies(root: root)
     }
 
-    private func run(_ name: String, _ attrs: TelemetryAttributes, _ work: @escaping @Sendable () throws -> String,
-                     onSuccess: () -> Void) async {
+    private func run(_ name: String, _ attrs: TelemetryAttributes, _ work: @escaping @Sendable () throws -> String) async {
         busy = true
         defer { busy = false }
         let result = await Task.detached(priority: .userInitiated) { () -> Result<String, Error> in Result { try work() } }.value
         switch result {
         case .success(let text):
             message = Message(text: text, isError: false)
-            onSuccess()
         case .failure(let e):
             message = Message(text: "片付けられなかった: \(e)", isError: true)
             Telemetry.shared.log(.warn, "conflict action failed", attrs.merging(["action": .string(name)]) { a, _ in a }, error: e)

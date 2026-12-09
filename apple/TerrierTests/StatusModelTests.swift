@@ -170,6 +170,25 @@ final class StatusModelTests: XCTestCase {
         XCTAssertTrue(s.visibleRows.isEmpty)
     }
 
+    func testAFailedQueryKeepsTheRowsAndShowsWhy() async throws {
+        let s = StatusModel()
+        await s.reload(root: root, rows: [dupRow()], failed: [], mainPaths: [:])
+        s.scanFailed(token: s.beginScan(), "索引を読めなかった: locked")
+        XCTAssertEqual(s.visibleRows.count, 1, "失敗を「衝突なし」に見せない")
+        XCTAssertEqual(s.queryError, "索引を読めなかった: locked")
+        await s.reload(root: root, rows: [dupRow()], failed: [], mainPaths: [:])
+        XCTAssertNil(s.queryError, "読めたら消す")
+    }
+
+    func testAnOlderTokenLandingAfterANewerOneIsDropped() async throws {
+        let s = StatusModel()
+        let older = s.beginScan()
+        let newer = s.beginScan()
+        await s.reload(token: newer, root: root, rows: [], failed: [], copies: [], mainPaths: [:])
+        await s.reload(token: older, root: root, rows: [dupRow()], failed: [], copies: [], mainPaths: [:])
+        XCTAssertTrue(s.rows.isEmpty, "先に読み始めた古い結果が、あとから着いても上書きしない")
+    }
+
     func testIngestStatusReadsInboxAndFailures() async throws {
         try put("inbox/a.json", "{}")
         try put("inbox/failed/bad.json", "x")
