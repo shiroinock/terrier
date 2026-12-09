@@ -54,6 +54,7 @@ final class LibraryModel {
         self.cacheDir = cacheDir ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("dev.shiroinock.terrier")
         root = RootResolver.resolve(env: env, configFile: configFile, saved: defaults.string(forKey: "root"))
+        status.refresh = { [weak self] in await self?.refreshStatus() }
     }
 
 

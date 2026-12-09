@@ -40,8 +40,9 @@ final class StatusModelTests: XCTestCase {
         XCTAssertEqual(s.message?.isError, false)
         XCTAssertFalse(exists("items/a/one 2.md"))
         XCTAssertTrue(exists("items/a/one.md"))
-        // 退避した版が「混ぜられなかった版」に出る。索引にはまだ残る行は隠す
-        XCTAssertEqual(s.copies.count, 1)
+        // 退避した版は conflicts/resolved/ に置き、「混ぜられなかった版」には出さない。索引にはまだ残る行は隠す
+        XCTAssertTrue(exists("conflicts/resolved"))
+        XCTAssertTrue(s.copies.isEmpty)
         XCTAssertTrue(s.visibleRows.isEmpty)
         XCTAssertNil(s.selection, "片付けた衝突の選択は外れる")
     }
@@ -92,6 +93,48 @@ final class StatusModelTests: XCTestCase {
         XCTAssertEqual(s.sides.map(\.label), ["相手の版"])
         await s.adoptCopy(root: root, copy: "conflicts/01Z-x.md")   // 元が無いので何もしない
         XCTAssertTrue(exists("conflicts/01Z-x.md"))
+        XCTAssertEqual(s.message?.isError, true, "押しても何も起きない、にはしない。理由を出す")
+    }
+
+    func testSelectingAnotherEntryClearsThePreviousSidesAtOnce() async throws {
+        try put("items/a/one.md", doc(title: "一", body: "first"))
+        try put("items/a/one 2.md", doc(title: "二", body: "second"))
+        try put("conflicts/01A-x.md", doc(title: "相手", body: "theirs"))
+        let s = StatusModel()
+        await s.reload(root: root, rows: [dupRow()], failed: [], mainPaths: ["01A": "items/a/one.md"])
+        await s.select(.row(dupRow().id), root: root)
+        XCTAssertEqual(s.sides.count, 2)
+        let t = Task { await s.select(.copy("conflicts/01A-x.md"), root: root) }
+        // 選んだ直後(読み込みの完了前)に、前の選択の版が残っていない
+        await Task.yield()
+        XCTAssertTrue(s.sides.allSatisfy { $0.path != "items/a/one 2.md" })
+        await t.value
+        XCTAssertEqual(s.sides.map(\.label), ["手元の版", "相手の版"])
+        // 見つからない行を選んでも、読み込み中のままにならない
+        await s.select(.row("nothing"), root: root)
+        XCTAssertFalse(s.loadingSides)
+        XCTAssertTrue(s.sides.isEmpty)
+    }
+
+    func testKeepingAPathThatIsNoLongerInTheRowIsRefused() async throws {
+        try put("items/a/one.md", doc(title: "一", body: "first"))
+        try put("items/a/one 2.md", doc(title: "二", body: "second"))
+        let s = StatusModel()
+        await s.reload(root: root, rows: [dupRow()], failed: [], mainPaths: [:])
+        await s.resolveDuplicate(root: root, rowID: dupRow().id, keep: "items/a/one 3.md", mergeMeta: false)
+        XCTAssertEqual(s.message?.isError, true)
+        XCTAssertTrue(exists("items/a/one.md") && exists("items/a/one 2.md"), "どのファイルも動かさない")
+    }
+
+    func testAnOlderScanLandingLateDoesNotUndoANewerResult() async throws {
+        try put("conflicts/01A-x.md", doc(title: "相手", body: "theirs"))
+        let s = StatusModel()
+        // 同時に 2 回読み直す。あとから始めた方が結果になる
+        let a = Task { await s.reload(root: root, rows: [dupRow()], failed: [], mainPaths: [:]) }
+        await Task.yield()   // a が走査に入ってから、b を始める
+        let b = Task { await s.reload(root: root, rows: [], failed: [], mainPaths: [:]) }
+        await a.value; await b.value
+        XCTAssertTrue(s.rows.isEmpty)
     }
 
     func testFailedActionReportsAnErrorAndKeepsTheFiles() async throws {

@@ -22,7 +22,7 @@ struct SidebarView: View {
                 }
                 Section("状況") {
                     ScreenRow(model: model, screen: .conflicts, icon: "exclamationmark.triangle", title: "衝突",
-                              count: model.counts.conflicts + model.status.copies.count)
+                              count: model.status.conflictCount)
                     ScreenRow(model: model, screen: .ingest, icon: "arrow.down.to.line", title: "取り込み",
                               count: (model.manifest?.ingest?.captureFailedTotal ?? 0) + (model.status.inbox?.failed.count ?? 0))
                 }

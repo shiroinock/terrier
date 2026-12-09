@@ -15,17 +15,22 @@ public enum ConflictError: Error, Equatable, CustomStringConvertible {
     case notAnItem(String)
     case sameFile
     case outsideRoot
+    case differentID
+    case missing(String)
 
     public var description: String {
         switch self {
         case .notAnItem(let p): return "frontmatter が読めない: \(p)"
         case .sameFile: return "同じファイルを 2 つ選んでいる"
         case .outsideRoot: return "置き場の外のファイルは扱わない"
+        case .differentID: return "id が違うファイルは片付けない(画面の内容が古いかもしれない。開き直す)"
+        case .missing(let p): return "ファイルが見つからない(画面の内容が古いかもしれない): \(p)"
         }
     }
 }
 
-/// 衝突の片付け(設計 §5.2・§5.3)。消さずに、使わない版は `conflicts/` に退避する。
+/// 衝突の片付け(設計 §5.2・§5.3)。消さずに、使わない版は `conflicts/resolved/` に退避する
+/// (画面の一覧には出ない。`conflicts/` の直下だけが「混ぜられなかった版」)。
 /// 完全に捨てるのは「コピーを捨てる」だけで、ごみ箱へ移す。
 public enum ConflictStore {
     /// `conflicts/` の下の Markdown。新しいものが先。
@@ -47,18 +52,26 @@ public enum ConflictStore {
     /// 手元の版(本体)を残し、相手の版のコピーをごみ箱へ移す。
     public static func discardCopy(root: URL, copy: String) throws {
         let url = try inConflicts(root: root, path: copy)
-        try coordinatedWrite(url) { u in
+        try coordinatedWrite(url, options: .forDeleting) { u in
             var out: NSURL?
             try FileManager.default.trashItem(at: u, resultingItemURL: &out)
         }
     }
 
-    /// 相手の版で本体を置き換え、コピーをごみ箱へ移す。`updated` は今に進める(ほかの端末と取り込みが「新しい」と見るように)。
-    public static func adoptCopy(root: URL, main: String, copy: String, now: Date = Date()) throws {
+    /// 相手の版で本体を置き換え、コピーをごみ箱へ移す。手元の版は `conflicts/resolved/` に退避する。
+    /// `updated` は今に進める(ほかの端末と取り込みが「新しい」と見るように)。
+    public static func adoptCopy(root: URL, main: String, copy: String, now: Date = Date(), device: String = ItemStore.deviceName) throws {
         let copyURL = try inConflicts(root: root, path: copy)
         let mainURL = try ItemStore.resolve(root: root, path: main)
+        guard FileManager.default.fileExists(atPath: mainURL.path) else { throw ConflictError.missing(main) }
         let copyText = try String(contentsOf: copyURL, encoding: .utf8)
         guard var f = MarkdownFile(parsing: copyText) else { throw ConflictError.notAnItem(copy) }
+        // 手元の版は、上書きの前に退避する(消さない)
+        let mineText = try String(contentsOf: mainURL, encoding: .utf8)
+        guard let mineFile = MarkdownFile(parsing: mineText) else { throw ConflictError.notAnItem(main) }
+        guard mineFile.scalar("id") == f.scalar("id") else { throw ConflictError.differentID }
+        let rel = try aside(root: root, id: mineFile.scalar("id") ?? "item", suffix: "mine", now: now, device: device)
+        try mineText.write(to: try ItemStore.resolve(root: root, path: rel), atomically: true, encoding: .utf8)
         f.setScalar("updated", ItemStore.iso(now), timestamp: true)
         let out = f.render()
         try coordinatedWrite(mainURL) { u in try out.write(to: u, atomically: true, encoding: .utf8) }
@@ -74,17 +87,17 @@ public enum ConflictStore {
         let keepURL = try ItemStore.resolve(root: root, path: keep)
         let dropURL = try ItemStore.resolve(root: root, path: drop)
         guard keepURL != dropURL else { throw ConflictError.sameFile }
+        for (u, p) in [(keepURL, keep), (dropURL, drop)] where !FileManager.default.fileExists(atPath: u.path) { throw ConflictError.missing(p) }
         let dropText = try String(contentsOf: dropURL, encoding: .utf8)
         guard let dropFile = MarkdownFile(parsing: dropText) else { throw ConflictError.notAnItem(drop) }
+        // 同じ id のものだけを片付ける(画面の内容が古くて、別のファイルを指していないか)
+        guard let keepFile = MarkdownFile(parsing: try String(contentsOf: keepURL, encoding: .utf8)),
+              keepFile.scalar("id") == dropFile.scalar("id") else { throw ConflictError.differentID }
 
         // 先に退避する(足し合わせの途中で失敗しても、どちらの版も残る)
-        let stem = "conflicts/\(Self.safe(dropFile.scalar("id") ?? "item"))-\(Self.stamp(now))-\(Self.safe(device))-dup"
-        var rel = stem + ".md"
-        var n = 2
-        while FileManager.default.fileExists(atPath: root.appendingPathComponent(rel).path) { rel = "\(stem)-\(n).md"; n += 1 }
+        let rel = try aside(root: root, id: dropFile.scalar("id") ?? "item", suffix: "dup", now: now, device: device)
         let dest = try ItemStore.resolve(root: root, path: rel)
-        try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try coordinatedWrite(dropURL) { u in try FileManager.default.moveItem(at: u, to: dest) }
+        try coordinatedMove(from: dropURL, to: dest)
 
         if mergeMeta {
             let base = try ItemStore.load(root: root, path: keep)
@@ -106,11 +119,35 @@ public enum ConflictStore {
         return url
     }
 
-    private static func coordinatedWrite(_ url: URL, _ body: (URL) throws -> Void) throws {
+    /// 退避先(`conflicts/resolved/<id>-<時刻>-<端末>-<suffix>[-n].md`)の相対パス。使われていない名前を返し、フォルダを作る。
+    private static func aside(root: URL, id: String, suffix: String, now: Date, device: String) throws -> String {
+        let stem = "conflicts/resolved/\(safe(id))-\(stamp(now))-\(safe(device))-\(suffix)"
+        var rel = stem + ".md"
+        var n = 2
+        while FileManager.default.fileExists(atPath: root.appendingPathComponent(rel).path) { rel = "\(stem)-\(n).md"; n += 1 }
+        let dest = try ItemStore.resolve(root: root, path: rel)
+        try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return rel
+    }
+
+    private static func coordinatedWrite(_ url: URL, options: NSFileCoordinator.WritingOptions = .forMerging,
+                                         _ body: (URL) throws -> Void) throws {
         var thrown: Error?
         var coordError: NSError?
-        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forMerging, error: &coordError) { u in
+        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: options, error: &coordError) { u in
             do { try body(u) } catch { thrown = error }
+        }
+        if let coordError { throw coordError }
+        if let thrown { throw thrown }
+    }
+
+    /// 移す。元は `.forMoving`、先は `.forReplacing` で調整する(同期が途中の状態を見ないように)。
+    private static func coordinatedMove(from src: URL, to dest: URL) throws {
+        var thrown: Error?
+        var coordError: NSError?
+        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: src, options: .forMoving, writingItemAt: dest, options: .forReplacing,
+                                                        error: &coordError) { s, d in
+            do { try FileManager.default.moveItem(at: s, to: d) } catch { thrown = error }
         }
         if let coordError { throw coordError }
         if let thrown { throw thrown }

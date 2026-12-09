@@ -43,6 +43,35 @@ final class ConflictStoreTests: XCTestCase {
         XCTAssertTrue(m.contains("custom: keep-me"))
         XCTAssertFalse(m.contains("updated: 2026-12-01"))
         XCTAssertFalse(exists("conflicts/01A-2.md"))
+        // 手元の版は消さずに退避する
+        let kept = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("conflicts/resolved").path)
+        XCTAssertEqual(kept.count, 1)
+        XCTAssertTrue(kept[0].hasSuffix("-mine.md"))
+        XCTAssertTrue(try read("conflicts/resolved/" + kept[0]).contains("mine"))
+    }
+
+    func testAdoptCopyRefusesAMissingOrDifferentMain() throws {
+        try put("conflicts/01A-2.md", doc(title: "相手", body: "theirs"))
+        XCTAssertThrowsError(try ConflictStore.adoptCopy(root: root, main: "items/a/gone.md", copy: "conflicts/01A-2.md")) {
+            XCTAssertEqual($0 as? ConflictError, .missing("items/a/gone.md"))
+        }
+        try put("items/a/other.md", doc(id: "01B", title: "別", body: "other"))
+        XCTAssertThrowsError(try ConflictStore.adoptCopy(root: root, main: "items/a/other.md", copy: "conflicts/01A-2.md")) {
+            XCTAssertEqual($0 as? ConflictError, .differentID)
+        }
+        XCTAssertTrue(exists("conflicts/01A-2.md"))
+        XCTAssertTrue(try read("items/a/other.md").contains("other"))
+    }
+
+    func testResolveDuplicateRefusesDifferentIDsAndMissingFiles() throws {
+        try put("items/a/one.md", doc(title: "一", body: "first"))
+        try put("items/a/two.md", doc(id: "01B", title: "二", body: "second"))
+        XCTAssertThrowsError(try ConflictStore.resolveDuplicate(root: root, keep: "items/a/one.md", drop: "items/a/two.md", mergeMeta: false)) {
+            XCTAssertEqual($0 as? ConflictError, .differentID)
+        }
+        XCTAssertThrowsError(try ConflictStore.resolveDuplicate(root: root, keep: "items/a/gone.md", drop: "items/a/two.md", mergeMeta: false))
+        XCTAssertTrue(exists("items/a/one.md")); XCTAssertTrue(exists("items/a/two.md"))
+        XCTAssertTrue(ConflictStore.copies(root: root).isEmpty)
     }
 
     func testDiscardCopyKeepsMain() throws {
@@ -64,7 +93,7 @@ final class ConflictStoreTests: XCTestCase {
         try put("items/a/one.md", doc(title: "一", tags: ["x"], body: "first"))
         try put("items/a/one 2.md", doc(title: "二", tags: ["y"], body: "second"))
         let moved = try ConflictStore.resolveDuplicate(root: root, keep: "items/a/one.md", drop: "items/a/one 2.md", mergeMeta: false)
-        XCTAssertTrue(moved.hasPrefix("conflicts/01A-"))
+        XCTAssertTrue(moved.hasPrefix("conflicts/resolved/01A-"))
         XCTAssertTrue(moved.hasSuffix("-dup.md"))
         XCTAssertFalse(exists("items/a/one 2.md"))
         XCTAssertTrue(try read(moved).contains("second"))
@@ -77,8 +106,7 @@ final class ConflictStoreTests: XCTestCase {
         try put("items/a/one.md", doc(title: "一", tags: ["x"], body: "first"))
         try put("items/a/one 2.md", doc(title: "二", tags: ["y", "x"], body: "second"))
         try ConflictStore.resolveDuplicate(root: root, keep: "items/a/one.md", drop: "items/a/one 2.md", mergeMeta: true)
-        let kept = try ConflictStore.copies(root: root).count
-        XCTAssertEqual(kept, 1)
+        XCTAssertTrue(ConflictStore.copies(root: root).isEmpty, "退避した版は「混ぜられなかった版」の一覧に出ない")
         let item = try ItemStore.load(root: root, path: "items/a/one.md")
         XCTAssertEqual(item.tags, ["x", "y"])
         XCTAssertEqual(item.title, "一")
@@ -105,11 +133,11 @@ final class ConflictStoreTests: XCTestCase {
     }
 
     func testResolveDuplicateWithHostileIDStaysInConflicts() throws {
-        try put("items/a/one.md", doc(title: "一", body: "first"))
+        try put("items/a/one.md", doc(id: "../../evil", title: "一", body: "first"))
         try put("items/a/two.md", doc(id: "../../evil", title: "二", body: "second"))
         let moved = try ConflictStore.resolveDuplicate(root: root, keep: "items/a/one.md", drop: "items/a/two.md", mergeMeta: false)
-        XCTAssertTrue(moved.hasPrefix("conflicts/"))
-        XCTAssertFalse(moved.dropFirst("conflicts/".count).contains("/"))
+        XCTAssertTrue(moved.hasPrefix("conflicts/resolved/"))
+        XCTAssertFalse(moved.dropFirst("conflicts/resolved/".count).contains("/"))
         XCTAssertTrue(exists(moved))
     }
 

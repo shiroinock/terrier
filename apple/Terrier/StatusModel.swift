@@ -40,23 +40,29 @@ final class StatusModel {
     /// `conflicts/` の版の元の資料の置き場所(索引から)
     private var mainPaths: [String: String] = [:]
     private var loadToken = 0
+    /// 読み直しの世代。古い走査があとから着いても、新しい結果を上書きしない
+    private var scanToken = 0
+    /// 片付けのあとに、索引と置き場を読み直させる(LibraryModel が入れる)
+    var refresh: (@MainActor () async -> Void)?
 
     var visibleRows: [ConflictRow] { rows.filter { !resolved.contains($0.id) } }
     var conflictCount: Int { visibleRows.count + copies.count }
 
     func reset() {
         rows = []; copies = []; inbox = nil; failures = []; sides = []; selection = nil
-        resolved = []; mainPaths = [:]; message = nil; loadToken += 1
+        resolved = []; mainPaths = [:]; message = nil; loadToken += 1; scanToken += 1; loadingSides = false
     }
 
     /// 索引から読んだもの(同じ id・読めないファイル・本文を取れなかった資料)と、置き場の様子を読み直す。
     func reload(root: URL, rows: [ConflictRow], failed: [Item], mainPaths: [String: String]) async {
-        self.rows = rows
-        self.mainPaths = mainPaths
+        scanToken += 1
+        let token = scanToken
         let (copies, inbox, failures) = await Task.detached(priority: .userInitiated) {
             (ConflictStore.copies(root: root), InboxStatus.scan(root: root), IngestStatus.failures(root: root, items: failed))
         }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, token == scanToken else { return }
+        self.rows = rows
+        self.mainPaths = mainPaths
         self.copies = copies
         self.inbox = inbox
         self.failures = failures
@@ -77,11 +83,14 @@ final class StatusModel {
         message = nil
         loadToken += 1
         let token = loadToken
-        guard let e, let root else { sides = []; loadingSides = false; return }
+        // 前の選択の版を残さない(新しい選択の見出しとボタンの下に、別の版が出ないように)
+        sides = []
+        loadingSides = false
+        guard let e, let root else { return }
         var wanted: [(label: String, path: String)] = []
         switch e {
         case .row(let id):
-            guard let r = rows.first(where: { $0.id == id }) else { sides = []; return }
+            guard let r = rows.first(where: { $0.id == id }) else { return }
             if r.kind == "duplicate-id" {
                 wanted = r.paths.split(separator: "\n").map(String.init).enumerated().map { ("ファイル \($0.offset + 1)", $0.element) }
             }
@@ -105,14 +114,19 @@ final class StatusModel {
 
     // MARK: 片付け
 
-    /// 同じ `id` のファイルが複数あるとき、`keep` を残して、ほかは `conflicts/` に退避する。
+    /// 同じ `id` のファイルが複数あるとき、`keep` を残して、ほかは `conflicts/resolved/` に退避する。
     func resolveDuplicate(root: URL, rowID: String, keep: String, mergeMeta: Bool) async {
         guard !busy, let r = rows.first(where: { $0.id == rowID }) else { return }
+        // 画面の版が古くなっていないか(見回りで行が読み直されて、ファイルの名前が変わっていないか)
+        guard r.paths.split(separator: "\n").map(String.init).contains(keep) else {
+            message = Message(text: "画面の内容が古い。開き直してから選ぶ", isError: true)
+            return
+        }
         let drops = r.paths.split(separator: "\n").map(String.init).filter { $0 != keep }
         let tel = Telemetry.shared
         await run("duplicate.resolve", ["item.id": .string(r.itemID ?? ""), "merge.meta": .bool(mergeMeta)]) {
             for d in drops { try ConflictStore.resolveDuplicate(root: root, keep: keep, drop: d, mergeMeta: mergeMeta) }
-            return "残す版を決めた。ほかの版は conflicts/ に置いた(\(drops.count) 件)"
+            return "残す版を決めた。ほかの版は conflicts/resolved/ に置いた(\(drops.count) 件)"
         } onSuccess: {
             self.resolved.insert(rowID)
             tel.log(.info, "duplicate resolved", ["item.id": .string(r.itemID ?? ""), "dropped": .int(drops.count)])
@@ -122,10 +136,14 @@ final class StatusModel {
 
     /// `conflicts/` の相手の版を、手元の版に代えて使う。
     func adoptCopy(root: URL, copy: String) async {
-        guard !busy, let c = copies.first(where: { $0.path == copy }), let id = c.itemID, let main = mainPaths[id] else { return }
+        guard !busy, let c = copies.first(where: { $0.path == copy }) else { return }
+        guard let id = c.itemID, let main = mainPaths[id] else {
+            message = Message(text: "元の資料が索引に見つからない。相手の版に置き換えられない", isError: true)
+            return
+        }
         await run("copy.adopt", ["item.id": .string(id)]) {
             try ConflictStore.adoptCopy(root: root, main: main, copy: copy)
-            return "相手の版に置き換えた"
+            return "相手の版に置き換えた。手元の版は conflicts/resolved/ に置いた"
         } onSuccess: {}
         await refreshCopies(root: root)
     }
@@ -155,10 +173,12 @@ final class StatusModel {
         }
     }
 
+    /// 片付けのあと。走査中の古い結果を捨てさせ、索引と置き場を読み直す。
     private func refreshCopies(root: URL) async {
+        scanToken += 1
         let c = await Task.detached { ConflictStore.copies(root: root) }.value
         copies = c
-        let keep = selection
-        if let s = keep, !has(s) { selection = nil; sides = [] }
+        if let s = selection, !has(s) { selection = nil; sides = []; loadingSides = false; loadToken += 1 }
+        await refresh?()
     }
 }

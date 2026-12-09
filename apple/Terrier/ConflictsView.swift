@@ -76,7 +76,7 @@ struct ConflictsView: View {
             switch status.selection {
             case nil:
                 Placeholder(icon: "arrow.triangle.merge", title: "衝突を選ぶ",
-                            message: "左から選ぶと、版を並べて見られる。使わない版は消さずに conflicts/ に置く(コピーを捨てるときだけごみ箱)。") { EmptyView() }
+                            message: "左から選ぶと、版を並べて見られる。使わない版は消さずに conflicts/resolved/ に置く(コピーを捨てるときだけごみ箱)。") { EmptyView() }
             case .row(let id):
                 if let r = status.rows.first(where: { $0.id == id }) { rowDetail(r) }
             case .copy(let p):
@@ -92,7 +92,7 @@ struct ConflictsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(r.kind == "duplicate-id" ? "同じ id のファイルが複数ある" : "frontmatter が読めないファイル").font(.title3.weight(.semibold)).foregroundStyle(Lievre.text)
             if r.kind == "duplicate-id" {
-                Text("iCloud や AI が別ファイルを作ったとき。残す版を選ぶと、ほかは conflicts/ に置く。「混ぜる」は、新しい版を残してタグとコレクションを足す。")
+                Text("iCloud や AI が別ファイルを作ったとき。残す版を選ぶと、ほかは conflicts/resolved/ に置く。「混ぜる」は、新しい版を残してタグとコレクションを足す。")
                     .font(.callout).foregroundStyle(Lievre.muted)
                 sidesView { side in
                     Button("この版を残す") {
