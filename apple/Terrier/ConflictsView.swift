@@ -149,6 +149,9 @@ struct ConflictsView: View {
                     Button("手元の版を残す") { act { await status.discardCopy(root: $0, copy: c.path) } }
                 } else if status.sides.first(where: { $0.label == "手元の版" })?.item != nil {
                     Button("相手の版にする") { act { await status.adoptCopy(root: $0, copy: c.path) } }
+                } else if status.sides.contains(where: { $0.label == "手元の版" }) {
+                    // 手元のファイルが読めない。唯一読める相手の版を、うっかり捨てさせない
+                    Text("手元のファイルが読めない。先に手元のファイルを直す。").font(.caption).foregroundStyle(Lievre.danger)
                 } else {
                     Button("このコピーを捨てる") { act { await status.discardCopy(root: $0, copy: c.path) } }
                 }

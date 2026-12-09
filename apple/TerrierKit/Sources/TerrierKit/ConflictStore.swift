@@ -75,7 +75,7 @@ public enum ConflictStore {
         try coordinatedWrite(mainURL) { u in
             let mineText = try String(contentsOf: u, encoding: .utf8)
             guard let mineFile = MarkdownFile(parsing: mineText) else { throw ConflictError.notAnItem(main) }
-            guard mineFile.scalar("id") == copyID else { throw ConflictError.differentID }
+            guard let copyID, mineFile.scalar("id") == copyID else { throw ConflictError.differentID }
             let rel = try aside(root: root, id: mineFile.scalar("id") ?? "item", suffix: "mine", now: now, device: device)
             try mineText.write(to: try ItemStore.resolve(root: root, path: rel), atomically: true, encoding: .utf8)
             try out.write(to: u, atomically: true, encoding: .utf8)

@@ -6,6 +6,8 @@ import TerrierKit
 struct IngestView: View {
     @Bindable var model: LibraryModel
     private var status: StatusModel { model.status }
+    /// 索引から読む失敗の上限(`LibraryIndex.captureFailed` の既定)
+    private static let failureLimit = 100
 
     var body: some View {
         ScrollView {
@@ -90,8 +92,8 @@ struct IngestView: View {
                     .padding(.vertical, 4)
                     Divider().overlay(Lievre.border)
                 }
-                if model.counts.captureFailed > status.failures.count {
-                    Text("ほか \(model.counts.captureFailed - status.failures.count) 件").font(.caption).foregroundStyle(Lievre.subtle)
+                if model.counts.captureFailed > Self.failureLimit {
+                    Text("ほか \(model.counts.captureFailed - Self.failureLimit) 件").font(.caption).foregroundStyle(Lievre.subtle)
                 }
             }
         }

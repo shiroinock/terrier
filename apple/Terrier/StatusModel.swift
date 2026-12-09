@@ -52,6 +52,15 @@ final class StatusModel {
     private var movedAway = Set<String>()
     /// 退避したファイル → 残したファイル。索引が追いつくまで、一覧の行の場所をここで付け替える
     private(set) var redirects: [String: String] = [:]
+    /// 付け替えを入れたときの索引の世代と、いま読んでいる索引の世代(新しい世代の索引は、片付けを映しているので、付け替えを外す)
+    var indexGeneration = 0
+    private var redirectGeneration = 0
+
+    /// 新しい世代の索引を読んだ。片付けのあとに作られた索引なら、付け替えはもういらない。
+    func indexAdvanced(to generation: Int) {
+        indexGeneration = generation
+        if generation > redirectGeneration { redirects = [:]; movedAway = [] }
+    }
     /// 片付けのあとに、索引と置き場を読み直させる(LibraryModel が入れる)
     var refresh: (@MainActor () async -> Void)?
 
@@ -65,7 +74,7 @@ final class StatusModel {
 
     func reset() {
         rows = []; copies = []; inbox = nil; failures = []; sides = []; selection = nil
-        resolved = []; movedAway = []; redirects = [:]; queryError = nil; busy = false; rawMainPaths = [:]; message = nil; loadToken += 1; scanToken += 1; loadingSides = false
+        resolved = []; movedAway = []; redirects = [:]; redirectGeneration = 0; queryError = nil; busy = false; rawMainPaths = [:]; message = nil; loadToken += 1; scanToken += 1; loadingSides = false
     }
 
     /// 索引から読んだもの(同じ id・読めないファイル・本文を取れなかった資料)と、置き場の様子を読み直す。
@@ -172,6 +181,7 @@ final class StatusModel {
         }.value
         busy = false
         movedAway.formUnion(result.moved)
+        if !result.moved.isEmpty { redirectGeneration = indexGeneration }
         for m in result.moved {
             // 前に付け替えたものが、いま退避したファイルを指していたら、残したファイルへつなぎ直す(A→B のあと B→C なら A→C)
             for (k, v) in redirects where v == m { redirects[k] = keep }

@@ -276,4 +276,18 @@ final class StatusModelTests: XCTestCase {
         await s.select(.copy("conflicts/01A-x.md"), root: root)
         XCTAssertEqual(s.sides.first?.path, "items/a/c.md")
     }
+
+    func testRedirectsAreDroppedWhenALaterIndexGenerationArrives() async throws {
+        try put("items/a/one.md", doc(title: "一", body: "first"))
+        try put("items/a/one 2.md", doc(title: "二", body: "second"))
+        let s = StatusModel()
+        s.indexAdvanced(to: 5)
+        await s.reload(root: root, rows: [dupRow()], failed: [], mainPaths: [:])
+        await s.resolveDuplicate(root: root, rowID: dupRow().id, keep: "items/a/one.md", mergeMeta: false)
+        XCTAssertEqual(s.redirects["items/a/one 2.md"], "items/a/one.md")
+        s.indexAdvanced(to: 5)   // 同じ世代を読み直しても、付け替えは残す
+        XCTAssertFalse(s.redirects.isEmpty)
+        s.indexAdvanced(to: 6)   // 片付けのあとに作られた索引
+        XCTAssertTrue(s.redirects.isEmpty, "あとから同じ名前のファイルができても、付け替えない")
+    }
 }
