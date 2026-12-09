@@ -105,8 +105,12 @@ public enum ConflictStore {
             let base = try ItemStore.load(root: root, path: keep)
             var mine = base
             let extra = EditableItem(dropFile)
-            mine.tags = base.tags + extra.tags.filter { !base.tags.contains($0) }
-            mine.collections = base.collections + extra.collections.filter { !base.collections.contains($0) }
+            func union(_ a: [String], _ b: [String]) -> [String] {
+                var seen = Set(a)
+                return a + b.filter { seen.insert($0).inserted }
+            }
+            mine.tags = union(base.tags, extra.tags)
+            mine.collections = union(base.collections, extra.collections)
             let outcome = try ItemStore.save(root: root, path: keep, base: base, mine: mine, now: now, device: device)
             // 足し合わせが混ざらなかったときは、使わない版を動かさない(タグが足されないまま、片付いたことにしない)
             if case .savedWithConflict = outcome { throw ConflictError.partial("タグとコレクションを足せなかった(残す版が同期で変わっていた)。開き直してやり直す") }

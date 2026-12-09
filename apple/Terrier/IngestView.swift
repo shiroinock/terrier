@@ -63,6 +63,8 @@ struct IngestView: View {
                     if i.failed.count > 20 { Text("ほか \(i.failed.count - 20) 件").font(.caption).foregroundStyle(Lievre.subtle) }
                     Button("Finder で表示") { revealFailedInbox() }
                 }
+            } else if status.queryError != nil {
+                Text("読めなかった(上の理由)").font(.callout).foregroundStyle(Lievre.muted)
             } else {
                 ProgressView()
             }

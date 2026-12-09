@@ -62,9 +62,11 @@ public final class LibraryIndex: @unchecked Sendable {
         return rows
     }
 
-    /// その場所のファイルを指す資料が、索引にあるか。
+    /// その場所のファイルを指す資料が、索引にあるか。問い合わせに失敗したときは「ある」を返す
+    /// (読めなかったことを「載っていない」と取って、付け替えを外さないため)。
     public func hasItem(path: String) -> Bool {
-        ((try? db.query("SELECT 1 FROM items WHERE path = ? LIMIT 1", [.text(path)]) { $0.int(0) ?? 0 }) ?? []).isEmpty == false
+        guard let rows = try? db.query("SELECT 1 FROM items WHERE path = ? LIMIT 1", [.text(path)], { $0.int(0) ?? 0 }) else { return true }
+        return !rows.isEmpty
     }
 
     public func item(id: String) throws -> Item? {

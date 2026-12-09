@@ -114,7 +114,7 @@ final class StatusModel {
         movedAway = movedAway.filter { listed.contains($0) }
         if let s = selection, !has(s) { selection = nil; sides = []; loadingSides = false; loadToken += 1 }
         // 見ている版を、置き場の今の中身に合わせる(iCloud で届いた更新を見せずに、古い版で操作させない)
-        else if let s = selection { await select(s, root: root, keepMessage: true, soft: true) }
+        else if let s = selection, !busy { await select(s, root: root, keepMessage: true, soft: true) }
     }
 
     private func has(_ e: Entry) -> Bool {
@@ -240,6 +240,7 @@ final class StatusModel {
             message = Message(text: "片付けられなかった: \(e)", isError: true)
             Telemetry.shared.log(.warn, "conflict action failed", attrs.merging(["action": .string(name)]) { a, _ in a }, error: e)
         }
+        return true
     }
 
     /// 片付けのあと。走査中の古い結果を捨てさせ、置き場と索引を読み直し、選んでいる版を並べ直す(メッセージは残す)。
