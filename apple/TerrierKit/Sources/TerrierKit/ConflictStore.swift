@@ -1,0 +1,132 @@
+import Foundation
+
+/// 保存で混ぜられなかった相手の版(`conflicts/` に置かれたファイル)。
+public struct ConflictCopy: Identifiable, Hashable, Sendable {
+    public var id: String { path }
+    /// 置き場からの相対パス(`conflicts/…md`)
+    public var path: String
+    /// frontmatter の `id`(読めなければ nil)
+    public var itemID: String?
+    public var title: String
+    public var modified: Date?
+}
+
+public enum ConflictError: Error, Equatable, CustomStringConvertible {
+    case notAnItem(String)
+    case sameFile
+    case outsideRoot
+
+    public var description: String {
+        switch self {
+        case .notAnItem(let p): return "frontmatter が読めない: \(p)"
+        case .sameFile: return "同じファイルを 2 つ選んでいる"
+        case .outsideRoot: return "置き場の外のファイルは扱わない"
+        }
+    }
+}
+
+/// 衝突の片付け(設計 §5.2・§5.3)。消さずに、使わない版は `conflicts/` に退避する。
+/// 完全に捨てるのは「コピーを捨てる」だけで、ごみ箱へ移す。
+public enum ConflictStore {
+    /// `conflicts/` の下の Markdown。新しいものが先。
+    public static func copies(root: URL) -> [ConflictCopy] {
+        let dir = root.appendingPathComponent("conflicts")
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return [] }
+        var out: [ConflictCopy] = []
+        for n in names.sorted() where n.hasSuffix(".md") && !n.hasPrefix(".") {
+            let rel = "conflicts/" + n
+            let url = dir.appendingPathComponent(n)
+            let text = try? String(contentsOf: url, encoding: .utf8)
+            let f = text.flatMap { MarkdownFile(parsing: $0) }
+            let mod = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+            out.append(ConflictCopy(path: rel, itemID: f?.scalar("id"), title: f?.scalar("title") ?? n, modified: mod))
+        }
+        return out.sorted { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }
+    }
+
+    /// 手元の版(本体)を残し、相手の版のコピーをごみ箱へ移す。
+    public static func discardCopy(root: URL, copy: String) throws {
+        let url = try inConflicts(root: root, path: copy)
+        try coordinatedWrite(url) { u in
+            var out: NSURL?
+            try FileManager.default.trashItem(at: u, resultingItemURL: &out)
+        }
+    }
+
+    /// 相手の版で本体を置き換え、コピーをごみ箱へ移す。`updated` は今に進める(ほかの端末と取り込みが「新しい」と見るように)。
+    public static func adoptCopy(root: URL, main: String, copy: String, now: Date = Date()) throws {
+        let copyURL = try inConflicts(root: root, path: copy)
+        let mainURL = try ItemStore.resolve(root: root, path: main)
+        let copyText = try String(contentsOf: copyURL, encoding: .utf8)
+        guard var f = MarkdownFile(parsing: copyText) else { throw ConflictError.notAnItem(copy) }
+        f.setScalar("updated", ItemStore.iso(now), timestamp: true)
+        let out = f.render()
+        try coordinatedWrite(mainURL) { u in try out.write(to: u, atomically: true, encoding: .utf8) }
+        try discardCopy(root: root, copy: copy)
+    }
+
+    /// 同じ `id` のファイルが 2 つあるとき、`keep` を残し、`drop` は `conflicts/` に退避する。
+    /// `mergeMeta` なら、`drop` のタグとコレクションを `keep` に足す(和集合)。本文などはそのまま `keep` のもの。
+    /// - Returns: 退避した先(置き場からの相対パス)
+    @discardableResult
+    public static func resolveDuplicate(root: URL, keep: String, drop: String, mergeMeta: Bool,
+                                        now: Date = Date(), device: String = ItemStore.deviceName) throws -> String {
+        let keepURL = try ItemStore.resolve(root: root, path: keep)
+        let dropURL = try ItemStore.resolve(root: root, path: drop)
+        guard keepURL != dropURL else { throw ConflictError.sameFile }
+        let dropText = try String(contentsOf: dropURL, encoding: .utf8)
+        guard let dropFile = MarkdownFile(parsing: dropText) else { throw ConflictError.notAnItem(drop) }
+
+        // 先に退避する(足し合わせの途中で失敗しても、どちらの版も残る)
+        let stem = "conflicts/\(Self.safe(dropFile.scalar("id") ?? "item"))-\(Self.stamp(now))-\(Self.safe(device))-dup"
+        var rel = stem + ".md"
+        var n = 2
+        while FileManager.default.fileExists(atPath: root.appendingPathComponent(rel).path) { rel = "\(stem)-\(n).md"; n += 1 }
+        let dest = try ItemStore.resolve(root: root, path: rel)
+        try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try coordinatedWrite(dropURL) { u in try FileManager.default.moveItem(at: u, to: dest) }
+
+        if mergeMeta {
+            let base = try ItemStore.load(root: root, path: keep)
+            var mine = base
+            let extra = EditableItem(dropFile)
+            mine.tags = base.tags + extra.tags.filter { !base.tags.contains($0) }
+            mine.collections = base.collections + extra.collections.filter { !base.collections.contains($0) }
+            _ = try ItemStore.save(root: root, path: keep, base: base, mine: mine, now: now, device: device)
+        }
+        return rel
+    }
+
+    // MARK: 内部
+
+    private static func inConflicts(root: URL, path: String) throws -> URL {
+        let url = try ItemStore.resolve(root: root, path: path)
+        // `conflicts/../items/…` のように抜けるものを断るため、整えたあとのパスで見る
+        guard url.path.hasPrefix(root.standardizedFileURL.appendingPathComponent("conflicts").path + "/") else { throw ConflictError.outsideRoot }
+        return url
+    }
+
+    private static func coordinatedWrite(_ url: URL, _ body: (URL) throws -> Void) throws {
+        var thrown: Error?
+        var coordError: NSError?
+        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forMerging, error: &coordError) { u in
+            do { try body(u) } catch { thrown = error }
+        }
+        if let coordError { throw coordError }
+        if let thrown { throw thrown }
+    }
+
+    static func stamp(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        return f.string(from: d)
+    }
+
+    static func safe(_ s: String) -> String {
+        let t = s.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || $0 == "-" ? Character($0) : "-" }
+        let r = String(String(t).trimmingCharacters(in: CharacterSet(charactersIn: "-")).prefix(64))
+        return r.isEmpty ? "x" : r
+    }
+}

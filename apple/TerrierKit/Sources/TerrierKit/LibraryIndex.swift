@@ -162,4 +162,10 @@ public final class LibraryIndex: @unchecked Sendable {
             ConflictRow(itemID: $0.text(0), kind: $0.text(1) ?? "", paths: $0.text(2) ?? "", detail: $0.text(3) ?? "")
         }
     }
+
+    /// 本文の取得に失敗している資料(新しい順)。
+    public func captureFailed(limit: Int = 100) throws -> [Item] {
+        try db.query("SELECT \(Self.itemColumns) FROM items i WHERE i.capture_state = 'failed' ORDER BY julianday(i.created) DESC, i.id DESC LIMIT ?",
+                     [.int(limit)], Self.itemRow)
+    }
 }

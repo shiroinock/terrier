@@ -16,6 +16,10 @@ final class LibraryModel {
     /// (`didSet` の中で書き戻すと、Observation の setter を通ってまた `didSet` が呼ばれ、終わらなくなる)
     private(set) var selection: String?
     let editor = ItemEditor()
+    let status = StatusModel()
+    enum Screen: Equatable { case items, conflicts, ingest }
+    /// 3 ペインの代わりに出す画面(衝突・取り込みの状況)。変えるのは `show(_:)` だけ
+    private(set) var screen: Screen = .items
     /// 直している途中の資料(絞り込みを変えて一覧から消えても、画面に残す)
     private var held: Item?
     /// 保存した資料の、索引にまだ出ていない変更(索引の `updated` が追いつくまで一覧に重ねて見せる)
@@ -98,6 +102,32 @@ final class LibraryModel {
         }
     }
 
+    /// 画面を切り替える。直している途中の資料があるうちは離れない(未保存の変更を失わないため)。
+    func show(_ s: Screen) {
+        guard s != screen else { return }
+        if s != .items, editor.isDirty {
+            editor.notice = .failed("未保存の変更がある。保存か取り消しをしてから、別の画面へ移る")
+            return
+        }
+        screen = s
+        if s != .items { Task { await refreshStatus() } }
+    }
+
+    /// 衝突と取り込みの画面の中身を、索引と置き場から読み直す。
+    func refreshStatus() async {
+        guard let root, let index else { return }
+        let rows = (try? index.conflicts()) ?? []
+        let failed = (try? index.captureFailed()) ?? []
+        // `conflicts/` の版の元の資料(索引から引く)
+        let copies = await Task.detached(priority: .userInitiated) { ConflictStore.copies(root: root) }.value
+        guard root == self.root else { return }
+        var mains: [String: String] = [:]
+        for c in copies {
+            if let id = c.itemID, mains[id] == nil, let it = try? index.item(id: id) { mains[id] = it.path }
+        }
+        await status.reload(root: root, rows: rows, failed: failed, mainPaths: mains)
+    }
+
     var selectedItem: Item? { items.first { $0.id == selection } ?? (editor.isDirty && held?.id == selection ? held : nil) }
 
     /// コレクションの選択肢(ツリーを平らにして、同じ ID は 1 つに)
@@ -118,6 +148,7 @@ final class LibraryModel {
     func mutate(_ op: () async -> SaveOutcome?) async {
         guard let id = selection else { return }
         let outcome = await Telemetry.shared.withSpan("item.save", ["item.id": .string(id)]) { _ in await op() }
+        if case .savedWithConflict? = outcome { await refreshStatus() }   // 混ぜられなかった版が増えた
         guard let outcome, outcome != .unchanged, let b = editor.base else { return }
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         var it = items[i]
@@ -160,6 +191,8 @@ final class LibraryModel {
 
     private func tick() async -> Bool {
         await reloadIndex()
+        // 受付箱の件数や `conflicts/` は索引と別に変わるので、画面を開いている間は見回りのたびに読み直す
+        if screen != .items { await refreshStatus() }
         return true
     }
 
@@ -178,6 +211,7 @@ final class LibraryModel {
         editor.cancelEdit(); held = nil; pending = [:]
         index = nil; loadedSum = nil; failedKey = nil; manifest = nil; loadProblem = nil; queryProblem = nil
         counts = Counts(); tree = []; tags = []; items = []; hasMore = false; selection = nil
+        screen = .items; status.reset()
         await reloadIndex()
     }
 
@@ -235,6 +269,7 @@ final class LibraryModel {
             loadProblem = nil
             refreshSide()
             reloadItems()
+            Task { await refreshStatus() }
         case .failed(let m, let message, let key):
             tel.log(.warn, "index load failed", ["generation": .int(m.generation), "previous.kept": .bool(index != nil)],
                     content: ["error": message], span: span)

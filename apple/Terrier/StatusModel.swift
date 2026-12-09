@@ -1,0 +1,164 @@
+import Foundation
+import Observation
+import TerrierKit
+
+/// 「衝突」と「取り込み」の画面の状態。索引の衝突(同じ id・読めないファイル)と、`conflicts/` に置かれた
+/// 混ぜられなかった版を並べて見せ、片付ける。片付けは消さずに退避する(コピーを捨てるときだけごみ箱)。
+@MainActor
+@Observable
+final class StatusModel {
+    enum Entry: Hashable {
+        case row(String)     // ConflictRow.id
+        case copy(String)    // conflicts/ の相対パス
+    }
+
+    struct Side: Identifiable, Equatable {
+        var id: String { path }
+        var label: String
+        var path: String
+        var item: EditableItem?
+        var error: String?
+    }
+
+    struct Message: Equatable {
+        var text: String
+        var isError: Bool
+    }
+
+    private(set) var rows: [ConflictRow] = []
+    private(set) var copies: [ConflictCopy] = []
+    private(set) var inbox: InboxStatus?
+    private(set) var failures: [CaptureFailure] = []
+    private(set) var sides: [Side] = []
+    private(set) var loadingSides = false
+    private(set) var busy = false
+    var message: Message?
+    private(set) var selection: Entry?
+
+    /// 片付けたが、索引にはまだ残っている衝突(次の索引で消える)
+    private var resolved = Set<String>()
+    /// `conflicts/` の版の元の資料の置き場所(索引から)
+    private var mainPaths: [String: String] = [:]
+    private var loadToken = 0
+
+    var visibleRows: [ConflictRow] { rows.filter { !resolved.contains($0.id) } }
+    var conflictCount: Int { visibleRows.count + copies.count }
+
+    func reset() {
+        rows = []; copies = []; inbox = nil; failures = []; sides = []; selection = nil
+        resolved = []; mainPaths = [:]; message = nil; loadToken += 1
+    }
+
+    /// 索引から読んだもの(同じ id・読めないファイル・本文を取れなかった資料)と、置き場の様子を読み直す。
+    func reload(root: URL, rows: [ConflictRow], failed: [Item], mainPaths: [String: String]) async {
+        self.rows = rows
+        self.mainPaths = mainPaths
+        let (copies, inbox, failures) = await Task.detached(priority: .userInitiated) {
+            (ConflictStore.copies(root: root), InboxStatus.scan(root: root), IngestStatus.failures(root: root, items: failed))
+        }.value
+        guard !Task.isCancelled else { return }
+        self.copies = copies
+        self.inbox = inbox
+        self.failures = failures
+        // 片付け済みの印は、索引からもう消えたものを外す
+        resolved = resolved.filter { id in rows.contains { $0.id == id } }
+        if let s = selection, !has(s) { selection = nil; sides = [] }
+    }
+
+    private func has(_ e: Entry) -> Bool {
+        switch e {
+        case .row(let id): return visibleRows.contains { $0.id == id }
+        case .copy(let p): return copies.contains { $0.path == p }
+        }
+    }
+
+    func select(_ e: Entry?, root: URL?) async {
+        selection = e
+        message = nil
+        loadToken += 1
+        let token = loadToken
+        guard let e, let root else { sides = []; loadingSides = false; return }
+        var wanted: [(label: String, path: String)] = []
+        switch e {
+        case .row(let id):
+            guard let r = rows.first(where: { $0.id == id }) else { sides = []; return }
+            if r.kind == "duplicate-id" {
+                wanted = r.paths.split(separator: "\n").map(String.init).enumerated().map { ("ファイル \($0.offset + 1)", $0.element) }
+            }
+        case .copy(let p):
+            if let c = copies.first(where: { $0.path == p }) {
+                if let id = c.itemID, let main = mainPaths[id] { wanted.append(("手元の版", main)) }
+                wanted.append(("相手の版", c.path))
+            }
+        }
+        loadingSides = true
+        let loaded = await Task.detached(priority: .userInitiated) { () -> [Side] in
+            wanted.map { w in
+                do { return Side(label: w.label, path: w.path, item: try ItemStore.load(root: root, path: w.path), error: nil) }
+                catch { return Side(label: w.label, path: w.path, item: nil, error: "\(error)") }
+            }
+        }.value
+        guard token == loadToken else { return }   // 選び直されていたら捨てる
+        sides = loaded
+        loadingSides = false
+    }
+
+    // MARK: 片付け
+
+    /// 同じ `id` のファイルが複数あるとき、`keep` を残して、ほかは `conflicts/` に退避する。
+    func resolveDuplicate(root: URL, rowID: String, keep: String, mergeMeta: Bool) async {
+        guard !busy, let r = rows.first(where: { $0.id == rowID }) else { return }
+        let drops = r.paths.split(separator: "\n").map(String.init).filter { $0 != keep }
+        let tel = Telemetry.shared
+        await run("duplicate.resolve", ["item.id": .string(r.itemID ?? ""), "merge.meta": .bool(mergeMeta)]) {
+            for d in drops { try ConflictStore.resolveDuplicate(root: root, keep: keep, drop: d, mergeMeta: mergeMeta) }
+            return "残す版を決めた。ほかの版は conflicts/ に置いた(\(drops.count) 件)"
+        } onSuccess: {
+            self.resolved.insert(rowID)
+            tel.log(.info, "duplicate resolved", ["item.id": .string(r.itemID ?? ""), "dropped": .int(drops.count)])
+        }
+        await refreshCopies(root: root)
+    }
+
+    /// `conflicts/` の相手の版を、手元の版に代えて使う。
+    func adoptCopy(root: URL, copy: String) async {
+        guard !busy, let c = copies.first(where: { $0.path == copy }), let id = c.itemID, let main = mainPaths[id] else { return }
+        await run("copy.adopt", ["item.id": .string(id)]) {
+            try ConflictStore.adoptCopy(root: root, main: main, copy: copy)
+            return "相手の版に置き換えた"
+        } onSuccess: {}
+        await refreshCopies(root: root)
+    }
+
+    /// 相手の版を使わない(手元の版を残して、コピーをごみ箱へ)。
+    func discardCopy(root: URL, copy: String) async {
+        guard !busy, let c = copies.first(where: { $0.path == copy }) else { return }
+        await run("copy.discard", ["item.id": .string(c.itemID ?? "")]) {
+            try ConflictStore.discardCopy(root: root, copy: copy)
+            return "相手の版をごみ箱へ移した"
+        } onSuccess: {}
+        await refreshCopies(root: root)
+    }
+
+    private func run(_ name: String, _ attrs: TelemetryAttributes, _ work: @escaping @Sendable () throws -> String,
+                     onSuccess: () -> Void) async {
+        busy = true
+        defer { busy = false }
+        let result = await Task.detached(priority: .userInitiated) { () -> Result<String, Error> in Result { try work() } }.value
+        switch result {
+        case .success(let text):
+            message = Message(text: text, isError: false)
+            onSuccess()
+        case .failure(let e):
+            message = Message(text: "片付けられなかった: \(e)", isError: true)
+            Telemetry.shared.log(.warn, "conflict action failed", attrs.merging(["action": .string(name)]) { a, _ in a }, error: e)
+        }
+    }
+
+    private func refreshCopies(root: URL) async {
+        let c = await Task.detached { ConflictStore.copies(root: root) }.value
+        copies = c
+        let keep = selection
+        if let s = keep, !has(s) { selection = nil; sides = [] }
+    }
+}
