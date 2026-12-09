@@ -180,7 +180,7 @@ final class ConflictStoreTests: XCTestCase {
     func testCaptureCommandOnlyForSafeIDsAndDoneItemsAreHidden() throws {
         XCTAssertEqual(CaptureFailure(id: "01jeq6q0r5a2y7x1e9s3f4g8jm", title: "", url: nil, error: "", attempts: 4, at: nil, state: nil).command,
                        "terrier capture 01jeq6q0r5a2y7x1e9s3f4g8jm")
-        for bad in ["a; rm -rf ~", "$(x)", "a b", "`x`", "", "a'b"] {
+        for bad in ["abc\n", "é", "a; rm -rf ~", "$(x)", "a b", "`x`", "", "a'b"] {
             XCTAssertNil(CaptureFailure(id: bad, title: "", url: nil, error: "", attempts: 4, at: nil, state: nil).command, bad)
         }
         try put("items/a/d.md", "---\nid: 01D\ntitle: 取れた\ncapture:\n  state: done\n  attempts: 4\n---\nb\n")

@@ -116,15 +116,13 @@ final class LibraryModel {
     }
 
     /// 衝突の片付けで、選んでいた資料のファイルが退避されたり、中身が替わったりしている。
-    /// 退避されたファイルを指したままにしない(選択を外す)。そうでなければ、中身を読み直す(古い本文を見せない)。
+    /// 付け替えを当てた行で、中身を読み直す(古い場所・古い本文を見せない)。
     private func refreshSelectionAfterStatusScreen() {
+        // 一覧の行を、退避の付け替えを当てて並べ直してから、選んでいる資料を読み直す
+        reloadItems()
         guard let it = selectedItem else { return }
-        if status.movedPaths.contains(it.path) {
-            select(nil)
-        } else {
-            let root = self.root
-            Task { await editor.select(root: root, item: it) }
-        }
+        let root = self.root
+        Task { await editor.select(root: root, item: it) }
     }
 
     /// 衝突と取り込みの画面の中身を、索引と置き場から読み直す。
@@ -185,6 +183,11 @@ final class LibraryModel {
     }
 
     private func overlay(_ list: [Item]) -> [Item] {
+        // 衝突の片付けで退避したファイルを指す行は、残したファイルに付け替える(索引が追いつくまで)
+        var list = list
+        if !status.redirects.isEmpty {
+            for i in list.indices { if let to = status.redirects[list[i].path] { list[i].path = to } }
+        }
         guard !pending.isEmpty else { return list }
         return list.map { idx in
             guard let p = pending[idx.id] else { return idx }

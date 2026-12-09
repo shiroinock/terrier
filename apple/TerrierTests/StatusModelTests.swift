@@ -252,6 +252,8 @@ final class StatusModelTests: XCTestCase {
         await m.status.resolveDuplicate(root: lib, rowID: row.id, keep: "items/dup.md", mergeMeta: false)
         XCTAssertEqual(m.status.message?.isError, false, m.status.message?.text ?? "no message")
         m.show(.items)
-        XCTAssertNil(m.selection, "退避されたファイルを指したまま、閲覧・保存させない")
+        XCTAssertEqual(m.selection, item.id, "選択は残す")
+        XCTAssertEqual(m.selectedItem?.path, "items/dup.md", "一覧の行は、退避したファイルでなく、残したファイルを指す")
+        XCTAssertTrue(m.items.allSatisfy { !($0.path == item.path) }, "退避したファイルを指す行は残らない")
     }
 }

@@ -12,7 +12,11 @@ public struct CaptureFailure: Identifiable, Hashable, Sendable {
     public var state: String?
     /// 手で流せるコマンド。資料の id が安全な文字だけのときだけ作る(同期されたファイルの値をシェルに渡さないため)
     public var command: String? {
-        id.range(of: "^[0-9A-Za-z_-]{1,64}$", options: .regularExpression) == nil ? nil : "terrier capture \(id)"
+        // `$` は末尾の改行にも当たるので、文字を 1 つずつ見る
+        let ok = !id.isEmpty && id.unicodeScalars.count <= 64 && id.unicodeScalars.allSatisfy {
+            ($0.value < 128) && (CharacterSet.alphanumerics.contains($0) || $0 == "_" || $0 == "-")
+        }
+        return ok ? "terrier capture \(id)" : nil
     }
     /// 取り直しを使い切った。失敗は最初の 1 回と、取り直し 3 回(5 分 → 1 時間 → 1 日)で最大 4 回数える(CLI の `maxRetries` = 3)。
     /// 数えられなければ、あきらめたものとして扱う
