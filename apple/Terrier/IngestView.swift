@@ -84,7 +84,7 @@ struct IngestView: View {
                             Chip(text: f.gaveUp ? "あきらめた" : "取り直し待ち", tone: f.gaveUp ? .bad : .warn)
                             if let at = f.at { Chip(text: DateText.short(at), tone: .plain) }
                             Spacer()
-                            if f.gaveUp { Button("コマンドをコピー") { copy("terrier capture \(f.id)") }.controlSize(.small) }
+                            if f.gaveUp, let cmd = f.command { Button("コマンドをコピー") { copy(cmd) }.controlSize(.small) }
                         }
                     }
                     .padding(.vertical, 4)

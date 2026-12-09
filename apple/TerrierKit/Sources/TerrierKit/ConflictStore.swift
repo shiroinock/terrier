@@ -68,15 +68,18 @@ public enum ConflictStore {
         guard FileManager.default.fileExists(atPath: mainURL.path) else { throw ConflictError.missing(main) }
         let copyText = try String(contentsOf: copyURL, encoding: .utf8)
         guard var f = MarkdownFile(parsing: copyText) else { throw ConflictError.notAnItem(copy) }
-        // 手元の版は、上書きの前に退避する(消さない)
-        let mineText = try String(contentsOf: mainURL, encoding: .utf8)
-        guard let mineFile = MarkdownFile(parsing: mineText) else { throw ConflictError.notAnItem(main) }
-        guard mineFile.scalar("id") == f.scalar("id") else { throw ConflictError.differentID }
-        let rel = try aside(root: root, id: mineFile.scalar("id") ?? "item", suffix: "mine", now: now, device: device)
-        try mineText.write(to: try ItemStore.resolve(root: root, path: rel), atomically: true, encoding: .utf8)
         f.setScalar("updated", ItemStore.iso(now), timestamp: true)
         let out = f.render()
-        try coordinatedWrite(mainURL) { u in try out.write(to: u, atomically: true, encoding: .utf8) }
+        let copyID = f.scalar("id")
+        // 本体の読み直し・退避・上書きを、調整した書き込みの中で続けて行う(読んだあとに届いた更新を、上書きで失わないため)
+        try coordinatedWrite(mainURL) { u in
+            let mineText = try String(contentsOf: u, encoding: .utf8)
+            guard let mineFile = MarkdownFile(parsing: mineText) else { throw ConflictError.notAnItem(main) }
+            guard mineFile.scalar("id") == copyID else { throw ConflictError.differentID }
+            let rel = try aside(root: root, id: mineFile.scalar("id") ?? "item", suffix: "mine", now: now, device: device)
+            try mineText.write(to: try ItemStore.resolve(root: root, path: rel), atomically: true, encoding: .utf8)
+            try out.write(to: u, atomically: true, encoding: .utf8)
+        }
         do { try discardCopy(root: root, copy: copy) }
         catch { throw ConflictError.partial("本体は相手の版に置き換えた。コピーを片付けられなかった: \(error)") }
     }

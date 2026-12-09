@@ -46,6 +46,8 @@ final class StatusModel {
     private var scanToken = 0
     /// 退避し終えたファイル(索引にはまだ載っているもの)。途中で失敗した片付けを、やり直せるように覚える
     private var movedAway = Set<String>()
+    /// このセッションで退避したファイル(置き場を替えるまで覚える。一覧が古い場所を指していないかの確かめに使う)
+    private(set) var movedPaths = Set<String>()
     /// 片付けのあとに、索引と置き場を読み直させる(LibraryModel が入れる)
     var refresh: (@MainActor () async -> Void)?
 
@@ -59,7 +61,7 @@ final class StatusModel {
 
     func reset() {
         rows = []; copies = []; inbox = nil; failures = []; sides = []; selection = nil
-        resolved = []; movedAway = []; mainPaths = [:]; message = nil; loadToken += 1; scanToken += 1; loadingSides = false
+        resolved = []; movedAway = []; movedPaths = []; mainPaths = [:]; message = nil; loadToken += 1; scanToken += 1; loadingSides = false
     }
 
     /// 索引から読んだもの(同じ id・読めないファイル・本文を取れなかった資料)と、置き場の様子を読み直す。
@@ -166,6 +168,7 @@ final class StatusModel {
         }.value
         busy = false
         movedAway.formUnion(result.moved)
+        movedPaths.formUnion(result.moved)
         if let e = result.error {
             message = Message(text: "片付けられなかった(\(result.moved.count)/\(drops.count) 件は移した): \(e)", isError: true)
             tel.log(.warn, "duplicate resolve failed", ["item.id": .string(r.itemID ?? ""), "dropped": .int(result.moved.count), "merge.meta": .bool(mergeMeta)], error: e)

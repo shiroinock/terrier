@@ -112,6 +112,19 @@ final class LibraryModel {
         }
         screen = s
         if s != .items { Task { await refreshStatus() } }
+        if s == .items { refreshSelectionAfterStatusScreen() }
+    }
+
+    /// 衝突の片付けで、選んでいた資料のファイルが退避されたり、中身が替わったりしている。
+    /// 退避されたファイルを指したままにしない(選択を外す)。そうでなければ、中身を読み直す(古い本文を見せない)。
+    private func refreshSelectionAfterStatusScreen() {
+        guard let it = selectedItem else { return }
+        if status.movedPaths.contains(it.path) {
+            select(nil)
+        } else {
+            let root = self.root
+            Task { await editor.select(root: root, item: it) }
+        }
     }
 
     /// 衝突と取り込みの画面の中身を、索引と置き場から読み直す。

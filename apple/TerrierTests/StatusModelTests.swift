@@ -227,4 +227,31 @@ final class StatusModelTests: XCTestCase {
         m.show(.items)
         XCTAssertEqual(m.screen, .items)
     }
+
+    func testSelectionPointingAtAMovedFileIsClearedWhenReturningToTheList() async throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("terrier-status-sel-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: tmp) }
+        let src = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("TerrierKit/Tests/TerrierKitTests/Fixtures/library")
+        let lib = tmp.appendingPathComponent("library")
+        try FileManager.default.copyItem(at: src, to: lib)
+        let m = LibraryModel(cacheDir: tmp.appendingPathComponent("cache"), defaults: UserDefaults(suiteName: "terrier-test-\(UUID().uuidString)")!,
+                             env: ["TERRIER_ROOT": lib.path], configFile: nil)
+        await m.reloadIndex()
+        let item = try XCTUnwrap(m.items.first)
+        m.select(item.id)
+        await m.editor.select(root: lib, item: item)
+        m.show(.conflicts)
+        try await Task.sleep(for: .milliseconds(400))   // 画面を開いて始まる読み直しが終わるのを待つ(索引には衝突の行が無い)
+        // 同じ id の別ファイルを残して、選んでいた資料のファイルを退避した(索引にはまだ古い場所が載っている)
+        let other = lib.appendingPathComponent("items/dup.md")
+        try FileManager.default.copyItem(at: lib.appendingPathComponent(item.path), to: other)
+        let row = ConflictRow(itemID: item.id, kind: "duplicate-id", paths: "items/dup.md\n" + item.path, detail: "")
+        await m.status.reload(root: lib, rows: [row], failed: [], mainPaths: [:])
+        await m.status.resolveDuplicate(root: lib, rowID: row.id, keep: "items/dup.md", mergeMeta: false)
+        XCTAssertEqual(m.status.message?.isError, false, m.status.message?.text ?? "no message")
+        m.show(.items)
+        XCTAssertNil(m.selection, "退避されたファイルを指したまま、閲覧・保存させない")
+    }
 }

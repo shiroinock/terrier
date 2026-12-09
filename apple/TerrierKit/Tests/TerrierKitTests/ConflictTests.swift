@@ -166,6 +166,25 @@ final class ConflictStoreTests: XCTestCase {
         XCTAssertEqual(f[1].error, "")
         XCTAssertFalse(f[0].gaveUp, "3 回目の失敗は、まだ 1 日後に取り直す")
         XCTAssertTrue(f[1].gaveUp, "数えられないものは、あきらめた扱い")
-        XCTAssertTrue(CaptureFailure(id: "x", title: "", url: nil, error: "", attempts: 4, at: nil).gaveUp)
+        XCTAssertTrue(CaptureFailure(id: "x", title: "", url: nil, error: "", attempts: 4, at: nil, state: nil).gaveUp)
+    }
+
+    func testInboxCountsOnlyWhatTheCLIProcessesAndNotErrorFiles() throws {
+        try put("inbox/a.json", "{}"); try put("inbox/b.TXT", "u"); try put("inbox/c.png", "x"); try put("inbox/d", "x")
+        try put("inbox/failed/bad.json", "x"); try put("inbox/failed/bad.json.error", "why")
+        let s = InboxStatus.scan(root: root)
+        XCTAssertEqual(s.pending, 2)
+        XCTAssertEqual(s.failed, ["bad.json"])
+    }
+
+    func testCaptureCommandOnlyForSafeIDsAndDoneItemsAreHidden() throws {
+        XCTAssertEqual(CaptureFailure(id: "01jeq6q0r5a2y7x1e9s3f4g8jm", title: "", url: nil, error: "", attempts: 4, at: nil, state: nil).command,
+                       "terrier capture 01jeq6q0r5a2y7x1e9s3f4g8jm")
+        for bad in ["a; rm -rf ~", "$(x)", "a b", "`x`", "", "a'b"] {
+            XCTAssertNil(CaptureFailure(id: bad, title: "", url: nil, error: "", attempts: 4, at: nil, state: nil).command, bad)
+        }
+        try put("items/a/d.md", "---\nid: 01D\ntitle: 取れた\ncapture:\n  state: done\n  attempts: 4\n---\nb\n")
+        let it = Item(id: "01D", path: "items/a/d.md", type: "clip", title: "取れた", captureState: "failed")
+        XCTAssertTrue(IngestStatus.failures(root: root, items: [it]).isEmpty, "手で取り直せたものは、索引が追いつく前でも出さない")
     }
 }

@@ -8,6 +8,12 @@ public struct CaptureFailure: Identifiable, Hashable, Sendable {
     public var error: String
     public var attempts: Int?
     public var at: String?
+    /// 資料のファイルにある `capture.state`(索引より新しい。手で取り直せていれば `done`)
+    public var state: String?
+    /// 手で流せるコマンド。資料の id が安全な文字だけのときだけ作る(同期されたファイルの値をシェルに渡さないため)
+    public var command: String? {
+        id.range(of: "^[0-9A-Za-z_-]{1,64}$", options: .regularExpression) == nil ? nil : "terrier capture \(id)"
+    }
     /// 取り直しを使い切った。失敗は最初の 1 回と、取り直し 3 回(5 分 → 1 時間 → 1 日)で最大 4 回数える(CLI の `maxRetries` = 3)。
     /// 数えられなければ、あきらめたものとして扱う
     public static let maxRetries = 3
@@ -32,22 +38,26 @@ public struct InboxStatus: Equatable, Sendable {
             var isDir: ObjCBool = false
             return fm.fileExists(atPath: root.appendingPathComponent("inbox/" + n).path, isDirectory: &isDir) && !isDir.boolValue
         }
-        return InboxStatus(pending: top.count, failed: names("inbox/failed"))
+        // CLI(`inbox.List`)が処理する .json と .txt だけを数える。失敗の理由を書いた `.error` は失敗の数に入れない
+        let pending = top.filter { ["json", "txt"].contains(($0 as NSString).pathExtension.lowercased()) }
+        return InboxStatus(pending: pending.count, failed: names("inbox/failed").filter { !$0.hasSuffix(".error") })
     }
 }
 
 public enum IngestStatus {
     /// 失敗した資料のファイルから、エラーの文と試した回数を読む。読めないものは、文を空にして返す。
     public static func failures(root: URL, items: [Item]) -> [CaptureFailure] {
-        items.map { it in
-            var f = CaptureFailure(id: it.id, title: it.title, url: it.url, error: "", attempts: nil, at: nil)
+        items.compactMap { it -> CaptureFailure? in
+            var f = CaptureFailure(id: it.id, title: it.title, url: it.url, error: "", attempts: nil, at: nil, state: nil)
             if let url = try? ItemStore.resolve(root: root, path: it.path),
                let text = try? String(contentsOf: url, encoding: .utf8), let md = MarkdownFile(parsing: text) {
                 f.error = md.nested("capture", "error") ?? ""
                 f.attempts = md.nested("capture", "attempts").flatMap { Int($0) }
                 f.at = md.nested("capture", "at")
+                f.state = md.nested("capture", "state")
             }
-            return f
+            // 手で取り直せて、ファイルが `done` になっているものは、索引が追いつくまでの間も出さない
+            return f.state == "done" ? nil : f
         }
     }
 }
