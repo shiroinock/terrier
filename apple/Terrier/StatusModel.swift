@@ -58,8 +58,9 @@ final class StatusModel {
     /// 新しい索引を読んだ。索引がもう載せていない場所の付け替えは外す
     /// (世代の新しさでは、片付けのあとに作られた索引かどうか分からない。古い並びの索引なら、付け替えを残す)。
     func pruneRedirects(stillListed: (String) -> Bool) {
+        // 重複した id は、索引の資料には先頭の 1 つだけが載る。退避したファイルの覚え(movedAway)は、ここでなく、
+        // 衝突の行がまだそのパスを挙げているか(`reload`)で外す
         redirects = redirects.filter { stillListed($0.key) }
-        movedAway = movedAway.filter { redirects[$0] != nil || stillListed($0) }
     }
     /// 片付けのあとに、索引と置き場を読み直させる(LibraryModel が入れる)
     var refresh: (@MainActor () async -> Void)?

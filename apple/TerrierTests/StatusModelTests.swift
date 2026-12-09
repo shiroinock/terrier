@@ -277,6 +277,19 @@ final class StatusModelTests: XCTestCase {
         XCTAssertEqual(s.sides.first?.path, "items/a/c.md")
     }
 
+    func testPruningRedirectsKeepsWhatWasMovedWhileTheConflictRowStillListsIt() async throws {
+        try put("items/a/one.md", doc(title: "一", body: "first"))
+        try put("items/a/two.md", doc(title: "二", body: "second"))
+        let row = ConflictRow(itemID: "01A", kind: "duplicate-id", paths: "items/a/one.md\nitems/a/two.md\nitems/a/three.md", detail: "")
+        let s = StatusModel()
+        await s.reload(root: root, rows: [row], failed: [], mainPaths: [:])
+        await s.resolveDuplicate(root: root, rowID: row.id, keep: "items/a/one.md", mergeMeta: false)   // three が無いので、two だけ移って失敗
+        // 索引の資料には先頭の 1 つ(one)しか載らない。two は載っていないが、移し終えたことは覚えている
+        s.pruneRedirects { $0 == "items/a/one.md" }
+        await s.select(.row(row.id), root: root)
+        XCTAssertEqual(s.sides.map(\.path), ["items/a/one.md", "items/a/three.md"], "移し終えたファイルを、画面にまた出さない")
+    }
+
     func testRedirectsStayWhileTheIndexStillListsTheMovedPathAndGoWhenItDoesNot() async throws {
         try put("items/a/one.md", doc(title: "一", body: "first"))
         try put("items/a/one 2.md", doc(title: "二", body: "second"))

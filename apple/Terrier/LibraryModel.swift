@@ -143,7 +143,14 @@ final class LibraryModel {
         guard root == self.root else { return }
         var mains: [String: String] = [:]
         for c in copies {
-            if let id = c.itemID, mains[id] == nil, let it = try? index.item(id: id) { mains[id] = it.path }
+            guard let id = c.itemID, mains[id] == nil else { continue }
+            do {
+                if let it = try index.item(id: id) { mains[id] = it.path }
+            } catch {
+                // 引けなかったことを「元の資料が無い」と取らない(手元の版が見つからないと思って、相手の版を捨てさせないため)
+                status.scanFailed(token: token, "索引を読めなかった: \(error)")
+                return
+            }
         }
         await status.reload(token: token, root: root, rows: rows, failed: failed, copies: copies, mainPaths: mains)
     }
