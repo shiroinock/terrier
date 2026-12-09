@@ -112,10 +112,37 @@ ingest の launchd は **1 台の Mac だけ**で有効にする(ロックは Ma
 
 5 分ごと(`StartInterval`)と、`inbox/` が変わったとき(`WatchPaths`)に流れる。Mac が眠っている間は止まり、受付箱のファイルは iCloud にたまって、起きたときに処理される。
 
+## ログ(デバッグ用)
+
+CLI(`terrier-cli`)とアプリ(`terrier-app`)は、OpenTelemetry のログのデータ形式(OTLP/JSON)で、不具合を追うための記録を出す。
+
+- **ファイル(既定)**: `$XDG_STATE_HOME/terrier/logs/`(既定 `~/.local/state/terrier/logs/`)に `terrier-cli-YYYY-MM-DD.jsonl`・`terrier-app-YYYY-MM-DD.jsonl`。1 行が 1 件の `ExportLogsServiceRequest`(OTLP/JSON)で、`resource`(`service.name`・`service.version`・`os.type`)、`timeUnixNano`・`observedTimeUnixNano`、`severityNumber`・`severityText`、`body`、`attributes`、`traceId`・`spanId` を持つ。ファイルは 0600(ディレクトリは 0700)で、置き場(iCloud)やリポジトリには書かない。
+- **回し方・上限**: 日(手元の日付)ごとにファイルを分け、14 日より古いものは消す。1 日 1 ファイルは 8 MiB まで(目安。届いたら、その日の残りは捨てる。同時に動く複数のプロセスは互いの残りを知らないので、少し超えることがある)。CLI とアプリで合わせて最大でも 2 × 14 × 8 MiB ほど。
+- **トレース**: 1 回の `ingest`・`nou import`・`index build` などの実行(CLI)と、アプリの 1 回の操作(置き場を開く・資料を選ぶ・保存する・索引を読み込む)にスパンを張り、その間の記録を同じ `traceId` でつなぐ。スパン自体は、送り先があるときだけ送る(ファイルにはログだけ)。
+- **重さ**: 既定は INFO。`TERRIER_LOG_LEVEL=debug`(`debug`・`info`・`warn`・`error`)で変える。OpenTelemetry の `OTEL_LOG_LEVEL` は読まない(あれは SDK 自身の診断の重さで、terrier が出す記録の重さではないため)。`OTEL_SDK_DISABLED=true` で全部止める。
+- **送り先**: OpenTelemetry の標準の環境変数 `OTEL_EXPORTER_OTLP_ENDPOINT`(と `_LOGS_ENDPOINT`・`_TRACES_ENDPOINT`・`_HEADERS`)を入れたときだけ、OTLP/HTTP で送る(ファイルにも書く)。CLI は `http/protobuf`(`OTEL_EXPORTER_OTLP_PROTOCOL` のほかの値は使えず、protobuf で送る)、アプリは JSON で送る。gRPC は使わない。送れなかった記録は、CLI は公式の exporter の短い再送のあとで、アプリは再送せずに捨てる。
+- **Console.app**: アプリは `os.Logger`(subsystem `dev.shiroinock.terrier`)にも同じ内容を出す。
+
+```sh
+nix develop                                   # otel-desktop-viewer が入る
+otel-desktop-viewer                           # 画面 http://localhost:8000 、OTLP は localhost:4318(HTTP)・4317(gRPC)
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 terrier ingest
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 /path/to/Terrier.app/Contents/MacOS/Terrier   # アプリ(環境変数は、ターミナルから起動したときだけ渡る)
+jq -c '.resourceLogs[].scopeLogs[].logRecords[] | {t: .severityText, b: .body.stringValue, trace: .traceId}' ~/.local/state/terrier/logs/terrier-cli-*.jsonl
+```
+
+Finder や Dock から開いたアプリには、シェルの環境変数が渡らない。そのときは、ターミナルから `open --env TERRIER_LOG_LEVEL=debug -a Terrier` のように起動する(または `launchctl setenv`)。
+
+### 個人の情報
+
+ログには資料の題・URL・本文が入りうるので、**既定では出さない**。資料の ID・種類・件数・長さ(`title.length` のような `<項目>.length`)・エラーの型(`error.type`)だけを出す。パスと、エラーの文(パス・URL を含みうる)も出さない。
+
+`TERRIER_LOG_CONTENT=1` のときだけ、題・URL・パス・エラーの文が入る。**自分のマシンでデバッグするときだけ**使い、そのログを人や外のサービス(送り先)に渡さない。試験(`cli/cmd/terrier`・`apple/TerrierKit`・`apple/TerrierTests`)が、作り物の資料の題・URL が既定のログに出ないことを確かめている。
+
 ## 開発
 
 ```sh
-nix develop         # go・gopls・sqlite・yt-dlp
+nix develop         # go・gopls・sqlite・yt-dlp・otel-desktop-viewer
 cd cli && go test ./...
 nix build           # テストも流れる
 nix flake check
@@ -123,4 +150,5 @@ nix fmt
 ```
 
 - CLI は Go(`cli/`、SQLite は cgo の要らない `modernc.org/sqlite`)。依存は `cli/go.sum` と `flake.lock` で固定する。依存を変えたら `flake.nix` の `vendorHash` を `lib.fakeHash` にして一度ビルドし、出た値に直す。
+- ログ・トレースは `cli/internal/telemetry`(`log/slog` + 公式の `otelslog` ブリッジ。ファイルへの書き手は OTLP/JSON を 1 行ずつ出す自前のもの)。依存を変えたら `vendorHash` を直す(上と同じ)。アプリ側は `apple/TerrierKit/Sources/TerrierKit/Telemetry/`(`opentelemetry-swift` は入れない)。
 - `schema/` が frontmatter の正。CLI の試験が見本ファイルと import の出力を schema で検証する。

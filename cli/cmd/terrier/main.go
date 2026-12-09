@@ -19,6 +19,7 @@ import (
 	"github.com/shiroinock/terrier/cli/internal/initroot"
 	"github.com/shiroinock/terrier/cli/internal/launchd"
 	"github.com/shiroinock/terrier/cli/internal/nou"
+	"github.com/shiroinock/terrier/cli/internal/telemetry"
 )
 
 const usage = `terrier — 資料の置き場の CLI
@@ -37,14 +38,56 @@ const usage = `terrier — 資料の置き場の CLI
 置き場は --root、$TERRIER_ROOT、$XDG_CONFIG_HOME/terrier/config.toml の root の順で決める。
 `
 
+// version is set by the Nix build (-X main.version=…).
+var version = "dev"
+
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	os.Exit(realMain(os.Args[1:]))
+}
+
+func realMain(args []string) int {
+	tel := telemetry.Setup(context.Background(), telemetry.Options{Version: version, StateDir: config.StateDir()})
+	defer tel.Shutdown()
+	var err error
+	if name := commandName(args); name == "" {
+		err = run(args)
+	} else {
+		_, end := tel.Start(context.Background(), name)
+		err = run(args)
 		if errors.Is(err, flag.ErrHelp) {
-			return
+			end(nil) // -h は失敗ではない
+		} else {
+			end(err)
+		}
+	}
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
 		}
 		fmt.Fprintln(os.Stderr, "terrier:", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
+}
+
+// commandName names the trace of one run ("ingest", "index build", "nou import");
+// help and unknown commands get none.
+func commandName(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	// 固定の名前だけ(知らない引数が URL やパスでも、スパン名・属性に入れない)
+	switch args[0] {
+	case "init", "ingest", "capture", "check":
+		return args[0]
+	}
+	if len(args) > 1 {
+		switch name := args[0] + " " + args[1]; name {
+		case "index build", "nou import", "nou attachments-script", "inbox add", "launchd plist":
+			return name
+		}
+	}
+	return ""
 }
 
 func run(args []string) error {
@@ -154,6 +197,9 @@ func runNou(args []string) error {
 		if err != nil {
 			return err
 		}
+		telemetry.Logger().Info("nou import finished", "dry_run", *dry, "created.clip", rep.Created["clip"], "created.note", rep.Created["note"],
+			"created.video", rep.Created["video"], "created.collection", rep.Created["collection"], "updated", rep.Updated,
+			"unchanged", rep.Unchanged, "edited_locally", len(rep.EditedLocal))
 		fmt.Printf("作った: clip %d・note %d・video %d・collection %d / 書き直し %d / 変わりなし %d / 手元の編集で見送り %d\n",
 			rep.Created["clip"], rep.Created["note"], rep.Created["video"], rep.Created["collection"],
 			rep.Updated, rep.Unchanged, len(rep.EditedLocal))
@@ -283,6 +329,8 @@ func runCheck(args []string) error {
 		return err
 	}
 	fmt.Print(rep.Summary())
+	telemetry.Logger().Info("check finished", "files", rep.Files, "problems", rep.Problems(), "duplicates", len(rep.Duplicates),
+		"broken", len(rep.Broken), "not_downloaded", len(rep.NotDownloaded), "dataless", len(rep.Dataless), "unreadable", len(rep.Unreadable))
 	if rep.Problems() > 0 {
 		return fmt.Errorf("問題が %d 件ある", rep.Problems())
 	}
@@ -312,6 +360,8 @@ func runInbox(args []string) error {
 	if err != nil {
 		return err
 	}
+	telemetry.Logger().Info("inbox entry added", "source", "cli", "collections", len(colls), "tags", len(tags),
+		telemetry.Content("url", pos[0]), telemetry.Content("note", *note))
 	fmt.Println(p)
 	return nil
 }

@@ -22,3 +22,4 @@ xcodebuild -project Terrier.xcodeproj -scheme Terrier -destination 'platform=mac
 - 一覧と検索は、manifest の sha256 と合った `library.sqlite` を `~/Library/Caches/dev.shiroinock.terrier/` に写して開く(置き場の上の SQLite は直接開かない)。manifest の世代が変わると読み直す(5 秒ごとに見る)。
 - 画面の書き出し: `TEST_RUNNER_TERRIER_SNAPSHOT_DIR=<フォルダ> xcodebuild … test` で、見本の置き場(`TerrierKit/Tests/TerrierKitTests/Fixtures/library`、一時フォルダに写して使う)を描いた PNG が出る。画面収録の権限は使わない。
 - 見本の索引は、`sh TerrierKit/Tests/TerrierKitTests/Fixtures/make.sh`(CLI の `index build`)で作り直す。
+- ログ・トレース: アプリの操作(置き場を開く・資料を選ぶ・保存する・索引を読み込む)を OTLP/JSON で `$XDG_STATE_HOME/terrier/logs/terrier-app-YYYY-MM-DD.jsonl` に書く(題・URL・本文・パスは既定で出さない)。部品は `TerrierKit/Sources/TerrierKit/Telemetry/`。使い方・環境変数・上限はルートの README の「ログ(デバッグ用)」。

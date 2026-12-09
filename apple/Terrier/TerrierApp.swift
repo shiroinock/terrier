@@ -1,9 +1,21 @@
 import AppKit
 import SwiftUI
+import TerrierKit
 
 @main
 struct TerrierApp: App {
-    @State private var model = LibraryModel()
+    @NSApplicationDelegateAdaptor(TerminationFlusher.self) private var terminationFlusher
+    @State private var model: LibraryModel
+
+    init() {
+        // ログ・トレース: OTLP の JSON をファイルに書く(README の「ログ」)。環境変数は TERRIER_LOG_* と OTEL_EXPORTER_OTLP_*
+        let env = ProcessInfo.processInfo.environment
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        let tel = Telemetry(config: .fromEnvironment(version: version, env: env, home: FileManager.default.homeDirectoryForCurrentUser))
+        Telemetry.bootstrap(tel)
+        tel.log(.info, "app launched", ["os.version": .string(ProcessInfo.processInfo.operatingSystemVersionString)])
+        _model = State(initialValue: LibraryModel())
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -17,6 +29,14 @@ struct TerrierApp: App {
                     .keyboardShortcut("o", modifiers: [.command, .shift])
             }
         }
+    }
+}
+
+/// 終了のとき 1 回だけ、送り先に未送信の記録を送る(窓の数に左右されない)
+final class TerminationFlusher: NSObject, NSApplicationDelegate {
+    func applicationWillTerminate(_ notification: Notification) {
+        Telemetry.shared.log(.info, "app terminating")
+        Telemetry.shared.flushBlocking()
     }
 }
 

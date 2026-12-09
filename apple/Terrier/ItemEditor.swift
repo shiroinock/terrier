@@ -72,8 +72,10 @@ final class ItemEditor {
             }
         }.value
         guard itemID == id else { return nil }
+        let tel = Telemetry.shared
         switch result {
         case .success(let (outcome, fresh)):
+            tel.log(.info, "item saved", ["item.id": .string(id ?? ""), "outcome": .string(Self.name(of: outcome))])
             self.base = fresh
             draft = nil
             isEditing = false
@@ -84,8 +86,17 @@ final class ItemEditor {
             }
             return outcome
         case .failure(let e):
+            tel.log(.warn, "item save failed", ["item.id": .string(id ?? "")], error: e)
             notice = .failed("\(e)")
             return nil
+        }
+    }
+
+    private static func name(of o: SaveOutcome) -> String {
+        switch o {
+        case .unchanged: return "unchanged"
+        case .saved(let merged): return merged ? "merged" : "saved"
+        case .savedWithConflict: return "conflict"
         }
     }
 

@@ -62,14 +62,40 @@ final class LibraryModel {
     /// 直している途中の資料からは離れない(未保存の変更を失わないため)。
     func select(_ id: String?) {
         guard id != selection else { return }
+        let tel = Telemetry.shared
+        // 選択の受付からひとつのスパンにする(拒否・選択解除の分岐でも閉じる)
+        let span = tel.startSpan("item.select", ["item.id": .string(id ?? "")])
         if editor.isDirty {
             editor.notice = .failed("未保存の変更がある。保存か取り消しをしてから、別の資料を選ぶ")
+            tel.log(.info, "selection refused: unsaved changes", ["item.id": .string(id ?? "")], span: span)
+            span.end()
             return
         }
         selection = id
         held = selectedItem
         let item = held
-        Task { await editor.select(root: root, item: item) }
+        tel.log(.debug, "selection changed", ["item.id": .string(id ?? ""), "item.type": .string(item?.type ?? "")], span: span)
+        guard let item else {
+            span.end()
+            Task { await editor.select(root: root, item: nil) }
+            return
+        }
+        span.setAttribute("item.type", .string(item.type))
+        Task {
+            await Telemetry.$currentSpan.withValue(span) {
+                await editor.select(root: root, item: item)
+            }
+            if editor.itemID != item.id {
+                tel.log(.debug, "item load superseded", ["item.id": .string(item.id)], span: span)
+            } else if let e = editor.loadError {
+                tel.log(.warn, "item load failed", ["item.id": .string(item.id)], content: ["error": e], span: span)
+            } else if editor.base == nil {
+                tel.log(.debug, "item load superseded", ["item.id": .string(item.id)], span: span)
+            } else {
+                tel.log(.debug, "item loaded", ["item.id": .string(item.id)], span: span)
+            }
+            span.end()
+        }
     }
 
     var selectedItem: Item? { items.first { $0.id == selection } ?? (editor.isDirty && held?.id == selection ? held : nil) }
@@ -90,7 +116,9 @@ final class LibraryModel {
 
     /// 編集・保存の操作。保存できたら、索引が追いつくまでの間、一覧に変更を重ねる。
     func mutate(_ op: () async -> SaveOutcome?) async {
-        guard let id = selection, let outcome = await op(), outcome != .unchanged, let b = editor.base else { return }
+        guard let id = selection else { return }
+        let outcome = await Telemetry.shared.withSpan("item.save", ["item.id": .string(id)]) { _ in await op() }
+        guard let outcome, outcome != .unchanged, let b = editor.base else { return }
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         var it = items[i]
         // 重ねる前の索引の updated。前の保存の重ねが残っていれば、その元のまま
@@ -118,6 +146,7 @@ final class LibraryModel {
     }
 
     func start() {
+        Telemetry.shared.log(.info, "model started", ["root.set": .bool(root != nil)])
         watcher?.cancel()
         watcher = Task { [weak self] in
             // 索引は CLI が差し替える。manifest が変わったら読み直す
@@ -135,6 +164,14 @@ final class LibraryModel {
     }
 
     func choose(root url: URL) async {
+        await Telemetry.shared.withSpan("root.open") { span in
+            Telemetry.shared.log(.info, "root chosen", content: ["root": url.path], span: span)
+            await chooseRoot(url)
+            Telemetry.shared.log(.info, "root opened", ["items": .int(items.count), "index.loaded": .bool(manifest != nil)], span: span)
+        }
+    }
+
+    private func chooseRoot(_ url: URL) async {
         defaults.set(url.path, forKey: "root")
         root = url
         // 前の置き場の中身を残さない(新しい置き場の索引が開けないときに、前の一覧が見えないように)
@@ -148,6 +185,7 @@ final class LibraryModel {
     /// 重い読み込みと sha256 の計算は、メインの外で行う。
     func reloadIndex() async {
         guard let root else { return }
+        let span = Telemetry.shared.startSpan("index.load")
         let cacheDir = self.cacheDir
         let known = loadedSum
         let failed = (Date().timeIntervalSince(failedAt) < Self.retryAfter) ? failedKey : nil
@@ -170,16 +208,26 @@ final class LibraryModel {
             }
         }.value
         // 置き場が選び直されていたら、古い読み込みの結果は捨てる
-        guard root == self.root else { return }
+        guard root == self.root else { span.discard(); return }
+        let tel = Telemetry.shared
         switch outcome {
         case .noManifest:
             if index == nil { manifest = nil }
-            if index == nil { loadProblem = "索引がまだ無い(index/manifest.json が読めない)。Mac で terrier index build を流す" }
+            if index == nil {
+                let msg = "索引がまだ無い(index/manifest.json が読めない)。Mac で terrier index build を流す"
+                if loadProblem != msg { tel.log(.warn, "index missing", span: span); span.end() } else { span.discard() }
+                loadProblem = msg
+            } else {
+                span.discard()
+            }
         case .unchanged(let m, let stillFailing):
+            span.discard()   // 5 秒ごとの見回りで変わりが無いときは、記録しない
             // 一度も開けていないときは manifest を入れない(入れると、開けない索引の画面から空の 3 ペインに切り替わる)
             if index != nil { manifest = m }
             if !stillFailing { loadProblem = nil }
         case .loaded(let m, let l):
+            tel.log(.info, "index loaded", ["generation": .int(m.generation)], span: span)
+            span.end()
             manifest = m
             index = l.index
             loadedSum = l.sha256
@@ -188,6 +236,9 @@ final class LibraryModel {
             refreshSide()
             reloadItems()
         case .failed(let m, let message, let key):
+            tel.log(.warn, "index load failed", ["generation": .int(m.generation), "previous.kept": .bool(index != nil)],
+                    content: ["error": message], span: span)
+            span.end()
             // 同期の途中などで開けないときは、前の索引を使い続ける
             if index != nil { manifest = m }
             failedKey = key

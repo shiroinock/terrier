@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/shiroinock/terrier/cli/internal/doc"
+	"github.com/shiroinock/terrier/cli/internal/telemetry"
 	_ "modernc.org/sqlite"
 )
 
@@ -146,6 +147,23 @@ func stateFile(o Options) string {
 
 // Build refreshes the work state and publishes the indexes when something changed.
 func Build(o Options) (*Result, error) {
+	start := time.Now()
+	res, err := build(o)
+	l := telemetry.Logger()
+	switch {
+	case err != nil:
+		l.Error("index build failed", "full", o.Full, "snapshot_only", o.SnapshotOnly, telemetry.Err(err))
+	case o.SnapshotOnly:
+		l.Debug("index snapshot read", "items", res.Items, "collections", res.Collections, "duration_ms", time.Since(start).Milliseconds())
+	default:
+		l.Info("index built", "items", res.Items, "collections", res.Collections, "conflicts", res.Conflicts,
+			"reread", res.Reread, "removed", res.Removed, "generation", res.Generation, "published", res.Published,
+			"full", o.Full, "duration_ms", time.Since(start).Milliseconds())
+	}
+	return res, err
+}
+
+func build(o Options) (*Result, error) {
 	if err := os.MkdirAll(o.StateDir, 0o755); err != nil {
 		return nil, err
 	}
