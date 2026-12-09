@@ -90,7 +90,7 @@ struct ConflictsView: View {
                 if let c = status.copies.first(where: { $0.path == p }) { copyDetail(c) }
             }
         }
-        .padding(status.selection == nil ? 0 : 16)
+        .padding(16)
     }
 
     // MARK: 同じ id
@@ -128,7 +128,13 @@ struct ConflictsView: View {
     /// 一番新しい `updated` を持つ版(読めなければ先頭)
     private func newest(_ sides: [StatusModel.Side]) -> String? {
         let ok = sides.filter { $0.item != nil }
-        return ok.max { (DateText.parse($0.item?.updated ?? "") ?? .distantPast) < (DateText.parse($1.item?.updated ?? "") ?? .distantPast) }?.path
+        // 同じ更新日時なら、先に並んでいる方(`max` は同点で後ろを返すので、自分で選ぶ)
+        var best: (path: String, date: Date)?
+        for side in ok {
+            let d = DateText.parse(side.item?.updated ?? "") ?? .distantPast
+            if best == nil || d > best!.date { best = (side.path, d) }
+        }
+        return best?.path
     }
 
     // MARK: 混ぜられなかった版

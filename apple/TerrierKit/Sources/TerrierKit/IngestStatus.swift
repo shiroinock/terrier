@@ -8,6 +8,10 @@ public struct CaptureFailure: Identifiable, Hashable, Sendable {
     public var error: String
     public var attempts: Int?
     public var at: String?
+    /// 取り直しを使い切った。失敗は最初の 1 回と、取り直し 3 回(5 分 → 1 時間 → 1 日)で最大 4 回数える(CLI の `maxRetries` = 3)。
+    /// 数えられなければ、あきらめたものとして扱う
+    public static let maxRetries = 3
+    public var gaveUp: Bool { (attempts ?? Self.maxRetries + 1) > Self.maxRetries }
 }
 
 /// 受付箱(`inbox/`)の様子。ファイルの名前だけを数える(中身は読まない)。

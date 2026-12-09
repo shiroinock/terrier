@@ -107,9 +107,9 @@ final class StatusModel {
         }
     }
 
-    func select(_ e: Entry?, root: URL?) async {
+    func select(_ e: Entry?, root: URL?, keepMessage: Bool = false) async {
         selection = e
-        message = nil
+        if !keepMessage { message = nil }
         loadToken += 1
         let token = loadToken
         // 前の選択の版を残さない(新しい選択の見出しとボタンの下に、別の版が出ないように)
@@ -214,12 +214,13 @@ final class StatusModel {
         }
     }
 
-    /// 片付けのあと。走査中の古い結果を捨てさせ、索引と置き場を読み直す。
+    /// 片付けのあと。走査中の古い結果を捨てさせ、置き場と索引を読み直し、選んでいる版を並べ直す(メッセージは残す)。
     private func refreshCopies(root: URL) async {
-        scanToken += 1
+        let token = beginScan()
         let c = await Task.detached { ConflictStore.copies(root: root) }.value
-        copies = c
+        if token == scanToken { copies = c }
         if let s = selection, !has(s) { selection = nil; sides = []; loadingSides = false; loadToken += 1 }
         await refresh?()
+        if let s = selection { await select(s, root: root, keepMessage: true) }
     }
 }

@@ -164,5 +164,8 @@ final class ConflictStoreTests: XCTestCase {
         XCTAssertEqual(f[0].error, "timeout")
         XCTAssertEqual(f[0].attempts, 3)
         XCTAssertEqual(f[1].error, "")
+        XCTAssertFalse(f[0].gaveUp, "3 回目の失敗は、まだ 1 日後に取り直す")
+        XCTAssertTrue(f[1].gaveUp, "数えられないものは、あきらめた扱い")
+        XCTAssertTrue(CaptureFailure(id: "x", title: "", url: nil, error: "", attempts: 4, at: nil).gaveUp)
     }
 }

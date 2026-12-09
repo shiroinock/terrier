@@ -17,6 +17,7 @@ public enum ConflictError: Error, Equatable, CustomStringConvertible {
     case outsideRoot
     case differentID
     case missing(String)
+    case partial(String)
 
     public var description: String {
         switch self {
@@ -25,6 +26,7 @@ public enum ConflictError: Error, Equatable, CustomStringConvertible {
         case .outsideRoot: return "置き場の外のファイルは扱わない"
         case .differentID: return "id が違うファイルは片付けない(画面の内容が古いかもしれない。開き直す)"
         case .missing(let p): return "ファイルが見つからない(画面の内容が古いかもしれない): \(p)"
+        case .partial(let m): return m
         }
     }
 }
@@ -75,7 +77,8 @@ public enum ConflictStore {
         f.setScalar("updated", ItemStore.iso(now), timestamp: true)
         let out = f.render()
         try coordinatedWrite(mainURL) { u in try out.write(to: u, atomically: true, encoding: .utf8) }
-        try discardCopy(root: root, copy: copy)
+        do { try discardCopy(root: root, copy: copy) }
+        catch { throw ConflictError.partial("本体は相手の版に置き換えた。コピーを片付けられなかった: \(error)") }
     }
 
     /// 同じ `id` のファイルが 2 つあるとき、`keep` を残し、`drop` は `conflicts/` に退避する。

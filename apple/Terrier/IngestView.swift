@@ -72,7 +72,7 @@ struct IngestView: View {
             if status.failures.isEmpty {
                 Text("ない").foregroundStyle(Lievre.muted)
             } else {
-                Text("取り直しは 3 回まで(5 分 → 1 時間 → 1 日)。それでもだめなら、ここに残る。手で流すなら下のコマンド。")
+                Text("取り直しは 3 回まで(5 分 → 1 時間 → 1 日)。「取り直し待ち」は、時間が来れば取り込みが自動でやり直す。「あきらめた」は、手で流すなら下のコマンド。")
                     .font(.callout).foregroundStyle(Lievre.muted)
                 ForEach(status.failures) { f in
                     VStack(alignment: .leading, spacing: 3) {
@@ -81,9 +81,10 @@ struct IngestView: View {
                         Text(f.error.isEmpty ? "(エラーの文は読めなかった)" : f.error).font(.caption).foregroundStyle(Lievre.danger).textSelection(.enabled)
                         HStack(spacing: 8) {
                             if let n = f.attempts { Chip(text: "\(n) 回試した", tone: .bad) }
+                            Chip(text: f.gaveUp ? "あきらめた" : "取り直し待ち", tone: f.gaveUp ? .bad : .warn)
                             if let at = f.at { Chip(text: DateText.short(at), tone: .plain) }
                             Spacer()
-                            Button("コマンドをコピー") { copy("terrier capture \(f.id)") }.controlSize(.small)
+                            if f.gaveUp { Button("コマンドをコピー") { copy("terrier capture \(f.id)") }.controlSize(.small) }
                         }
                     }
                     .padding(.vertical, 4)
