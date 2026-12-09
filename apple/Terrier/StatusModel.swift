@@ -42,15 +42,22 @@ final class StatusModel {
     private var loadToken = 0
     /// 読み直しの世代。古い走査があとから着いても、新しい結果を上書きしない
     private var scanToken = 0
+    /// 退避し終えたファイル(索引にはまだ載っているもの)。途中で失敗した片付けを、やり直せるように覚える
+    private var movedAway = Set<String>()
     /// 片付けのあとに、索引と置き場を読み直させる(LibraryModel が入れる)
     var refresh: (@MainActor () async -> Void)?
 
     var visibleRows: [ConflictRow] { rows.filter { !resolved.contains($0.id) } }
+
+    /// 行のファイル(退避し終えたものを除く)
+    private func livePaths(_ r: ConflictRow) -> [String] {
+        r.paths.split(separator: "\n").map(String.init).filter { !movedAway.contains($0) }
+    }
     var conflictCount: Int { visibleRows.count + copies.count }
 
     func reset() {
         rows = []; copies = []; inbox = nil; failures = []; sides = []; selection = nil
-        resolved = []; mainPaths = [:]; message = nil; loadToken += 1; scanToken += 1; loadingSides = false
+        resolved = []; movedAway = []; mainPaths = [:]; message = nil; loadToken += 1; scanToken += 1; loadingSides = false
     }
 
     /// 索引から読んだもの(同じ id・読めないファイル・本文を取れなかった資料)と、置き場の様子を読み直す。
@@ -68,7 +75,9 @@ final class StatusModel {
         self.failures = failures
         // 片付け済みの印は、索引からもう消えたものを外す
         resolved = resolved.filter { id in rows.contains { $0.id == id } }
-        if let s = selection, !has(s) { selection = nil; sides = [] }
+        let listed = Set(rows.flatMap { $0.paths.split(separator: "\n").map(String.init) })
+        movedAway = movedAway.filter { listed.contains($0) }
+        if let s = selection, !has(s) { selection = nil; sides = []; loadingSides = false; loadToken += 1 }
     }
 
     private func has(_ e: Entry) -> Bool {
@@ -92,7 +101,7 @@ final class StatusModel {
         case .row(let id):
             guard let r = rows.first(where: { $0.id == id }) else { return }
             if r.kind == "duplicate-id" {
-                wanted = r.paths.split(separator: "\n").map(String.init).enumerated().map { ("ファイル \($0.offset + 1)", $0.element) }
+                wanted = livePaths(r).enumerated().map { ("ファイル \($0.offset + 1)", $0.element) }
             }
         case .copy(let p):
             if let c = copies.first(where: { $0.path == p }) {
@@ -118,18 +127,32 @@ final class StatusModel {
     func resolveDuplicate(root: URL, rowID: String, keep: String, mergeMeta: Bool) async {
         guard !busy, let r = rows.first(where: { $0.id == rowID }) else { return }
         // 画面の版が古くなっていないか(見回りで行が読み直されて、ファイルの名前が変わっていないか)
-        guard r.paths.split(separator: "\n").map(String.init).contains(keep) else {
+        let live = livePaths(r)
+        guard live.contains(keep) else {
             message = Message(text: "画面の内容が古い。開き直してから選ぶ", isError: true)
             return
         }
-        let drops = r.paths.split(separator: "\n").map(String.init).filter { $0 != keep }
+        let drops = live.filter { $0 != keep }
         let tel = Telemetry.shared
-        await run("duplicate.resolve", ["item.id": .string(r.itemID ?? ""), "merge.meta": .bool(mergeMeta)]) {
-            for d in drops { try ConflictStore.resolveDuplicate(root: root, keep: keep, drop: d, mergeMeta: mergeMeta) }
-            return "残す版を決めた。ほかの版は conflicts/resolved/ に置いた(\(drops.count) 件)"
-        } onSuccess: {
-            self.resolved.insert(rowID)
-            tel.log(.info, "duplicate resolved", ["item.id": .string(r.itemID ?? ""), "dropped": .int(drops.count)])
+        busy = true
+        // 1 つずつ移す。途中で失敗しても、移し終えたものは覚えて、残りをやり直せるようにする
+        let result = await Task.detached(priority: .userInitiated) { () -> (moved: [String], error: Error?) in
+            var moved: [String] = []
+            for d in drops {
+                do { try ConflictStore.resolveDuplicate(root: root, keep: keep, drop: d, mergeMeta: mergeMeta); moved.append(d) }
+                catch { return (moved, error) }
+            }
+            return (moved, nil)
+        }.value
+        busy = false
+        movedAway.formUnion(result.moved)
+        if let e = result.error {
+            message = Message(text: "片付けられなかった(\(result.moved.count)/\(drops.count) 件は移した): \(e)", isError: true)
+            tel.log(.warn, "duplicate resolve failed", ["item.id": .string(r.itemID ?? ""), "dropped": .int(result.moved.count), "merge.meta": .bool(mergeMeta)], error: e)
+        } else {
+            resolved.insert(rowID)
+            message = Message(text: "残す版を決めた。ほかの版は conflicts/resolved/ に置いた(\(drops.count) 件)", isError: false)
+            tel.log(.info, "duplicate resolved", ["item.id": .string(r.itemID ?? ""), "dropped": .int(drops.count), "merge.meta": .bool(mergeMeta)])
         }
         await refreshCopies(root: root)
     }

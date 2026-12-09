@@ -149,7 +149,8 @@ final class LibraryModel {
     func mutate(_ op: () async -> SaveOutcome?) async {
         guard let id = selection else { return }
         let outcome = await Telemetry.shared.withSpan("item.save", ["item.id": .string(id)]) { _ in await op() }
-        if case .savedWithConflict? = outcome { await refreshStatus() }   // 混ぜられなかった版が増えた
+        // 混ぜられなかった版が増えた。待たずに始める(待つ間に別の資料が選ばれると、下で読む editor.base が替わってしまう)
+        if case .savedWithConflict? = outcome { Task { await refreshStatus() } }
         guard let outcome, outcome != .unchanged, let b = editor.base else { return }
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         var it = items[i]

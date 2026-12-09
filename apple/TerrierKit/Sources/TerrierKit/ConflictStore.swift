@@ -94,11 +94,7 @@ public enum ConflictStore {
         guard let keepFile = MarkdownFile(parsing: try String(contentsOf: keepURL, encoding: .utf8)),
               keepFile.scalar("id") == dropFile.scalar("id") else { throw ConflictError.differentID }
 
-        // 先に退避する(足し合わせの途中で失敗しても、どちらの版も残る)
-        let rel = try aside(root: root, id: dropFile.scalar("id") ?? "item", suffix: "dup", now: now, device: device)
-        let dest = try ItemStore.resolve(root: root, path: rel)
-        try coordinatedMove(from: dropURL, to: dest)
-
+        // 先にタグとコレクションを足す(足せなければ何も動かさない。足したあとで移せなくても、足し合わせはやり直しても同じ)
         if mergeMeta {
             let base = try ItemStore.load(root: root, path: keep)
             var mine = base
@@ -107,6 +103,10 @@ public enum ConflictStore {
             mine.collections = base.collections + extra.collections.filter { !base.collections.contains($0) }
             _ = try ItemStore.save(root: root, path: keep, base: base, mine: mine, now: now, device: device)
         }
+        // 使わない版は消さずに退避する
+        let rel = try aside(root: root, id: dropFile.scalar("id") ?? "item", suffix: "dup", now: now, device: device)
+        let dest = try ItemStore.resolve(root: root, path: rel)
+        try coordinatedMove(from: dropURL, to: dest)
         return rel
     }
 

@@ -149,6 +149,27 @@ final class StatusModelTests: XCTestCase {
         XCTAssertEqual(s.visibleRows.count, 1, "失敗したものは片付け済みにしない")
     }
 
+    func testHalfFinishedResolutionRemembersWhatMovedAndCanBeRetried() async throws {
+        try put("items/a/one.md", doc(title: "一", body: "first"))
+        try put("items/a/two.md", doc(title: "二", body: "second"))
+        // 3 つ目は無い(同期で名前が変わった、など)
+        let row = ConflictRow(itemID: "01A", kind: "duplicate-id", paths: "items/a/one.md\nitems/a/two.md\nitems/a/three.md", detail: "")
+        let s = StatusModel()
+        await s.reload(root: root, rows: [row], failed: [], mainPaths: [:])
+        await s.resolveDuplicate(root: root, rowID: row.id, keep: "items/a/one.md", mergeMeta: false)
+        XCTAssertEqual(s.message?.isError, true)
+        XCTAssertFalse(exists("items/a/two.md"), "移し終えたものは移っている")
+        XCTAssertEqual(s.visibleRows.count, 1, "終わっていないので、行は残す")
+        await s.select(.row(row.id), root: root)
+        XCTAssertEqual(s.sides.map(\.path), ["items/a/one.md", "items/a/three.md"], "移し終えたファイルは画面から外す")
+        // 残りを片付ける(無いファイルは、もう画面に出ていないものとして扱えないので、ここでは keep だけにして終える)
+        let row2 = ConflictRow(itemID: "01A", kind: "duplicate-id", paths: "items/a/one.md\nitems/a/two.md", detail: "")
+        await s.reload(root: root, rows: [row2], failed: [], mainPaths: [:])
+        await s.resolveDuplicate(root: root, rowID: row2.id, keep: "items/a/one.md", mergeMeta: false)
+        XCTAssertEqual(s.message?.isError, false, "移し終えたファイルは数えないので、残りが無ければ片付いたことになる")
+        XCTAssertTrue(s.visibleRows.isEmpty)
+    }
+
     func testIngestStatusReadsInboxAndFailures() async throws {
         try put("inbox/a.json", "{}")
         try put("inbox/failed/bad.json", "x")
