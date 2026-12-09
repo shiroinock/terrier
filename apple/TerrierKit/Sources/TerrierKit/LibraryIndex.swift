@@ -62,6 +62,11 @@ public final class LibraryIndex: @unchecked Sendable {
         return rows
     }
 
+    /// その場所のファイルを指す資料が、索引にあるか。
+    public func hasItem(path: String) -> Bool {
+        ((try? db.query("SELECT 1 FROM items WHERE path = ? LIMIT 1", [.text(path)]) { $0.int(0) ?? 0 }) ?? []).isEmpty == false
+    }
+
     public func item(id: String) throws -> Item? {
         var rows = try db.query("SELECT \(Self.itemColumns) FROM items i WHERE i.id = ?", [.text(id)], Self.itemRow)
         guard var it = rows.first else { return nil }

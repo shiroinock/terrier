@@ -93,7 +93,7 @@ struct IngestView: View {
                     Divider().overlay(Lievre.border)
                 }
                 if model.counts.captureFailed > Self.failureLimit {
-                    Text("ほか \(model.counts.captureFailed - Self.failureLimit) 件").font(.caption).foregroundStyle(Lievre.subtle)
+                    Text("新しい \(Self.failureLimit) 件までを出している(全部で \(model.counts.captureFailed) 件)").font(.caption).foregroundStyle(Lievre.subtle)
                 }
             }
         }

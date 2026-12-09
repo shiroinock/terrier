@@ -277,17 +277,42 @@ final class StatusModelTests: XCTestCase {
         XCTAssertEqual(s.sides.first?.path, "items/a/c.md")
     }
 
-    func testRedirectsAreDroppedWhenALaterIndexGenerationArrives() async throws {
+    func testRedirectsStayWhileTheIndexStillListsTheMovedPathAndGoWhenItDoesNot() async throws {
         try put("items/a/one.md", doc(title: "一", body: "first"))
         try put("items/a/one 2.md", doc(title: "二", body: "second"))
         let s = StatusModel()
-        s.indexAdvanced(to: 5)
         await s.reload(root: root, rows: [dupRow()], failed: [], mainPaths: [:])
         await s.resolveDuplicate(root: root, rowID: dupRow().id, keep: "items/a/one.md", mergeMeta: false)
         XCTAssertEqual(s.redirects["items/a/one 2.md"], "items/a/one.md")
-        s.indexAdvanced(to: 5)   // 同じ世代を読み直しても、付け替えは残す
+        s.pruneRedirects { _ in true }    // 新しい世代でも、古い並びで作られた索引なら、まだ載っている
         XCTAssertFalse(s.redirects.isEmpty)
-        s.indexAdvanced(to: 6)   // 片付けのあとに作られた索引
+        s.pruneRedirects { _ in false }   // 片付けを映した索引
         XCTAssertTrue(s.redirects.isEmpty, "あとから同じ名前のファイルができても、付け替えない")
+    }
+
+    func testAnActionFinishingAfterTheRootChangedDoesNotTouchTheNewState() async throws {
+        try put("items/a/one.md", doc(title: "一", body: "first"))
+        try put("items/a/one 2.md", doc(title: "二", body: "second"))
+        let s = StatusModel()
+        await s.reload(root: root, rows: [dupRow()], failed: [], mainPaths: [:])
+        let t = Task { await s.resolveDuplicate(root: root, rowID: dupRow().id, keep: "items/a/one.md", mergeMeta: false) }
+        await Task.yield()
+        s.reset()   // 片付けの途中で置き場が替わった
+        await t.value
+        XCTAssertTrue(s.redirects.isEmpty)
+        XCTAssertNil(s.message)
+        XCTAssertFalse(s.busy)
+    }
+
+    func testTheSelectedSidesFollowTheFilesOnTheNextRefresh() async throws {
+        try put("items/a/one.md", doc(title: "一", body: "first"))
+        try put("items/a/one 2.md", doc(title: "二", body: "second"))
+        let s = StatusModel()
+        await s.reload(root: root, rows: [dupRow()], failed: [], mainPaths: [:])
+        await s.select(.row(dupRow().id), root: root)
+        XCTAssertEqual(s.sides.first?.item?.body.contains("first"), true)
+        try put("items/a/one.md", doc(title: "一", body: "changed elsewhere"))
+        await s.reload(root: root, rows: [dupRow()], failed: [], mainPaths: [:])
+        XCTAssertEqual(s.sides.first?.item?.body.contains("changed elsewhere"), true, "見ている版は、置き場の今の中身に合わせる")
     }
 }

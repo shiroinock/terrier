@@ -52,14 +52,14 @@ final class StatusModel {
     private var movedAway = Set<String>()
     /// 退避したファイル → 残したファイル。索引が追いつくまで、一覧の行の場所をここで付け替える
     private(set) var redirects: [String: String] = [:]
-    /// 付け替えを入れたときの索引の世代と、いま読んでいる索引の世代(新しい世代の索引は、片付けを映しているので、付け替えを外す)
-    var indexGeneration = 0
-    private var redirectGeneration = 0
+    /// 置き場を替えるたびに進む。替える前に始めた片付けの結果を、新しい置き場の状態に入れないため
+    private var epoch = 0
 
-    /// 新しい世代の索引を読んだ。片付けのあとに作られた索引なら、付け替えはもういらない。
-    func indexAdvanced(to generation: Int) {
-        indexGeneration = generation
-        if generation > redirectGeneration { redirects = [:]; movedAway = [] }
+    /// 新しい索引を読んだ。索引がもう載せていない場所の付け替えは外す
+    /// (世代の新しさでは、片付けのあとに作られた索引かどうか分からない。古い並びの索引なら、付け替えを残す)。
+    func pruneRedirects(stillListed: (String) -> Bool) {
+        redirects = redirects.filter { stillListed($0.key) }
+        movedAway = movedAway.filter { redirects[$0] != nil || stillListed($0) }
     }
     /// 片付けのあとに、索引と置き場を読み直させる(LibraryModel が入れる)
     var refresh: (@MainActor () async -> Void)?
@@ -74,7 +74,7 @@ final class StatusModel {
 
     func reset() {
         rows = []; copies = []; inbox = nil; failures = []; sides = []; selection = nil
-        resolved = []; movedAway = []; redirects = [:]; redirectGeneration = 0; queryError = nil; busy = false; rawMainPaths = [:]; message = nil; loadToken += 1; scanToken += 1; loadingSides = false
+        resolved = []; movedAway = []; redirects = [:]; epoch += 1; queryError = nil; busy = false; rawMainPaths = [:]; message = nil; loadToken += 1; scanToken += 1; loadingSides = false
     }
 
     /// 索引から読んだもの(同じ id・読めないファイル・本文を取れなかった資料)と、置き場の様子を読み直す。
@@ -113,6 +113,8 @@ final class StatusModel {
         let listed = Set(rows.flatMap { $0.paths.split(separator: "\n").map(String.init) })
         movedAway = movedAway.filter { listed.contains($0) }
         if let s = selection, !has(s) { selection = nil; sides = []; loadingSides = false; loadToken += 1 }
+        // 見ている版を、置き場の今の中身に合わせる(iCloud で届いた更新を見せずに、古い版で操作させない)
+        else if let s = selection { await select(s, root: root, keepMessage: true, soft: true) }
     }
 
     private func has(_ e: Entry) -> Bool {
@@ -122,14 +124,14 @@ final class StatusModel {
         }
     }
 
-    func select(_ e: Entry?, root: URL?, keepMessage: Bool = false) async {
+    /// - Parameter soft: 同じ選択の版を読み直すだけ(画面の版は、読み終えるまで残す。ちらつかせない)
+    func select(_ e: Entry?, root: URL?, keepMessage: Bool = false, soft: Bool = false) async {
         selection = e
         if !keepMessage { message = nil }
         loadToken += 1
         let token = loadToken
-        // 前の選択の版を残さない(新しい選択の見出しとボタンの下に、別の版が出ないように)
-        sides = []
-        loadingSides = false
+        // 別の選択の版を残さない(新しい選択の見出しとボタンの下に、別の版が出ないように)
+        if !soft { sides = []; loadingSides = false }
         guard let e, let root else { return }
         var wanted: [(label: String, path: String)] = []
         switch e {
@@ -144,7 +146,7 @@ final class StatusModel {
                 wanted.append(("相手の版", c.path))
             }
         }
-        loadingSides = true
+        if !soft { loadingSides = true }
         let loaded = await Task.detached(priority: .userInitiated) { () -> [Side] in
             wanted.map { w in
                 do { return Side(label: w.label, path: w.path, item: try ItemStore.load(root: root, path: w.path), error: nil) }
@@ -170,6 +172,7 @@ final class StatusModel {
         let drops = live.filter { $0 != keep }
         let tel = Telemetry.shared
         busy = true
+        let ep = epoch
         // 1 つずつ移す。途中で失敗しても、移し終えたものは覚えて、残りをやり直せるようにする
         let result = await Task.detached(priority: .userInitiated) { () -> (moved: [String], error: Error?) in
             var moved: [String] = []
@@ -179,9 +182,9 @@ final class StatusModel {
             }
             return (moved, nil)
         }.value
+        guard ep == epoch else { return }   // 待つ間に置き場が替わった(新しい置き場の状態には入れない)
         busy = false
         movedAway.formUnion(result.moved)
-        if !result.moved.isEmpty { redirectGeneration = indexGeneration }
         for m in result.moved {
             // 前に付け替えたものが、いま退避したファイルを指していたら、残したファイルへつなぎ直す(A→B のあと B→C なら A→C)
             for (k, v) in redirects where v == m { redirects[k] = keep }
@@ -224,8 +227,10 @@ final class StatusModel {
 
     private func run(_ name: String, _ attrs: TelemetryAttributes, _ work: @escaping @Sendable () throws -> String) async {
         busy = true
-        defer { busy = false }
+        let ep = epoch
         let result = await Task.detached(priority: .userInitiated) { () -> Result<String, Error> in Result { try work() } }.value
+        guard ep == epoch else { return }
+        busy = false
         switch result {
         case .success(let text):
             message = Message(text: text, isError: false)

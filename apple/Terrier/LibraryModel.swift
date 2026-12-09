@@ -289,8 +289,8 @@ final class LibraryModel {
             tel.log(.info, "index loaded", ["generation": .int(m.generation)], span: span)
             span.end()
             manifest = m
-            status.indexAdvanced(to: m.generation)
             index = l.index
+            status.pruneRedirects { l.index.hasItem(path: $0) }
             loadedSum = l.sha256
             failedKey = nil
             loadProblem = nil

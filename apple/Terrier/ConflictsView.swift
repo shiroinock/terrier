@@ -97,7 +97,7 @@ struct ConflictsView: View {
 
     private func rowDetail(_ r: ConflictRow) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(r.kind == "duplicate-id" ? "同じ id のファイルが複数ある" : "frontmatter が読めないファイル").font(.title3.weight(.semibold)).foregroundStyle(Lievre.text)
+            Text(r.kind == "duplicate-id" ? "同じ id のファイルが複数ある" : r.kind == "parse-error" ? "frontmatter が読めないファイル" : "衝突(\(r.kind))").font(.title3.weight(.semibold)).foregroundStyle(Lievre.text)
             if r.kind == "duplicate-id" {
                 Text("iCloud や AI が別ファイルを作ったとき。残す版を選ぶと、ほかは conflicts/resolved/ に置く。「混ぜる」は、新しい版を残してタグとコレクションを足す。")
                     .font(.callout).foregroundStyle(Lievre.muted)
@@ -118,7 +118,7 @@ struct ConflictsView: View {
             } else {
                 Text(r.detail).font(.callout).foregroundStyle(Lievre.danger).textSelection(.enabled)
                 Text(r.paths).font(.system(.caption, design: .monospaced)).foregroundStyle(Lievre.subtle).textSelection(.enabled)
-                Text("このファイルは手で直す(frontmatter の書き方を見直す)。").font(.callout).foregroundStyle(Lievre.muted)
+                Text(r.kind == "parse-error" ? "このファイルは手で直す(frontmatter の書き方を見直す)。" : "この種類の衝突は、ここでは片付けられない。").font(.callout).foregroundStyle(Lievre.muted)
                 Button("Finder で表示") { reveal(r.paths) }
                 Spacer()
             }
