@@ -96,8 +96,8 @@ public enum ItemStore {
                     let stamp = Self.fileStamp(now)
                     // id は同期されたファイルの値なので、そのままはファイル名にしない(`..` や `/` で置き場の外へ出ないように)
                     // 名前が長すぎたり空になったりしないように切る(長い id で保存ごと失敗しないため)
-                    let id = String(Self.safe(f.scalar("id") ?? "").prefix(64))
-                    let dev = String(Self.safe(device).prefix(64))
+                    let id = String(Self.safe(f.scalar("id") ?? "").prefix(32))
+                    let dev = String(Self.safe(device).prefix(24))
                     let stem = "conflicts/\(id.isEmpty ? "item" : id)-\(stamp)-\(dev.isEmpty ? "device" : dev)"
                     var rel = stem + ".md"
                     var n = 2

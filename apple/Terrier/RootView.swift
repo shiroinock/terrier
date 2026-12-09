@@ -11,14 +11,24 @@ struct RootView: View {
             } else if model.manifest == nil {
                 NoIndexView(model: model)
             } else {
-                NavigationSplitView {
-                    SidebarView(model: model)
-                        .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 300)
-                } content: {
-                    ItemListView(model: model)
-                        .navigationSplitViewColumnWidth(min: 300, ideal: 380, max: 520)
-                } detail: {
-                    DetailView(model: model)
+                if model.screen == .items {
+                    NavigationSplitView {
+                        SidebarView(model: model)
+                            .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 300)
+                    } content: {
+                        ItemListView(model: model)
+                            .navigationSplitViewColumnWidth(min: 300, ideal: 380, max: 520)
+                    } detail: {
+                        DetailView(model: model)
+                    }
+                } else {
+                    // 衝突・取り込みの画面は、一覧と閲覧の 2 ペインの代わりに出す(サイドバーはそのまま)
+                    NavigationSplitView {
+                        SidebarView(model: model)
+                            .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 300)
+                    } detail: {
+                        if model.screen == .conflicts { ConflictsView(model: model) } else { IngestView(model: model) }
+                    }
                 }
             }
         }

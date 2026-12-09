@@ -6,7 +6,8 @@ struct SidebarView: View {
     @State private var tagsOpen = false
 
     private var selection: Binding<ItemFilter?> {
-        Binding(get: { model.filter }, set: { if let f = $0 { model.filter = f } })
+        Binding(get: { model.screen == .items ? model.filter : nil },
+                set: { if let f = $0 { model.filter = f; model.show(.items) } })
     }
 
     var body: some View {
@@ -18,6 +19,12 @@ struct SidebarView: View {
                     row(.unwatched, "play.rectangle", model.counts.unwatched)
                     row(.watched, "checkmark.circle", model.counts.watched)
                     row(.archived, "archivebox", model.counts.archived)
+                }
+                Section("状況") {
+                    ScreenRow(model: model, screen: .conflicts, icon: "exclamationmark.triangle", title: "衝突",
+                              count: model.status.conflictCount)
+                    ScreenRow(model: model, screen: .ingest, icon: "arrow.down.to.line", title: "取り込み",
+                              count: (model.manifest?.ingest?.captureFailedTotal ?? 0) + (model.status.inbox?.failed.count ?? 0))
                 }
                 if !model.tree.isEmpty {
                     Section("コレクション") {
@@ -64,7 +71,31 @@ struct SidebarView: View {
     }
 }
 
-/// 取り込みの状況(manifest の ingest ブロック)。詳しい画面はまだ無い。
+/// 「衝突」「取り込み」の行。押すと 3 ペインの代わりにその画面が出る。件数は問題のある数(0 なら出さない)。
+private struct ScreenRow: View {
+    let model: LibraryModel
+    let screen: LibraryModel.Screen
+    let icon: String
+    let title: String
+    let count: Int
+
+    var body: some View {
+        let active = model.screen == screen
+        Button { model.show(screen) } label: {
+            HStack {
+                Label(title, systemImage: icon)
+                Spacer()
+                if count > 0 { Text("\(count)").font(.caption).foregroundStyle(Lievre.onFrameWarning).monospacedDigit() }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(active ? RoundedRectangle(cornerRadius: 6).fill(Lievre.frameSelected.opacity(0.22)) : nil)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+/// 取り込みの状況の要約(manifest の ingest ブロック)。詳しくは「取り込み」の画面。
 struct StatusFooter: View {
     let model: LibraryModel
 

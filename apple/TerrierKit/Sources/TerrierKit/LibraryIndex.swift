@@ -62,6 +62,13 @@ public final class LibraryIndex: @unchecked Sendable {
         return rows
     }
 
+    /// その場所のファイルを指す資料が、索引にあるか。問い合わせに失敗したときは「ある」を返す
+    /// (読めなかったことを「載っていない」と取って、付け替えを外さないため)。
+    public func hasItem(path: String) -> Bool {
+        guard let rows = try? db.query("SELECT 1 FROM items WHERE path = ? LIMIT 1", [.text(path)], { $0.int(0) ?? 0 }) else { return true }
+        return !rows.isEmpty
+    }
+
     public func item(id: String) throws -> Item? {
         var rows = try db.query("SELECT \(Self.itemColumns) FROM items i WHERE i.id = ?", [.text(id)], Self.itemRow)
         guard var it = rows.first else { return nil }
@@ -161,5 +168,11 @@ public final class LibraryIndex: @unchecked Sendable {
         try db.query("SELECT id, kind, paths, detail FROM conflicts ORDER BY kind, id", []) {
             ConflictRow(itemID: $0.text(0), kind: $0.text(1) ?? "", paths: $0.text(2) ?? "", detail: $0.text(3) ?? "")
         }
+    }
+
+    /// 本文の取得に失敗している資料(新しい順)。
+    public func captureFailed(limit: Int = 100) throws -> [Item] {
+        try db.query("SELECT \(Self.itemColumns) FROM items i WHERE i.capture_state = 'failed' ORDER BY julianday(i.created) DESC, i.id DESC LIMIT ?",
+                     [.int(limit)], Self.itemRow)
     }
 }

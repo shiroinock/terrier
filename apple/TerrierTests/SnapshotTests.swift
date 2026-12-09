@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import TerrierKit
 import XCTest
 @testable import Terrier
 
@@ -80,5 +81,70 @@ final class SnapshotTests: XCTestCase {
         let v = RootView(model: m)
         try render(v, size: CGSize(width: 900, height: 560), name: "mac-noroot-light.png")
         try render(v, size: CGSize(width: 900, height: 560), name: "mac-noroot-dark.png", dark: true)
+    }
+
+    /// 衝突と取り込みの状況の画面(見本の置き場に、同じ id のファイル・混ぜられなかった版・取り込みの結果・受付箱の失敗を足して描く)
+    func testRenderStatusScreens() async throws {
+        let root = try fixtureRoot()
+        let fm = FileManager.default
+        func put(_ rel: String, _ text: String) throws {
+            let u = root.appendingPathComponent(rel)
+            try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: u, atomically: true, encoding: .utf8)
+        }
+        let doc = { (id: String, title: String, tags: String, updated: String, body: String) in
+            "---\nid: \(id)\ntype: note\ntitle: \(title)\nstatus: inbox\ntags: [\(tags)]\ncreated: 2026-12-01T09:00:00+09:00\nupdated: \(updated)\n---\n\(body)\n"
+        }
+        try put("items/note/2026/12/01jeq9dup00000000000000001-読書メモ.md",
+                doc("01jeq9dup00000000000000001", "読書メモ", "本, 読書", "2026-12-08T10:00:00+09:00", "# 読書メモ\n\n第 3 章まで読んだ。\n- 注意の話\n- 記憶の話"))
+        try put("items/note/2026/12/01jeq9dup00000000000000001-読書メモ 2.md",
+                doc("01jeq9dup00000000000000001", "読書メモ", "本", "2026-12-09T08:30:00+09:00", "# 読書メモ\n\n第 4 章まで読んだ。\n- 注意の話\n- 習慣の話"))
+        try put("items/note/2026/12/01jeq8cpy00000000000000002-買い物の覚え書き.md",
+                doc("01jeq8cpy00000000000000002", "買い物の覚え書き", "生活", "2026-12-09T07:00:00+09:00", "牛乳\n卵\nコーヒー豆"))
+        try put("conflicts/01jeq8cpy00000000000000002-20261209T071500Z-MacBook.md",
+                doc("01jeq8cpy00000000000000002", "買い物の覚え書き", "生活", "2026-12-09T06:50:00+09:00", "牛乳\n卵\n食パン"))
+        try put("inbox/20261209-aaa.json", "{}")
+        try put("inbox/20261209-bbb.json", "{}")
+        try put("inbox/failed/broken-share.json", "x")
+        // 取り込みの結果(manifest の ingest ブロック)
+        let mf = root.appendingPathComponent("index/manifest.json")
+        var obj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: mf)) as? [String: Any])
+        obj["ingest"] = ["last_run": "2026-12-09T08:50:00+09:00", "created": 3, "merged": 1, "inbox_failed": 1,
+                         "captured": 2, "capture_failed_this_run": 1, "capture_failed_total": 1]
+        try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]).write(to: mf)
+
+        let d = UserDefaults(suiteName: "terrier-snap-\(UUID().uuidString)")!
+        let m = LibraryModel(cacheDir: root.deletingLastPathComponent().appendingPathComponent("cache"), defaults: d,
+                             env: ["TERRIER_ROOT": root.path], configFile: nil)
+        await m.reloadIndex()
+        XCTAssertNotNil(m.manifest?.ingest)
+        m.show(.conflicts)
+        // 索引の読み込みと画面の切り替えが始めた読み直しが終わってから、試験用の行を入れる(後から上書きされないように)
+        try await Task.sleep(for: .milliseconds(600))
+        // 索引に衝突の行は無いので、同じ id の行は画面の状態に直接入れる(CLI の索引が作る行と同じ形)
+        let dup = ConflictRow(itemID: "01jeq9dup00000000000000001", kind: "duplicate-id",
+                              paths: "items/note/2026/12/01jeq9dup00000000000000001-読書メモ.md\nitems/note/2026/12/01jeq9dup00000000000000001-読書メモ 2.md",
+                              detail: "同じ id のファイルが複数ある")
+        let failed = try XCTUnwrap(m.items.first { $0.captureState == "failed" })
+        await m.status.reload(root: root, rows: [dup], failed: [failed],
+                              mainPaths: ["01jeq8cpy00000000000000002": "items/note/2026/12/01jeq8cpy00000000000000002-買い物の覚え書き.md"])
+        func window(_ screen: some View) -> some View {
+            HStack(spacing: 0) {
+                SidebarView(model: m).frame(width: 232)
+                screen.frame(maxWidth: .infinity)
+            }
+            .background(Lievre.bg)
+        }
+        let size = CGSize(width: 1180, height: 640)
+        await m.status.select(.row(dup.id), root: root)
+        XCTAssertEqual(m.status.sides.count, 2)
+        try render(window(ConflictsView(model: m)), size: size, name: "mac-conflicts-duplicate-light.png")
+        try render(window(ConflictsView(model: m)), size: size, name: "mac-conflicts-duplicate-dark.png", dark: true)
+        let copy = try XCTUnwrap(m.status.copies.first)
+        await m.status.select(.copy(copy.path), root: root)
+        XCTAssertEqual(m.status.sides.map(\.label), ["手元の版", "相手の版"])
+        try render(window(ConflictsView(model: m)), size: size, name: "mac-conflicts-copy-light.png")
+        try render(window(IngestView(model: m)), size: CGSize(width: 1180, height: 820), name: "mac-ingest-light.png")
+        try render(window(IngestView(model: m)), size: CGSize(width: 1180, height: 820), name: "mac-ingest-dark.png", dark: true)
     }
 }

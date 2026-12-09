@@ -23,6 +23,16 @@ public struct Item: Identifiable, Hashable, Sendable {
     public var tags: [String]
 
     public var isVideo: Bool { type == "video" }
+
+    public init(id: String, path: String, type: String, title: String, url: String? = nil, site: String? = nil, status: String = "inbox",
+                created: String = "", updated: String = "", published: String? = nil, thumbnail: String? = nil, excerpt: String = "",
+                captureState: String? = nil, watchState: String? = nil, videoID: String? = nil, channelName: String? = nil,
+                duration: Int? = nil, shorts: Bool = false, tags: [String] = []) {
+        self.id = id; self.path = path; self.type = type; self.title = title; self.url = url; self.site = site; self.status = status
+        self.created = created; self.updated = updated; self.published = published; self.thumbnail = thumbnail; self.excerpt = excerpt
+        self.captureState = captureState; self.watchState = watchState; self.videoID = videoID; self.channelName = channelName
+        self.duration = duration; self.shorts = shorts; self.tags = tags
+    }
 }
 
 public struct CollectionRow: Identifiable, Hashable, Sendable {
@@ -62,6 +72,10 @@ public struct ConflictRow: Identifiable, Hashable, Sendable {
     public var kind: String
     public var paths: String
     public var detail: String
+
+    public init(itemID: String?, kind: String, paths: String, detail: String) {
+        self.itemID = itemID; self.kind = kind; self.paths = paths; self.detail = detail
+    }
 }
 
 public enum ItemFilter: Hashable, Sendable {
