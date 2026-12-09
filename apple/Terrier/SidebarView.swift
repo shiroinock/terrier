@@ -24,8 +24,7 @@ struct SidebarView: View {
                     ScreenRow(model: model, screen: .conflicts, icon: "exclamationmark.triangle", title: "衝突",
                               count: model.status.conflictCount)
                     ScreenRow(model: model, screen: .ingest, icon: "arrow.down.to.line", title: "取り込み",
-                              count: model.status.inbox == nil ? (model.manifest?.ingest?.captureFailedTotal ?? 0)
-                                : model.status.failures.filter(\.gaveUp).count + (model.status.inbox?.failed.count ?? 0))
+                              count: (model.manifest?.ingest?.captureFailedTotal ?? 0) + (model.status.inbox?.failed.count ?? 0))
                 }
                 if !model.tree.isEmpty {
                     Section("コレクション") {

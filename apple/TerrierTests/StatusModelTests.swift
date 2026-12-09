@@ -315,4 +315,26 @@ final class StatusModelTests: XCTestCase {
         await s.reload(root: root, rows: [dupRow()], failed: [], mainPaths: [:])
         XCTAssertEqual(s.sides.first?.item?.body.contains("changed elsewhere"), true, "見ている版は、置き場の今の中身に合わせる")
     }
+
+    func testACopyActionFinishingAfterTheRootChangedDoesNotTouchTheNewState() async throws {
+        try put("items/a/one.md", doc(title: "手元", body: "mine"))
+        try put("conflicts/01A-x.md", doc(title: "相手", body: "theirs"))
+        let s = StatusModel()
+        await s.reload(root: root, rows: [], failed: [], mainPaths: ["01A": "items/a/one.md"])
+        let t = Task { await s.discardCopy(root: root, copy: "conflicts/01A-x.md") }
+        await Task.yield()
+        s.reset()
+        await t.value
+        XCTAssertTrue(s.copies.isEmpty, "古い置き場の一覧を、新しい置き場の状態に入れない")
+        XCTAssertNil(s.message)
+    }
+
+    func testLongNonASCIINamesStayUnderTheFileNameLimit() throws {
+        try put("items/a/one.md", doc(id: String(repeating: "あ", count: 80), title: "一", body: "first"))
+        try put("items/a/two.md", doc(id: String(repeating: "あ", count: 80), title: "二", body: "second"))
+        let moved = try ConflictStore.resolveDuplicate(root: root, keep: "items/a/one.md", drop: "items/a/two.md", mergeMeta: false,
+                                                       device: String(repeating: "端", count: 80))
+        XCTAssertLessThanOrEqual(URL(fileURLWithPath: moved).lastPathComponent.utf8.count, 255)
+        XCTAssertTrue(exists(moved))
+    }
 }

@@ -107,7 +107,9 @@ public enum ConflictStore {
             let extra = EditableItem(dropFile)
             mine.tags = base.tags + extra.tags.filter { !base.tags.contains($0) }
             mine.collections = base.collections + extra.collections.filter { !base.collections.contains($0) }
-            _ = try ItemStore.save(root: root, path: keep, base: base, mine: mine, now: now, device: device)
+            let outcome = try ItemStore.save(root: root, path: keep, base: base, mine: mine, now: now, device: device)
+            // 足し合わせが混ざらなかったときは、使わない版を動かさない(タグが足されないまま、片付いたことにしない)
+            if case .savedWithConflict = outcome { throw ConflictError.partial("タグとコレクションを足せなかった(残す版が同期で変わっていた)。開き直してやり直す") }
         }
         // 使わない版は消さずに退避する
         let rel = try aside(root: root, id: dropFile.scalar("id") ?? "item", suffix: "dup", now: now, device: device)
@@ -127,7 +129,7 @@ public enum ConflictStore {
 
     /// 退避先(`conflicts/resolved/<id>-<時刻>-<端末>-<suffix>[-n].md`)の相対パス。使われていない名前を返し、フォルダを作る。
     private static func aside(root: URL, id: String, suffix: String, now: Date, device: String) throws -> String {
-        let stem = "conflicts/resolved/\(safe(id))-\(stamp(now))-\(safe(device))-\(suffix)"
+        let stem = "conflicts/resolved/\(safe(id, limit: 32))-\(stamp(now))-\(safe(device, limit: 24))-\(suffix)"
         var rel = stem + ".md"
         var n = 2
         while FileManager.default.fileExists(atPath: root.appendingPathComponent(rel).path) { rel = "\(stem)-\(n).md"; n += 1 }
@@ -167,9 +169,10 @@ public enum ConflictStore {
         return f.string(from: d)
     }
 
-    static func safe(_ s: String) -> String {
+    /// ファイル名に入れる形。文字数で切る(日本語の端末名などでも、名前が 255 バイトを超えないように、既定は短めにする)
+    static func safe(_ s: String, limit: Int = 32) -> String {
         let t = s.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || $0 == "-" ? Character($0) : "-" }
-        let r = String(String(t).trimmingCharacters(in: CharacterSet(charactersIn: "-")).prefix(64))
+        let r = String(String(t).trimmingCharacters(in: CharacterSet(charactersIn: "-")).prefix(limit))
         return r.isEmpty ? "x" : r
     }
 }

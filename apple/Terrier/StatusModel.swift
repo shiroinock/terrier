@@ -208,28 +208,30 @@ final class StatusModel {
             message = Message(text: "元の資料が索引に見つからない。相手の版に置き換えられない", isError: true)
             return
         }
-        await run("copy.adopt", ["item.id": .string(id)]) {
+        let applied = await run("copy.adopt", ["item.id": .string(id)]) {
             try ConflictStore.adoptCopy(root: root, main: main, copy: copy)
             return "相手の版に置き換えた。手元の版は conflicts/resolved/ に置いた"
         }
-        await refreshCopies(root: root)
+        if applied { await refreshCopies(root: root) }
     }
 
     /// 相手の版を使わない(手元の版を残して、コピーをごみ箱へ)。
     func discardCopy(root: URL, copy: String) async {
         guard !busy, let c = copies.first(where: { $0.path == copy }) else { return }
-        await run("copy.discard", ["item.id": .string(c.itemID ?? "")]) {
+        let applied = await run("copy.discard", ["item.id": .string(c.itemID ?? "")]) {
             try ConflictStore.discardCopy(root: root, copy: copy)
             return "相手の版をごみ箱へ移した"
         }
-        await refreshCopies(root: root)
+        if applied { await refreshCopies(root: root) }
     }
 
-    private func run(_ name: String, _ attrs: TelemetryAttributes, _ work: @escaping @Sendable () throws -> String) async {
+    /// - Returns: 結果を反映したか(待つ間に置き場が替わっていたら false)
+    @discardableResult
+    private func run(_ name: String, _ attrs: TelemetryAttributes, _ work: @escaping @Sendable () throws -> String) async -> Bool {
         busy = true
         let ep = epoch
         let result = await Task.detached(priority: .userInitiated) { () -> Result<String, Error> in Result { try work() } }.value
-        guard ep == epoch else { return }
+        guard ep == epoch else { return false }
         busy = false
         switch result {
         case .success(let text):
@@ -243,7 +245,9 @@ final class StatusModel {
     /// 片付けのあと。走査中の古い結果を捨てさせ、置き場と索引を読み直し、選んでいる版を並べ直す(メッセージは残す)。
     private func refreshCopies(root: URL) async {
         let token = beginScan()
+        let ep = epoch
         let c = await Task.detached { ConflictStore.copies(root: root) }.value
+        guard ep == epoch else { return }   // 待つ間に置き場が替わった
         if token == scanToken { copies = c }
         if let s = selection, !has(s) { selection = nil; sides = []; loadingSides = false; loadToken += 1 }
         await refresh?()
