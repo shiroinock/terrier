@@ -147,7 +147,7 @@ struct ConflictsView: View {
             sidesView { side in
                 if side.label == "手元の版" {
                     Button("手元の版を残す") { act { await status.discardCopy(root: $0, copy: c.path) } }
-                } else if status.sides.count > 1 {
+                } else if status.sides.first(where: { $0.label == "手元の版" })?.item != nil {
                     Button("相手の版にする") { act { await status.adoptCopy(root: $0, copy: c.path) } }
                 } else {
                     Button("このコピーを捨てる") { act { await status.discardCopy(root: $0, copy: c.path) } }

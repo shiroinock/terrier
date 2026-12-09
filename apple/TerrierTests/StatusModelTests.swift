@@ -256,4 +256,24 @@ final class StatusModelTests: XCTestCase {
         XCTAssertEqual(m.selectedItem?.path, "items/dup.md", "一覧の行は、退避したファイルでなく、残したファイルを指す")
         XCTAssertTrue(m.items.allSatisfy { !($0.path == item.path) }, "退避したファイルを指す行は残らない")
     }
+
+    func testRedirectsAreChainedAndAppliedToTheLocalSideOfACopy() async throws {
+        try put("items/a/a.md", doc(title: "A", body: "a"))
+        try put("items/a/b.md", doc(title: "B", body: "b"))
+        try put("items/a/c.md", doc(title: "C", body: "c"))
+        try put("conflicts/01A-x.md", doc(title: "相手", body: "theirs"))
+        let r1 = ConflictRow(itemID: "01A", kind: "duplicate-id", paths: "items/a/a.md\nitems/a/b.md", detail: "")
+        let s = StatusModel()
+        await s.reload(root: root, rows: [r1], failed: [], mainPaths: ["01A": "items/a/a.md"])
+        // A を捨てて B を残し(索引はまだ A を指す)、続けて B を捨てて C を残す
+        await s.resolveDuplicate(root: root, rowID: r1.id, keep: "items/a/b.md", mergeMeta: false)
+        let r2 = ConflictRow(itemID: "01A", kind: "duplicate-id", paths: "items/a/b.md\nitems/a/c.md", detail: "")
+        await s.reload(root: root, rows: [r2], failed: [], mainPaths: ["01A": "items/a/a.md"])
+        await s.resolveDuplicate(root: root, rowID: r2.id, keep: "items/a/c.md", mergeMeta: false)
+        XCTAssertEqual(s.redirects["items/a/a.md"], "items/a/c.md", "A→B→C は A→C につなぎ直す")
+        XCTAssertEqual(s.redirects["items/a/b.md"], "items/a/c.md")
+        // 元の資料は、付け替えた先(C)で並べる
+        await s.select(.copy("conflicts/01A-x.md"), root: root)
+        XCTAssertEqual(s.sides.first?.path, "items/a/c.md")
+    }
 }

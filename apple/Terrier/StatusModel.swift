@@ -40,14 +40,16 @@ final class StatusModel {
     /// 片付けたが、索引にはまだ残っている衝突(次の索引で消える)
     private var resolved = Set<String>()
     /// `conflicts/` の版の元の資料の置き場所(索引から)
-    private var mainPaths: [String: String] = [:]
+    private var rawMainPaths: [String: String] = [:]
+    /// `conflicts/` の版の元の資料の置き場所。索引の場所に、退避の付け替えを当てたもの
+    private var mainPaths: [String: String] {
+        rawMainPaths.mapValues { redirects[$0] ?? $0 }
+    }
     private var loadToken = 0
     /// 読み直しの世代。古い走査があとから着いても、新しい結果を上書きしない
     private var scanToken = 0
     /// 退避し終えたファイル(索引にはまだ載っているもの)。途中で失敗した片付けを、やり直せるように覚える
     private var movedAway = Set<String>()
-    /// このセッションで退避したファイル(置き場を替えるまで覚える。一覧が古い場所を指していないかの確かめに使う)
-    private(set) var movedPaths = Set<String>()
     /// 退避したファイル → 残したファイル。索引が追いつくまで、一覧の行の場所をここで付け替える
     private(set) var redirects: [String: String] = [:]
     /// 片付けのあとに、索引と置き場を読み直させる(LibraryModel が入れる)
@@ -63,7 +65,7 @@ final class StatusModel {
 
     func reset() {
         rows = []; copies = []; inbox = nil; failures = []; sides = []; selection = nil
-        resolved = []; movedAway = []; movedPaths = []; redirects = [:]; queryError = nil; busy = false; mainPaths = [:]; message = nil; loadToken += 1; scanToken += 1; loadingSides = false
+        resolved = []; movedAway = []; redirects = [:]; queryError = nil; busy = false; rawMainPaths = [:]; message = nil; loadToken += 1; scanToken += 1; loadingSides = false
     }
 
     /// 索引から読んだもの(同じ id・読めないファイル・本文を取れなかった資料)と、置き場の様子を読み直す。
@@ -93,7 +95,7 @@ final class StatusModel {
         guard !Task.isCancelled, token == scanToken else { return }
         queryError = nil
         self.rows = rows
-        self.mainPaths = mainPaths
+        self.rawMainPaths = mainPaths
         self.copies = copies
         self.inbox = inbox
         self.failures = failures
@@ -170,8 +172,11 @@ final class StatusModel {
         }.value
         busy = false
         movedAway.formUnion(result.moved)
-        movedPaths.formUnion(result.moved)
-        for m in result.moved { redirects[m] = keep }
+        for m in result.moved {
+            // 前に付け替えたものが、いま退避したファイルを指していたら、残したファイルへつなぎ直す(A→B のあと B→C なら A→C)
+            for (k, v) in redirects where v == m { redirects[k] = keep }
+            redirects[m] = keep
+        }
         if let e = result.error {
             message = Message(text: "片付けられなかった(\(result.moved.count)/\(drops.count) 件は移した): \(e)", isError: true)
             tel.log(.warn, "duplicate resolve failed", ["item.id": .string(r.itemID ?? ""), "dropped": .int(result.moved.count), "merge.meta": .bool(mergeMeta)], error: e)
