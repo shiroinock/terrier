@@ -169,8 +169,10 @@ type output struct {
 	} `json:"modelUsage"`
 }
 
+// points is the schema's shape: nothing else is let through.
 type points struct {
 	Points []string `json:"points"`
+	Lang   *string  `json:"lang"`
 }
 
 // parseOutput reads the JSON of `claude -p --output-format json` and checks the answer against the
@@ -192,15 +194,20 @@ func parseOutput(b []byte) (*Answer, error) {
 		raw = []byte(o.Result)
 	}
 	var p points
-	if err := json.Unmarshal(raw, &p); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil || dec.More() {
 		return nil, &Error{KindBadOutput, errors.New("答えが JSON Schema の形でない")}
 	}
 	if n := len(p.Points); n < 1 || n > 5 {
 		return nil, &Error{KindBadOutput, fmt.Errorf("点の数が 1〜5 でない: %d", n)}
 	}
 	for i, s := range p.Points {
+		if utf8.RuneCountInString(s) > 200 { // the schema's length, before the spaces are squeezed
+			return nil, &Error{KindBadOutput, fmt.Errorf("%d 点目が長すぎる", i+1)}
+		}
 		s = strings.Join(strings.Fields(s), " ") // one line each
-		if s == "" || utf8.RuneCountInString(s) > 200 {
+		if s == "" {
 			return nil, &Error{KindBadOutput, fmt.Errorf("%d 点目が空か長すぎる", i+1)}
 		}
 		p.Points[i] = s

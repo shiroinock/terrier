@@ -122,6 +122,9 @@ func Eligible(d *doc.Doc) bool {
 	if d.Get("x") == nil || d.Get("summary") != nil {
 		return false
 	}
+	if _, has := doc.SectionText(d.Body, Heading); has {
+		return false // a summary written by hand, without the frontmatter
+	}
 	if st := d.Nested("x", "state"); st != "" && st != "active" {
 		return false
 	}

@@ -43,16 +43,19 @@ func TestParseOutputRejectsWhatDoesNotFitTheSchema(t *testing.T) {
 		in   string
 		kind Kind
 	}{
-		"JSON でない":    {"not json", KindBadOutput},
-		"答えが形違い":      {`{"is_error":false,"structured_output":{"summary":"x"}}`, KindBadOutput},
-		"点が 0":        {`{"is_error":false,"structured_output":{"points":[]}}`, KindBadOutput},
-		"点が 6":        {`{"is_error":false,"structured_output":{"points":["a","b","c","d","e","f"]}}`, KindBadOutput},
-		"空の点":         {`{"is_error":false,"structured_output":{"points":["a","  "]}}`, KindBadOutput},
-		"長すぎる点":       {`{"is_error":false,"structured_output":{"points":["` + long + `"]}}`, KindBadOutput},
-		"空の答え":        {`{"is_error":false,"result":""}`, KindBadOutput},
-		"ログインが切れた(文)": {`{"is_error":true,"result":"Not logged in · Please run /login"}`, KindLogin},
-		"認証が拒まれた":     {`{"is_error":true,"result":"x","api_error_status":401}`, KindLogin},
-		"claude のエラー": {`{"is_error":true,"result":"overloaded"}`, KindFailed},
+		"JSON でない":     {"not json", KindBadOutput},
+		"答えが形違い":       {`{"is_error":false,"structured_output":{"summary":"x"}}`, KindBadOutput},
+		"点が 0":         {`{"is_error":false,"structured_output":{"points":[]}}`, KindBadOutput},
+		"点が 6":         {`{"is_error":false,"structured_output":{"points":["a","b","c","d","e","f"]}}`, KindBadOutput},
+		"空の点":          {`{"is_error":false,"structured_output":{"points":["a","  "]}}`, KindBadOutput},
+		"長すぎる点":        {`{"is_error":false,"structured_output":{"points":["` + long + `"]}}`, KindBadOutput},
+		"空の答え":         {`{"is_error":false,"result":""}`, KindBadOutput},
+		"定義にない項目":      {`{"is_error":false,"result":"{\"points\":[\"a\"],\"extra\":1}"}`, KindBadOutput},
+		"lang が文字列でない": {`{"is_error":false,"result":"{\"points\":[\"a\"],\"lang\":3}"}`, KindBadOutput},
+		"空白を詰める前に長い":   {`{"is_error":false,"structured_output":{"points":["` + strings.Repeat("あ ", 101) + `"]}}`, KindBadOutput},
+		"ログインが切れた(文)":  {`{"is_error":true,"result":"Not logged in · Please run /login"}`, KindLogin},
+		"認証が拒まれた":      {`{"is_error":true,"result":"x","api_error_status":401}`, KindLogin},
+		"claude のエラー":  {`{"is_error":true,"result":"overloaded"}`, KindFailed},
 	} {
 		if _, err := parseOutput([]byte(tc.in)); kindOf(err) != tc.kind {
 			t.Errorf("%s: %v", name, err)

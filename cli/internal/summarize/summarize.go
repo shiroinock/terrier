@@ -60,8 +60,9 @@ type Status struct {
 
 var retryWait = []time.Duration{5 * time.Minute, time.Hour, 24 * time.Hour}
 
-// maxFailures is how many times an item is tried; then it is left to `terrier summarize <id>`.
-const maxFailures = 3
+// maxFailures is how many failures end the tries: the first one and three retries (after 5 minutes, an
+// hour, a day); then the item is left to `terrier summarize <id>`.
+var maxFailures = len(retryWait) + 1
 
 // stopAfter is how many unusable-tool failures in a row end a run.
 const stopAfter = 3
@@ -278,8 +279,15 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 	if res.LastError != "" {
 		stat.LastErrorAt = doc.Stamp(now)
 	}
-	if err := index.WriteSummarizeStatus(o.Root, stat); err != nil {
+	// the manifest is read, changed and written back: under the library lock, so that an index
+	// published by ingest in between is not replaced by the older one
+	if unlock, err := o.lock(); err != nil {
 		o.logf("manifest に書けない: %v", err)
+	} else {
+		if err := index.WriteSummarizeStatus(o.Root, stat); err != nil {
+			o.logf("manifest に書けない: %v", err)
+		}
+		unlock()
 	}
 	telemetry.Logger().InfoContext(ctx, "summarize finished", "written", res.Written, "failed", res.Failed, "skipped", res.Skipped,
 		"reconciled", res.Reconciled, "aborted", res.Aborted)
@@ -407,6 +415,9 @@ func (o *Options) makeOne(ctx context.Context, it item) (bool, error) {
 	}
 	if o.Only != "" && d.Get("summary") != nil && !IsDraft(d) {
 		return false, nil
+	}
+	if _, has := doc.SectionText(d.Body, Heading); has && !IsDraft(d) {
+		return false, nil // a person wrote the section by hand (without the mark): it is theirs
 	}
 	text := DraftText(ans.Points)
 	d.Body = doc.SetSection(d.Body, Heading, text, "本文")

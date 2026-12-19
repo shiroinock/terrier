@@ -197,9 +197,16 @@ func TestFailuresAreRetriedThreeTimesWithGaps(t *testing.T) {
 	}
 	f.now = f.now.Add(2 * time.Hour)
 	run() // 3 回目の失敗
-	f.now = f.now.Add(48 * time.Hour)
-	if res := run(); len(bad.calls) != 3 || res.Candidates != 0 {
-		t.Errorf("3 回でやめるはず: %d %+v", len(bad.calls), res)
+	f.now = f.now.Add(23 * time.Hour)
+	run()
+	if len(bad.calls) != 3 {
+		t.Errorf("1 日たつ前に叩き直した: %d", len(bad.calls))
+	}
+	f.now = f.now.Add(2 * time.Hour)
+	run() // 4 回目の失敗(初回 + 再試行 3 回)
+	f.now = f.now.Add(72 * time.Hour)
+	if res := run(); len(bad.calls) != 4 || res.Candidates != 0 {
+		t.Errorf("再試行 3 回でやめるはず: %d %+v", len(bad.calls), res)
 	}
 	// 手で id を指せば、あきらめたあとでも流せる
 	good := &fakeRunner{}
@@ -333,7 +340,7 @@ func TestRunSkipsWhatIsNotAnXPostThatIsReady(t *testing.T) {
 
 func (f *fixture) stateOf(o Options) state { return o.loadState() }
 
-// 読めない・本文が空の資料は、毎回の枠を取り続けない(失敗として数え、3 回で飛ばす)。
+// 読めない・本文が空の資料は、毎回の枠を取り続けない(失敗として数え、飛ばす)。
 func TestItemsThatCannotBeReadAreCountedAndGivenUp(t *testing.T) {
 	f := newFixture(t)
 	for n := 1; n <= 10; n++ {
@@ -342,7 +349,7 @@ func TestItemsThatCannotBeReadAreCountedAndGivenUp(t *testing.T) {
 	good := f.item(0, nil) // 一番古い。本文のある資料
 	r := &fakeRunner{}
 	o := f.opts(r)
-	for i := 0; i < 3; i++ {
+	for i := 0; i < maxFailures; i++ {
 		res, err := Run(context.Background(), o)
 		if err != nil || res.Failed != 10 || res.LastError != "write" || len(r.calls) != 0 {
 			t.Fatalf("%d 回目: %+v %v", i+1, res, err)
@@ -369,5 +376,36 @@ func TestCancellationIsNotAFailure(t *testing.T) {
 	}
 	if st := f.stateOf(f.opts(r)); len(st.Failures) != 0 {
 		t.Errorf("%v", st.Failures)
+	}
+}
+
+// 手で書いた「## 要約」(frontmatter なし)は、資料の初めからあっても、モデルを待つ間に足されても上書きしない。
+func TestAHandWrittenSummarySectionIsNeverReplaced(t *testing.T) {
+	f := newFixture(t)
+	hand := func(s string) string {
+		return strings.Replace(s, "## 本文", "## 要約\n\n- 自分で書いた\n\n## 本文", 1)
+	}
+	p := f.item(1, hand)
+	r := &fakeRunner{}
+	if res, err := Run(context.Background(), f.opts(r)); err != nil || res.Written != 0 || len(r.calls) != 0 {
+		t.Fatalf("初めからある節に下書きを書いた: %+v %v", res, err)
+	}
+	q := f.item(2, nil)
+	late := &fakeRunner{answer: func(int, string) (*Answer, error) {
+		d := f.read(q)
+		d.Body = strings.Replace(d.Body, "## 本文", "## 要約\n\n- あとから足した\n\n## 本文", 1)
+		if err := writeDoc(q, d); err != nil {
+			t.Error(err)
+		}
+		return &Answer{Points: []string{"要点"}, Model: "m"}, nil
+	}}
+	if res, err := Run(context.Background(), f.opts(late)); err != nil || res.Written != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if got, _ := doc.SectionText(f.read(q).Body, "要約"); !strings.Contains(got, "あとから足した") || f.read(q).Get("summary") != nil {
+		t.Errorf("手で足した節が消えた: %q", got)
+	}
+	if got, _ := doc.SectionText(f.read(p).Body, "要約"); !strings.Contains(got, "自分で書いた") {
+		t.Errorf("%q", got)
 	}
 }

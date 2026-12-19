@@ -24,10 +24,10 @@ func Prompt(in Input) string {
 		who += " (@" + in.Username + ")"
 	}
 	if who = strings.TrimSpace(who); who != "" {
-		b.WriteString("投稿者: " + oneLine(who) + "\n")
+		b.WriteString("投稿者: " + oneLine(fenceSafe(who, "")) + "\n")
 	}
 	if in.Published != "" {
-		b.WriteString("日時: " + oneLine(in.Published) + "\n")
+		b.WriteString("日時: " + oneLine(fenceSafe(in.Published, "")) + "\n")
 	}
 	b.WriteString("\n" + fenceSafe(in.Post, "投稿") + "\n</投稿>\n")
 	if m := strings.TrimSpace(in.Memo); m != "" {
