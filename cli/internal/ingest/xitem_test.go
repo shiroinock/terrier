@@ -325,3 +325,12 @@ func TestPutXKeepsATitleThatIsTheURL(t *testing.T) {
 		t.Errorf("題を書き換えた: %s", d.String("title"))
 	}
 }
+
+func TestPutXRefusesAPostIDThatIsNotDigits(t *testing.T) {
+	e := setup(t)
+	seen, _ := xseen.Load(e.root)
+	m := &xpost.Material{ID: "abc", Text: "x"}
+	if _, _, err := PutX(e.xopts(), e.library(t), seen, m); err == nil || len(e.items(t)) != 0 {
+		t.Errorf("%v %d", err, len(e.items(t)))
+	}
+}

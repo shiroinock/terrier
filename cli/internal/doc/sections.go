@@ -16,7 +16,7 @@ var jst = time.FixedZone("JST", 9*3600)
 // Stamp formats t as ISO 8601 in +09:00, the way every frontmatter date is written.
 func Stamp(t time.Time) string { return t.In(jst).Format("2006-01-02T15:04:05-07:00") }
 
-var h12 = regexp.MustCompile(`^ {0,3}#{1,2}(\s|$)`)
+var h12 = regexp.MustCompile(`^\s*#{1,2}(\s|$)`)
 
 // Demote is demote for text typed by a person (inbox notes).
 func Demote(text string) string { return demote(text) }
@@ -30,8 +30,8 @@ func demote(text string) string {
 		wasOpen := f.open()
 		f.feed(l)
 		if !wasOpen && !f.open() && h12.MatchString(l) {
-			// an indented "## x" is a heading to Markdown too: the indent goes, so "####" starts the line
-			l = "##" + strings.TrimLeft(l, " ")
+			// the app shows an indented "## x" as a heading too: the indent goes, so "####" starts the line
+			l = "##" + strings.TrimLeft(l, " \t")
 		}
 		out = append(out, l)
 	}
@@ -54,42 +54,30 @@ func CloseFence(text string) string {
 	return text
 }
 
-// fence follows the code fences of a text the way CommonMark reads them: a fence opens with three or
-// more backticks or tildes (a backtick line must not hold another backtick: that is inline code), and
-// closes with the same character, at least as long, and nothing else on the line.
-type fence struct {
-	ch byte
-	n  int
-}
+// fence follows the code fences of a text the way the Mac app's reader does (MarkdownBlocks): a line
+// that starts with three backticks or three tildes (after any indent) opens a block, and the block ends
+// at the next line that starts with the same three characters. The CLI must cut sections where the app
+// shows them, so it keeps this rule, and not the stricter rules of CommonMark.
+type fence struct{ marker string }
 
-func (f fence) open() bool { return f.n > 0 }
+func (f fence) open() bool { return f.marker != "" }
 
-func (f fence) closer() string { return strings.Repeat(string(f.ch), f.n) }
+func (f fence) closer() string { return f.marker }
 
 func (f *fence) feed(line string) {
-	t := strings.TrimLeft(line, " ")
-	if len(line)-len(t) > 3 || len(t) < 3 || (t[0] != '`' && t[0] != '~') {
-		return
-	}
-	ch := t[0]
-	n := 0
-	for n < len(t) && t[n] == ch {
-		n++
-	}
-	if n < 3 {
-		return
-	}
-	rest := t[n:]
-	if f.n > 0 {
-		if ch == f.ch && n >= f.n && strings.TrimSpace(rest) == "" {
-			*f = fence{}
+	t := strings.TrimSpace(line)
+	if f.marker != "" {
+		if strings.HasPrefix(t, f.marker) {
+			f.marker = ""
 		}
 		return
 	}
-	if ch == '`' && strings.Contains(rest, "`") {
-		return
+	switch {
+	case strings.HasPrefix(t, "```"):
+		f.marker = "```"
+	case strings.HasPrefix(t, "~~~"):
+		f.marker = "~~~"
 	}
-	*f = fence{ch: ch, n: n}
 }
 
 // split cuts a body at lines that start with "## ".

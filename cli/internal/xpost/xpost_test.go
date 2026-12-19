@@ -183,3 +183,10 @@ func TestExpandedURLKeepsItsQueryAfterUnescaping(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+func TestQuotedDisplayNameCannotMakeALink(t *testing.T) {
+	q := &Quoted{ID: "2", Username: "q", Name: "[無料](https://evil.example) *x*", Text: "t"}
+	if got := q.markdown(); !strings.HasPrefix(got, "> **引用:** \\[無料\\](https://evil.example) \\*x\\* (@q)") {
+		t.Errorf("%s", got)
+	}
+}

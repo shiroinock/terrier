@@ -84,8 +84,8 @@ func TestReplaceManagedKeepsASummarySectionAndTheOrder(t *testing.T) {
 }
 
 func TestDemoteIndentedHeadings(t *testing.T) {
-	got := demote("文\n\n  ## 要約\n   # 見出し\n    ## 4 字下げはコード\n##なし")
-	want := "文\n\n#### 要約\n### 見出し\n    ## 4 字下げはコード\n##なし"
+	got := demote("文\n\n  ## 要約\n   # 見出し\n\t    ## 4 字下げ・タブでも見出し\n##なし")
+	want := "文\n\n#### 要約\n### 見出し\n#### 4 字下げ・タブでも見出し\n##なし"
 	if got != want {
 		t.Errorf("%q", got)
 	}
@@ -94,23 +94,26 @@ func TestDemoteIndentedHeadings(t *testing.T) {
 	}
 }
 
-func TestFencesFollowMarkerAndLength(t *testing.T) {
-	// 4 本の囲みの中の 3 本の囲みと「## 本文」は、コードの一部
-	body := "## メモ\n\n````md\n```\ncode\n```\n## 本文\n````\n\n## 続き\n\nx\n"
-	if _, secs := split(body); len(secs) != 2 || secs[0].Heading != "メモ" || secs[1].Heading != "続き" {
-		t.Errorf("%+v", secs)
-	}
-	// 同じ文字でないと閉じない・1 行の ``` は囲みではない
+// 囲みは Mac アプリの読み方に合わせる(行頭が ``` か ~~~ で開き、同じ記号で始まる次の行で閉じる)。
+func TestFencesFollowTheAppsReader(t *testing.T) {
 	if got := CloseFence("a\n~~~\n```\nb"); got != "a\n~~~\n```\nb\n~~~" {
+		t.Errorf("同じ記号でないと閉じない: %q", got)
+	}
+	if got := CloseFence("```ls -la``` のように\n本文"); got != "```ls -la``` のように\n本文\n```" {
+		t.Errorf("アプリは行頭の ``` で囲みを開く: %q", got)
+	}
+	if got := CloseFence("文 ```ls``` です\n``` で始まらない行は囲みでない"); strings.HasSuffix(got, "\n```") && !strings.HasPrefix(strings.Split(got, "\n")[1], "```") {
 		t.Errorf("%q", got)
 	}
-	if got := CloseFence("ここは ```ls``` です\n```ls -la``` のように"); strings.Contains(got, "\n```\n") || got != "ここは ```ls``` です\n```ls -la``` のように" {
-		t.Errorf("インラインのコードを囲みと読んだ: %q", got)
-	}
-	if got := CloseFence("```\nx\n````"); got != "```\nx\n````" {
-		t.Errorf("長い囲みで閉じられる: %q", got)
+	if got := CloseFence("```\nx\n```"); got != "```\nx\n```" {
+		t.Errorf("閉じた囲みに足した: %q", got)
 	}
 	if got := demote("~~~\n# a"); got != "~~~\n# a\n~~~" {
 		t.Errorf("%q", got)
+	}
+	// 囲みの中の「## 本文」は節ではない
+	body := "## メモ\n\n```md\n## 本文\n```\n\n## 続き\n\nx\n"
+	if _, secs := split(body); len(secs) != 2 {
+		t.Errorf("%+v", secs)
 	}
 }

@@ -80,7 +80,10 @@ func Load(root string) (*Set, error) {
 		s.byID[f[0]] = e
 		s.order = append(s.order, f[0])
 	}
-	return s, sc.Err()
+	if err := sc.Err(); err != nil {
+		return nil, err // a half-read set must not be saved over the file
+	}
+	return s, nil
 }
 
 // Has reports whether the post was taken in once (even if its item is gone now).

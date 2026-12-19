@@ -3,6 +3,7 @@ package ingest
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"github.com/shiroinock/terrier/cli/internal/doc"
@@ -123,13 +124,15 @@ const (
 	XSkipped                 // the post was taken in before; nothing was written
 )
 
+var postIDForm = regexp.MustCompile(`^[0-9]{1,20}$`)
+
 // PutX writes one X post into the library: a new item, or an addition to the item that already is
 // this post (found by its post id, whatever form its URL has). A post that is in seen but has no item
 // any more (the item was deleted) is not taken in again. seen is updated; the caller saves it.
 // It returns the id of the item.
 func PutX(o XOptions, lib *Library, seen *xseen.Set, m *xpost.Material) (XOutcome, string, error) {
-	if m == nil || m.ID == "" {
-		return XSkipped, "", fmt.Errorf("投稿の id が無い")
+	if m == nil || !postIDForm.MatchString(m.ID) {
+		return XSkipped, "", fmt.Errorf("投稿の id が数字でない")
 	}
 	now := o.Now
 	if now.IsZero() {
@@ -142,8 +145,9 @@ func PutX(o XOptions, lib *Library, seen *xseen.Set, m *xpost.Material) (XOutcom
 	}
 	spec := &xSpec{m: m, source: o.Source, bookmarked: o.Bookmarked}
 	if ex, ok := lib.byKey["x:"+m.ID]; ok {
-		// a stale id (its item is gone) is a tombstone too, as ReconcileSeen would have made it
-		if e, had := seen.Get(m.ID); had && (e.ItemID == ex.ID || e.ItemID == "" || (!lib.byID[e.ItemID] && lib.unreadable == 0)) {
+		// the recorded item still exists (this one may be a second copy), or it is gone: a tombstone,
+		// as ReconcileSeen would have made it
+		if e, had := seen.Get(m.ID); had && (e.ItemID == "" || lib.byID[e.ItemID] || lib.unreadable == 0) {
 			// already taken in; or the item was deleted (a tombstone) and the post was shared again by
 			// hand: that item is the person's own, and the sync leaves it alone
 			return XSkipped, ex.ID, nil

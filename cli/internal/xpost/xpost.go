@@ -454,11 +454,11 @@ func (q *Quoted) markdown() string {
 	var head string
 	switch {
 	case q.Username != "" && q.Name != "":
-		head = q.Name + " (@" + q.Username + ")"
+		head = escapeMD(q.Name) + " (@" + q.Username + ")"
 	case q.Username != "":
 		head = "@" + q.Username
 	case q.Name != "":
-		head = q.Name
+		head = escapeMD(q.Name)
 	}
 	var lines []string
 	line := "**引用:**"
@@ -482,4 +482,10 @@ func (q *Quoted) markdown() string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// escapeMD keeps a display name (anyone can choose it) from becoming a link or markup in the quote header.
+func escapeMD(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	return strings.NewReplacer("\\", "\\\\", "[", "\\[", "]", "\\]", "`", "\\`", "*", "\\*", "_", "\\_", "<", "\\<", ">", "\\>").Replace(s)
 }
