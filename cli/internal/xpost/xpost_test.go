@@ -174,3 +174,10 @@ func TestLinkWithoutExpandedURLIsKept(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+func TestExpandedURLKeepsItsQueryAfterUnescaping(t *testing.T) {
+	got := tweetText(Tweet{ID: "1", Text: "A &amp; B https://t.co/p", Entities: Entities{URLs: []URLEntity{{URL: "https://t.co/p", ExpandedURL: "https://example.com/view?id=1&copy=2&lt=3"}}}}, "1", "")
+	if got != "A & B https://example.com/view?id=1&copy=2&lt=3" {
+		t.Errorf("%q", got)
+	}
+}

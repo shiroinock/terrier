@@ -288,3 +288,24 @@ func TestPutXLeavesAFetchedBodyAlone(t *testing.T) {
 		t.Errorf("%s", text)
 	}
 }
+
+// 資料を消して墓標を残したあと、同じ投稿を自分で共有し直した資料には、同期は触らない。
+func TestPutXLeavesAReSharedItemOfATombstoneAlone(t *testing.T) {
+	e := setup(t)
+	seen, _ := xseen.Load(e.root)
+	seen.Add(postA, e.now, "01jfa2n4w8k3m5q7r9s1t2v6xz")
+	seen.ForgetItem(postA)
+	o := &Options{Root: e.root}
+	shared := "https://x.com/someone/status/" + postA
+	key, _ := urlnorm.Normalize(shared)
+	ref, _ := o.create(&inbox.Entry{URL: shared, Note: "もう一度入れた"}, key, nil, e.now)
+	before, _ := os.ReadFile(filepath.Join(e.root, ref.Path))
+	res, id, err := PutX(e.xopts(), e.library(t), seen, materials(t)[postA])
+	after, _ := os.ReadFile(filepath.Join(e.root, ref.Path))
+	if err != nil || res != XSkipped || id != ref.ID || string(before) != string(after) {
+		t.Fatalf("%v %v %v", res, id, err)
+	}
+	if ent, _ := seen.Get(postA); ent.ItemID != "" {
+		t.Errorf("墓標を付け替えた: %+v", ent)
+	}
+}

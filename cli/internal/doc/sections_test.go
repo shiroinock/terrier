@@ -82,3 +82,14 @@ func TestReplaceManagedKeepsASummarySectionAndTheOrder(t *testing.T) {
 		t.Error("要約は管理する節に入れない")
 	}
 }
+
+func TestDemoteIndentedHeadings(t *testing.T) {
+	got := demote("文\n\n  ## 要約\n   # 見出し\n    ## 4 字下げはコード\n##なし")
+	want := "文\n\n#### 要約\n### 見出し\n    ## 4 字下げはコード\n##なし"
+	if got != want {
+		t.Errorf("%q", got)
+	}
+	if _, secs := split(ReplaceManaged("", []Section{{Heading: "本文", Text: got}})); len(secs) != 1 {
+		t.Errorf("節が増えた: %v", secs)
+	}
+}

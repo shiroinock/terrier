@@ -142,7 +142,9 @@ func PutX(o XOptions, lib *Library, seen *xseen.Set, m *xpost.Material) (XOutcom
 	}
 	spec := &xSpec{m: m, source: o.Source, bookmarked: o.Bookmarked}
 	if ex, ok := lib.byKey["x:"+m.ID]; ok {
-		if e, had := seen.Get(m.ID); had && e.ItemID == ex.ID {
+		if e, had := seen.Get(m.ID); had && (e.ItemID == ex.ID || e.ItemID == "") {
+			// already taken in; or the item was deleted (a tombstone) and the post was shared again by
+			// hand: that item is the person's own, and the sync leaves it alone
 			return XSkipped, ex.ID, nil
 		}
 		colls := append([]string(nil), o.Collections...)

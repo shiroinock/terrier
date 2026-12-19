@@ -289,6 +289,9 @@ func tweetText(t Tweet, selfID, quotedID string) string {
 	if t.NoteTweet != nil && strings.TrimSpace(t.NoteTweet.Text) != "" {
 		text, ents = t.NoteTweet.Text, t.NoteTweet.Entities.URLs
 	}
+	// the API escapes & < > in the text; undo that first, so that the addresses written in below
+	// (which may hold "&copy=2" and the like) are not decoded a second time
+	text = html.UnescapeString(text)
 	for _, e := range ents {
 		if e.URL == "" {
 			continue
@@ -302,7 +305,6 @@ func tweetText(t Tweet, selfID, quotedID string) string {
 		}
 		text = strings.ReplaceAll(text, e.URL, repl)
 	}
-	text = html.UnescapeString(text)
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	for i, l := range lines {
 		lines[i] = strings.TrimRight(l, " \t")

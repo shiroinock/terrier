@@ -16,7 +16,7 @@ var jst = time.FixedZone("JST", 9*3600)
 // Stamp formats t as ISO 8601 in +09:00, the way every frontmatter date is written.
 func Stamp(t time.Time) string { return t.In(jst).Format("2006-01-02T15:04:05-07:00") }
 
-var h12 = regexp.MustCompile(`^#{1,2}(\s|$)`)
+var h12 = regexp.MustCompile(`^ {0,3}#{1,2}(\s|$)`)
 
 // Demote is demote for text typed by a person (inbox notes).
 func Demote(text string) string { return demote(text) }
@@ -32,7 +32,8 @@ func demote(text string) string {
 			fence = !fence
 		}
 		if !fence && h12.MatchString(l) {
-			l = "##" + l
+			// an indented "## x" is a heading to Markdown too: the indent goes, so "####" starts the line
+			l = "##" + strings.TrimLeft(l, " ")
 		}
 		out = append(out, l)
 	}
