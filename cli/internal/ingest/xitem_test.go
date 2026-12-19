@@ -250,6 +250,17 @@ func TestPutXMergesIntoAnItemThatWasSharedBefore(t *testing.T) {
 	if res, _, _ := PutX(e.xopts(), lib, seen, materials(t)[postA]); res != XSkipped {
 		t.Errorf("%v", res)
 	}
+	// 控えが無くなっても、書くことが無ければ書かず、数えもしない
+	lost, _ := xseen.Load(t.TempDir())
+	if res, id, err := PutX(e.xopts(), lib, lost, materials(t)[postA]); err != nil || res != XSkipped || id != ref.ID || !lost.Has(postA) {
+		t.Errorf("%v %v %v", res, id, err)
+	}
+	if _, _, err := PutX(XOptions{Root: e.root, Source: "API", Now: e.now}, lib, seen, materials(t)[postB]); err == nil {
+		t.Error("知らない source を受けた")
+	}
+	if len(e.items(t)) != 1 {
+		t.Error("source が違うのに資料を作った")
+	}
 	after, _ := os.ReadFile(p)
 	if string(before) != string(after) {
 		t.Error("2 回目で書き換えた")

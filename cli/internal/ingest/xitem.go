@@ -135,16 +135,25 @@ func PutX(o XOptions, lib *Library, seen *xseen.Set, m *xpost.Material) (XOutcom
 	if now.IsZero() {
 		now = time.Now()
 	}
+	switch o.Source {
+	case "", XSourceAPI, XSourceOEmbed, XSourceShare:
+	default:
+		return XSkipped, "", fmt.Errorf("x.source が不明: %q", o.Source)
+	}
 	spec := &xSpec{m: m, source: o.Source, bookmarked: o.Bookmarked}
 	if ex, ok := lib.byKey["x:"+m.ID]; ok {
 		if e, had := seen.Get(m.ID); had && e.ItemID == ex.ID {
 			return XSkipped, ex.ID, nil
 		}
 		colls := append([]string(nil), o.Collections...)
-		if err := mergeItem(filepath.Join(o.Root, filepath.FromSlash(ex.Path)), mergeSpec{colls: colls, x: spec}, now); err != nil {
+		wrote, err := mergeItem(filepath.Join(o.Root, filepath.FromSlash(ex.Path)), mergeSpec{colls: colls, x: spec}, now)
+		if err != nil {
 			return XSkipped, ex.ID, fmt.Errorf("既存の資料に足せない: %w", err)
 		}
 		seen.Add(m.ID, now, ex.ID)
+		if !wrote {
+			return XSkipped, ex.ID, nil
+		}
 		telemetry.Logger().Debug("x post merged into an item", "item.id", ex.ID)
 		return XMerged, ex.ID, nil
 	}
@@ -160,6 +169,11 @@ func PutX(o XOptions, lib *Library, seen *xseen.Set, m *xpost.Material) (XOutcom
 	telemetry.Logger().Debug("item created from an x post", "item.id", ref.ID)
 	return XCreated, ref.ID, nil
 }
+
+// Unreadable is the number of library files that could not be read when the view was taken (an
+// iCloud file that is not downloaded yet, a broken frontmatter). While it is not 0, an item that is
+// the same post may be missing from the view and PutX can make a second one: the caller should warn.
+func (l *Library) Unreadable() int { return l.unreadable }
 
 // ReconcileSeen empties the item id of the posts whose item is gone from the library, so that the
 // list says "taken in, item deleted". It does nothing when the view of the library is incomplete

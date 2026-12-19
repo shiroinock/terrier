@@ -374,7 +374,8 @@ func (o *Options) done(path string, now time.Time) error {
 }
 
 func (o *Options) merge(path string, e *inbox.Entry, colls []string, now time.Time) error {
-	return mergeItem(path, mergeSpec{colls: colls, tags: e.Tags, title: e.Title, note: e.Note}, now)
+	_, err := mergeItem(path, mergeSpec{colls: colls, tags: e.Tags, title: e.Title, note: e.Note}, now)
+	return err
 }
 
 // mergeSpec is what is added to an item that already exists. Nothing a person wrote (the title, the
@@ -385,14 +386,15 @@ type mergeSpec struct {
 	x           *xSpec // an X post that is the same post as the item
 }
 
-func mergeItem(path string, m mergeSpec, now time.Time) error {
+// mergeItem reports whether it wrote the file (it does not when there is nothing to add).
+func mergeItem(path string, m mergeSpec, now time.Time) (bool, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	d, err := doc.Parse(b)
 	if err != nil {
-		return err
+		return false, err
 	}
 	changed := false
 	if nl, ok := unionList(d, "collections", m.colls); ok {
@@ -415,14 +417,17 @@ func mergeItem(path string, m mergeSpec, now time.Time) error {
 		changed = true
 	}
 	if !changed {
-		return nil
+		return false, nil
 	}
 	d.Set("updated", doc.TS(doc.Stamp(now)))
 	out, err := d.Render()
 	if err != nil {
-		return err
+		return false, err
 	}
-	return doc.WriteFileAtomic(path, out)
+	if err := doc.WriteFileAtomic(path, out); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func unionList(d *doc.Doc, key string, add []string) (*yaml.Node, bool) {

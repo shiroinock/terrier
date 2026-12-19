@@ -134,3 +134,43 @@ func TestTitleIsShortAndUnsafeImagesAreDropped(t *testing.T) {
 		t.Error("題が空になった")
 	}
 }
+
+func TestOpenFenceDoesNotSwallowTheRestOfTheBody(t *testing.T) {
+	m := &Material{ID: "1", Text: "コード\n```\n途中", Media: []MediaItem{{Type: "photo", URL: "https://pbs.example.com/a.jpg"}},
+		Quoted: &Quoted{ID: "2", Username: "q", Text: "引用\n~~~\n途中"}}
+	body := m.Body()
+	// 本文の囲みはその場で閉じ、画像・引用が囲みの外に出る
+	if !strings.Contains(body, "途中\n```\n\n![画像](https://pbs.example.com/a.jpg)") {
+		t.Errorf("%s", body)
+	}
+	if !strings.Contains(body, "> 途中\n> ~~~\n>\n> https://x.com/q/status/2") {
+		t.Errorf("%s", body)
+	}
+	if got := closeFence("```\na\n```\n~~~\nb\n~~~"); got != "```\na\n```\n~~~\nb\n~~~" {
+		t.Errorf("閉じた囲みに足した: %q", got)
+	}
+}
+
+func TestRepostShowsTheOriginalInFull(t *testing.T) {
+	r, err := Parse([]byte(`{"data":[{"id":"20","text":"RT @other: 切れた…","author_id":"1","created_at":"2026-12-19T00:00:00Z",
+	  "referenced_tweets":[{"type":"retweeted","id":"21"}]}],
+	  "includes":{"users":[{"id":"1","name":"A","username":"a"},{"id":"2","name":"B","username":"other"}],
+	  "tweets":[{"id":"21","text":"元の投稿の全文","author_id":"2","created_at":"2026-12-18T00:00:00Z"}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := FromResponse(r, "20")
+	if m.Text != "" || m.Quoted == nil || m.Quoted.Text != "元の投稿の全文" || m.Quoted.Username != "other" {
+		t.Fatalf("%+v %+v", m, m.Quoted)
+	}
+	if m.Title() != "A (@a): 元の投稿の全文" || strings.Contains(m.Body(), "切れた") {
+		t.Errorf("%q\n%s", m.Title(), m.Body())
+	}
+}
+
+func TestLinkWithoutExpandedURLIsKept(t *testing.T) {
+	got := tweetText(Tweet{ID: "1", Text: "見て https://t.co/p 面白い", Entities: Entities{URLs: []URLEntity{{URL: "https://t.co/p"}}}}, "1", "")
+	if got != "見て https://t.co/p 面白い" {
+		t.Errorf("%q", got)
+	}
+}

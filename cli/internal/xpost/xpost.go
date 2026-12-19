@@ -206,14 +206,23 @@ func build(r *Response, t Tweet) *Material {
 	if u := r.user(t.AuthorID); u != nil {
 		m.Username, m.Name = u.Username, u.Name
 	}
-	var quotedID string
+	var quotedID, repostID string
 	for _, ref := range t.ReferencedTweets {
 		switch ref.Type {
 		case "replied_to":
 			m.ReplyTo = ref.ID
 		case "quoted":
 			quotedID = ref.ID
+		case "retweeted":
+			repostID = ref.ID
 		}
+	}
+	// A repost has no text of its own (the API gives a cut "RT @user: …"): the post it repeats is
+	// shown as the quote, with its full text.
+	if repostID != "" && quotedID == "" {
+		quotedID = repostID
+	} else {
+		repostID = ""
 	}
 	if quotedID != "" {
 		q := &Quoted{ID: quotedID}
@@ -226,7 +235,9 @@ func build(r *Response, t Tweet) *Material {
 		}
 		m.Quoted = q
 	}
-	m.Text = tweetText(t, t.ID, quotedID)
+	if repostID == "" {
+		m.Text = tweetText(t, t.ID, quotedID)
+	}
 	if t.Attachments != nil {
 		for _, k := range t.Attachments.MediaKeys {
 			for _, md := range r.Includes.Media {
@@ -283,6 +294,9 @@ func tweetText(t Tweet, selfID, quotedID string) string {
 			continue
 		}
 		repl := e.ExpandedURL
+		if repl == "" {
+			repl = e.URL
+		}
 		if e.MediaKey != "" || pointsAt(e.ExpandedURL, selfID, quotedID) {
 			repl = ""
 		}
@@ -333,6 +347,9 @@ func (m *Material) Title() string {
 		who = m.Name
 	}
 	line := firstLine(m.Text, 80)
+	if line == "" && m.Quoted != nil {
+		line = firstLine(m.Quoted.Text, 80)
+	}
 	switch {
 	case who == "" && line == "":
 		return "X の投稿 " + m.ID
@@ -389,7 +406,7 @@ func safeImageURL(raw string) bool {
 func (m *Material) Body() string {
 	var parts []string
 	if m.Text != "" {
-		parts = append(parts, m.Text)
+		parts = append(parts, closeFence(m.Text))
 	}
 	var imgs []string
 	for _, md := range m.Media {
@@ -451,7 +468,7 @@ func (q *Quoted) markdown() string {
 	lines = append(lines, line)
 	if q.Text != "" {
 		lines = append(lines, "")
-		lines = append(lines, strings.Split(q.Text, "\n")...)
+		lines = append(lines, strings.Split(closeFence(q.Text), "\n")...)
 	}
 	lines = append(lines, "", PostURL(q.Username, q.ID))
 	for i, l := range lines {
@@ -462,4 +479,29 @@ func (q *Quoted) markdown() string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// closeFence closes a code fence the text leaves open, so that the parts that follow it in the body
+// (images, the quote, the date) do not end up inside the code.
+func closeFence(text string) string {
+	var open string // the marker of the fence that is open
+	for _, l := range strings.Split(text, "\n") {
+		t := strings.TrimSpace(l)
+		for _, mk := range []string{"```", "~~~"} {
+			if !strings.HasPrefix(t, mk) {
+				continue
+			}
+			switch {
+			case open == "":
+				open = mk
+			case open == mk:
+				open = ""
+			}
+			break
+		}
+	}
+	if open != "" {
+		return text + "\n" + open
+	}
+	return text
 }
