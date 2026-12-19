@@ -151,6 +151,43 @@ func (d *Doc) SetFields(key string, kv ...any) {
 	}
 }
 
+// DeleteFields removes the given keys from the mapping at key (other keys stay).
+func (d *Doc) DeleteFields(key string, subs ...string) {
+	m := d.Get(key)
+	if m == nil || m.Kind != yaml.MappingNode {
+		return
+	}
+	var keep []*yaml.Node
+	for j := 0; j+1 < len(m.Content); j += 2 {
+		drop := false
+		for _, s := range subs {
+			if m.Content[j].Value == s {
+				drop = true
+			}
+		}
+		if !drop {
+			keep = append(keep, m.Content[j], m.Content[j+1])
+		}
+	}
+	m.Content = keep
+}
+
+// Nested returns the string value of key.sub ("" when absent or null).
+func (d *Doc) Nested(key, sub string) string {
+	m := d.Get(key)
+	if m == nil || m.Kind != yaml.MappingNode {
+		return ""
+	}
+	for j := 0; j+1 < len(m.Content); j += 2 {
+		if m.Content[j].Value == sub {
+			if v := m.Content[j+1]; v.Tag != "!!null" {
+				return v.Value
+			}
+		}
+	}
+	return ""
+}
+
 // Decode decodes the frontmatter into out.
 func (d *Doc) Decode(out any) error { return d.Meta.Decode(out) }
 

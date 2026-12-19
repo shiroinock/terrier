@@ -1,4 +1,4 @@
-// Package launchd renders the launchd plist for `terrier ingest`.
+// Package launchd renders the launchd plists for `terrier ingest` and `terrier summarize`.
 // It only makes text: nothing here loads anything into launchd.
 package launchd
 
@@ -12,8 +12,19 @@ import (
 // Label of the ingest agent.
 const Label = "dev.shiroinock.terrier.ingest"
 
+// SummarizeLabel is the label of the summarize agent.
+const SummarizeLabel = "dev.shiroinock.terrier.summarize"
+
+// Jobs of Options.Job.
+const (
+	JobIngest    = "ingest"
+	JobSummarize = "summarize"
+)
+
 // Options of Plist.
 type Options struct {
+	Job      string // JobIngest (default) or JobSummarize: once an hour, at minute 40
+	Claude   string // JobSummarize: absolute path of claude, passed as TERRIER_CLAUDE; "" leaves it to PATH
 	Binary   string // absolute path of terrier
 	Root     string // the library folder (the iCloud container's Documents)
 	LogFile  string // absolute path; outside iCloud
@@ -35,11 +46,48 @@ func Plist(o Options) (string, error) {
 			return "", fmt.Errorf("%s は絶対パスで指定する: %q", name, v)
 		}
 	}
+	switch o.Job {
+	case "", JobIngest:
+		o.Job = JobIngest
+	case JobSummarize:
+		if o.Claude != "" && !strings.HasPrefix(o.Claude, "/") {
+			return "", fmt.Errorf("Claude は絶対パスで指定する: %q", o.Claude)
+		}
+	default:
+		return "", fmt.Errorf("知らない仕事: %q", o.Job)
+	}
 	if o.Interval <= 0 {
 		o.Interval = 300
 	}
 	if o.Throttle <= 0 {
 		o.Throttle = 30
+	}
+	label, env := Label, ""
+	if o.Job == JobSummarize {
+		label = SummarizeLabel
+		if o.Claude != "" {
+			env += "    <key>TERRIER_CLAUDE</key>\n    <string>" + esc(o.Claude) + "</string>\n"
+		}
+	}
+	if o.Path != "" {
+		env += "    <key>PATH</key>\n    <string>" + esc(o.Path) + "</string>\n"
+	}
+	// ingest: every few minutes and when the inbox changes. summarize: once an hour, at minute 40, so it
+	// runs apart from ingest and takes few items at a time.
+	schedule := fmt.Sprintf(`  <key>StartInterval</key>
+  <integer>%d</integer>
+  <key>WatchPaths</key>
+  <array>
+    <string>%s</string>
+  </array>
+`, o.Interval, esc(strings.TrimRight(o.Root, "/")+"/inbox"))
+	if o.Job == JobSummarize {
+		schedule = `  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Minute</key>
+    <integer>40</integer>
+  </dict>
+`
 	}
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>
@@ -47,28 +95,19 @@ func Plist(o Options) (string, error) {
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>` + Label + `</string>
+  <string>` + label + `</string>
   <key>ProgramArguments</key>
   <array>
     <string>` + esc(o.Binary) + `</string>
-    <string>ingest</string>
+    <string>` + o.Job + `</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
     <key>TERRIER_ROOT</key>
     <string>` + esc(o.Root) + `</string>
-`)
-	if o.Path != "" {
-		b.WriteString("    <key>PATH</key>\n    <string>" + esc(o.Path) + "</string>\n")
-	}
-	fmt.Fprintf(&b, `  </dict>
-  <key>StartInterval</key>
-  <integer>%d</integer>
-  <key>WatchPaths</key>
-  <array>
-    <string>%s</string>
-  </array>
-  <key>ThrottleInterval</key>
+` + env + `  </dict>
+` + schedule)
+	fmt.Fprintf(&b, `  <key>ThrottleInterval</key>
   <integer>%d</integer>
   <key>ProcessType</key>
   <string>Background</string>
@@ -78,6 +117,6 @@ func Plist(o Options) (string, error) {
   <string>%s</string>
 </dict>
 </plist>
-`, o.Interval, esc(strings.TrimRight(o.Root, "/")+"/inbox"), o.Throttle, esc(o.LogFile), esc(o.LogFile))
+`, o.Throttle, esc(o.LogFile), esc(o.LogFile))
 	return b.String(), nil
 }

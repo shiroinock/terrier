@@ -106,6 +106,20 @@
               default = 300;
               description = "StartInterval(秒)。";
             };
+            summarize = {
+              enable = lib.mkEnableOption "terrier summarize(X の投稿の要約の下書きを、毎時 40 分に claude で作る launchd の user agent)";
+              logFile = lib.mkOption {
+                type = lib.types.str;
+                example = "/Users/me/Library/Logs/terrier/summarize.log";
+                description = "summarize のログのファイル(iCloud の外)の絶対パス。";
+              };
+              claude = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                example = "/Users/me/.local/bin/claude";
+                description = "claude の絶対パス($TERRIER_CLAUDE に入る)。null なら agent の PATH から探す。claude は Nix の依存にしない(認証が使う人のもの)。";
+              };
+            };
           };
           config = lib.mkIf cfg.enable {
             launchd.user.agents.terrier-ingest.serviceConfig = {
@@ -121,6 +135,24 @@
               ProcessType = "Background";
               StandardOutPath = cfg.logFile;
               StandardErrorPath = cfg.logFile;
+            };
+            launchd.user.agents.terrier-summarize = lib.mkIf cfg.summarize.enable {
+              serviceConfig = {
+                Label = "dev.shiroinock.terrier.summarize";
+                ProgramArguments = [
+                  "${cfg.package}/bin/terrier"
+                  "summarize"
+                ];
+                EnvironmentVariables = {
+                  TERRIER_ROOT = cfg.root;
+                }
+                // lib.optionalAttrs (cfg.summarize.claude != null) { TERRIER_CLAUDE = cfg.summarize.claude; };
+                StartCalendarInterval = [ { Minute = 40; } ];
+                ThrottleInterval = 30;
+                ProcessType = "Background";
+                StandardOutPath = cfg.summarize.logFile;
+                StandardErrorPath = cfg.summarize.logFile;
+              };
             };
           };
         };
