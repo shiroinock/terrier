@@ -458,3 +458,36 @@ func TestAnotherRunsFailuresSurviveTheSave(t *testing.T) {
 		t.Errorf("別の実行の失敗が消えた: %v", st.Failures)
 	}
 }
+
+// 手で「## 要約」を書いた資料は、毎回の枠を取らない(一覧の段で外す)。
+func TestHandWrittenSummariesDoNotTakeTheSlots(t *testing.T) {
+	f := newFixture(t)
+	hand := func(s string) string {
+		return strings.Replace(s, "## 本文", "## 要約\n\n- 自分で書いた\n\n## 本文", 1)
+	}
+	for n := 2; n <= 11; n++ {
+		f.item(n, hand)
+	}
+	old := f.item(1, nil)
+	res, err := Run(context.Background(), f.opts(&fakeRunner{}))
+	if err != nil || res.Candidates != 1 || res.Written != 1 || f.read(old).Get("summary") == nil {
+		t.Errorf("%+v %v", res, err)
+	}
+}
+
+// 利用上限は資料の失敗ではない: 数えず、この回をやめる。
+func TestALimitStopsTheRunWithoutCountingFailures(t *testing.T) {
+	f := newFixture(t)
+	for n := 1; n <= 5; n++ {
+		f.item(n, nil)
+	}
+	r := &fakeRunner{answer: func(int, string) (*Answer, error) { return nil, &Error{KindLimit, errors.New("上限")} }}
+	o := f.opts(r)
+	res, err := Run(context.Background(), o)
+	if err != nil || !res.Aborted || len(r.calls) != stopAfter {
+		t.Fatalf("%+v %v %d", res, err, len(r.calls))
+	}
+	if st := o.loadState(); len(st.Failures) != 0 {
+		t.Errorf("上限を資料の失敗に数えた: %v", st.Failures)
+	}
+}

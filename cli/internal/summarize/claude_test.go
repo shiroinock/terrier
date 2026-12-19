@@ -56,7 +56,9 @@ func TestParseOutputRejectsWhatDoesNotFitTheSchema(t *testing.T) {
 		"空白を詰める前に長い":   {`{"is_error":false,"structured_output":{"points":["` + strings.Repeat("あ ", 101) + `"]}}`, KindBadOutput},
 		"ログインが切れた(文)":  {`{"is_error":true,"result":"Not logged in · Please run /login"}`, KindLogin},
 		"認証が拒まれた":      {`{"is_error":true,"result":"x","api_error_status":401}`, KindLogin},
-		"claude のエラー":  {`{"is_error":true,"result":"overloaded"}`, KindFailed},
+		"利用上限":         {`{"is_error":true,"result":"Claude usage limit reached"}`, KindLimit},
+		"混み合い":         {`{"is_error":true,"result":"x","api_error_status":529}`, KindLimit},
+		"claude のエラー":  {`{"is_error":true,"result":"something broke"}`, KindFailed},
 	} {
 		if _, err := parseOutput([]byte(tc.in)); kindOf(err) != tc.kind {
 			t.Errorf("%s: %v", name, err)

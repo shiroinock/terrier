@@ -29,6 +29,7 @@ const (
 	KindTimeout     Kind = "timeout"
 	KindBadOutput   Kind = "bad_output" // not JSON, not the schema, empty
 	KindFailed      Kind = "failed"     // claude reported an error of its own
+	KindLimit       Kind = "limit"      // a usage limit, a rate limit, an overloaded service: wait, for every item
 )
 
 // Error is a failure of the model call.
@@ -41,7 +42,9 @@ func (e *Error) Error() string { return string(e.Kind) + ": " + e.Err.Error() }
 func (e *Error) Unwrap() error { return e.Err }
 
 // Unusable says retrying the other items of this run is pointless.
-func (e *Error) Unusable() bool { return e.Kind == KindUnavailable || e.Kind == KindLogin }
+func (e *Error) Unusable() bool {
+	return e.Kind == KindUnavailable || e.Kind == KindLogin || e.Kind == KindLimit
+}
 
 // Answer is a validated answer of the model.
 type Answer struct {
@@ -138,7 +141,7 @@ func (c *Claude) Run(ctx context.Context, prompt string) (*Answer, error) {
 	if runErr != nil {
 		// claude reports its own errors as JSON on standard output when it can
 		if _, perr := parseOutput(out.Bytes()); perr != nil {
-			if e, ok := perr.(*Error); ok && (e.Kind == KindLogin || e.Kind == KindFailed) {
+			if e, ok := perr.(*Error); ok && (e.Kind == KindLogin || e.Kind == KindLimit || e.Kind == KindFailed) {
 				return nil, e
 			}
 		}
@@ -168,6 +171,11 @@ func classify(msg string) Kind {
 	for _, w := range []string{"log in", "login", "not logged", "authenticat", "unauthorized", "credential", "/login"} {
 		if strings.Contains(m, w) {
 			return KindLogin
+		}
+	}
+	for _, w := range []string{"usage limit", "rate limit", "limit reached", "overloaded", "too many requests", "quota"} {
+		if strings.Contains(m, w) {
+			return KindLimit
 		}
 	}
 	return KindFailed
@@ -200,6 +208,9 @@ func parseOutput(b []byte) (*Answer, error) {
 		kind := classify(o.Result)
 		if o.APIErrorStatus != nil && (*o.APIErrorStatus == 401 || *o.APIErrorStatus == 403) {
 			kind = KindLogin
+		}
+		if st := o.APIErrorStatus; st != nil && (*st == 429 || *st == 529 || *st >= 500) {
+			kind = KindLimit
 		}
 		return nil, &Error{kind, errors.New("claude がエラーを返した")}
 	}

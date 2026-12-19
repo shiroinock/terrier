@@ -124,7 +124,7 @@ func (f failure) due(now time.Time) bool {
 	if f.Count >= maxFailures {
 		return false
 	}
-	if f.Count == 0 {
+	if f.Count <= 0 {
 		return true
 	}
 	at, err := time.Parse(time.RFC3339, f.Last)
@@ -147,7 +147,10 @@ func scan(root string) (waiting, drafts []item, err error) {
 		case d.Nested("summary", "state") == StateDraft:
 			drafts = append(drafts, item{d.String("id"), p})
 		case Eligible(d):
-			waiting = append(waiting, item{d.String("id"), p})
+			// the head has no body: the whole file is read to see a summary written by hand
+			if full, ferr := readDoc(p); ferr == nil && Eligible(full) {
+				waiting = append(waiting, item{d.String("id"), p})
+			}
 		}
 		return nil
 	})
@@ -226,6 +229,7 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 		return res, nil
 	}
 	unusable := 0
+	busy := false
 	upd := map[string]*failure{} // what this run changed: nil is a failure that was cleared
 	for _, it := range todo {
 		if ctx.Err() != nil {
@@ -243,7 +247,8 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 			// the run was cancelled while the model worked: nothing failed
 		case errors.Is(err, errLockBusy):
 			res.Skipped++ // ingest kept the lock: tried again next time, not counted as a failure
-			o.logf("要約 %s: ロックが空かない。次の回に回す", it.id)
+			o.logf("要約 %s: ロックが空かない。この回はやめる", it.id)
+			busy = true // more answers would be thrown away too
 		default:
 			f := st.Failures[it.id]
 			kind := "write" // not the model: the item could not be read or written (an empty body, a lock timeout)
@@ -272,7 +277,7 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 				unusable = 0
 			}
 		}
-		if res.Aborted {
+		if res.Aborted || busy {
 			break
 		}
 	}

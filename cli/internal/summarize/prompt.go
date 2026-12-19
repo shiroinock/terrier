@@ -24,10 +24,10 @@ func Prompt(in Input) string {
 		who += " (@" + in.Username + ")"
 	}
 	if who = strings.TrimSpace(who); who != "" {
-		b.WriteString("投稿者: " + oneLine(fenceSafe(who, "")) + "\n")
+		b.WriteString("投稿者: " + fenceSafe(oneLine(who), "") + "\n")
 	}
 	if in.Published != "" {
-		b.WriteString("日時: " + oneLine(fenceSafe(in.Published, "")) + "\n")
+		b.WriteString("日時: " + fenceSafe(oneLine(in.Published), "") + "\n")
 	}
 	b.WriteString("\n" + fenceSafe(in.Post, "投稿") + "\n</投稿>\n")
 	if m := strings.TrimSpace(in.Memo); m != "" {
@@ -40,7 +40,7 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // fenceTag matches the tags that fence the material, whatever the case, spaces or slash: all of them are
 // turned into full-width brackets, so the text can neither end the fence nor start one of its own.
-var fenceTag = regexp.MustCompile(`(?i)<\s*/?\s*(投稿|メモ)\s*>`)
+var fenceTag = regexp.MustCompile(`(?i)<[\s\p{Z}]*/?[\s\p{Z}]*(投稿|メモ)[\s\p{Z}]*>`)
 
 func fenceSafe(s, _ string) string {
 	s = fenceTag.ReplaceAllStringFunc(s, func(m string) string {
