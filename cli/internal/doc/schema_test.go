@@ -38,6 +38,10 @@ func TestSchemaRejectsBadFrontmatter(t *testing.T) {
 		"type が違う":          "---\nid: 01jeq3m7k2x9v4t8b6n0c1d5fh\ntype: memo\ncreated: 2026-12-07T09:12:33+09:00\nupdated: 2026-12-07T09:12:33+09:00\n---\n",
 		"id が ULID でない":     "---\nid: ABC\ntype: note\ncreated: 2026-12-07T09:12:33+09:00\nupdated: 2026-12-07T09:12:33+09:00\n---\n",
 		"video に watch が無い": "---\nid: 01jeq3m7k2x9v4t8b6n0c1d5fh\ntype: video\ncreated: 2026-12-07T09:12:33+09:00\nupdated: 2026-12-07T09:12:33+09:00\nvideo: {id: x}\n---\n",
+		"x.id が数字でない":       "---\nid: 01jeq3m7k2x9v4t8b6n0c1d5fh\ntype: clip\ncreated: 2026-12-07T09:12:33+09:00\nupdated: 2026-12-07T09:12:33+09:00\nx: {id: abc}\n---\n",
+		"x.source が違う":      "---\nid: 01jeq3m7k2x9v4t8b6n0c1d5fh\ntype: clip\ncreated: 2026-12-07T09:12:33+09:00\nupdated: 2026-12-07T09:12:33+09:00\nx: {id: \"1\", source: foo}\n---\n",
+		"x.id が無い":          "---\nid: 01jeq3m7k2x9v4t8b6n0c1d5fh\ntype: clip\ncreated: 2026-12-07T09:12:33+09:00\nupdated: 2026-12-07T09:12:33+09:00\nx: {state: active}\n---\n",
+		"x.state が違う":       "---\nid: 01jeq3m7k2x9v4t8b6n0c1d5fh\ntype: clip\ncreated: 2026-12-07T09:12:33+09:00\nupdated: 2026-12-07T09:12:33+09:00\nx: {id: \"1\", state: gone}\n---\n",
 		"時差が無い":             "---\nid: 01jeq3m7k2x9v4t8b6n0c1d5fh\ntype: note\ncreated: 2026-12-07T09:12:33\nupdated: 2026-12-07T09:12:33+09:00\n---\n",
 	}
 	for name, src := range bad {
