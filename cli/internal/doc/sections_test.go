@@ -3,6 +3,7 @@ package doc
 import (
 	"strings"
 	"testing"
+	"unicode"
 )
 
 func TestReplaceManaged(t *testing.T) {
@@ -62,5 +63,68 @@ func TestReplaceManagedKeepsSectionsFreshLacks(t *testing.T) {
 	got := ReplaceManaged(body, []Section{{Heading: "本文", Text: "新しい"}})
 	if !strings.Contains(got, "前回の字幕") || !strings.Contains(got, "新しい") || strings.Contains(got, "古い") {
 		t.Fatalf("%s", got)
+	}
+}
+
+// 「## 要約」は人や別の道具が書く節。管理する節(本文・字幕)を書き直しても、消さず、順も変えない。
+func TestReplaceManagedKeepsASummarySectionAndTheOrder(t *testing.T) {
+	body := "## メモ\n\n自分のメモ\n\n## 要約\n\n下書きの要約\n\n## 本文\n\n古い本文\n"
+	got := ReplaceManaged(body, []Section{{Heading: "本文", Text: "新しい本文"}})
+	want := "## メモ\n\n自分のメモ\n\n## 要約\n\n下書きの要約\n\n## 本文\n\n新しい本文\n"
+	if got != want {
+		t.Errorf("%q", got)
+	}
+	// 本文がまだ無い資料でも、メモと要約のあとに本文が付く
+	got = ReplaceManaged("## メモ\n\nm\n\n## 要約\n\ns\n", []Section{{Heading: "本文", Text: "b"}})
+	if got != "## メモ\n\nm\n\n## 要約\n\ns\n\n## 本文\n\nb\n" {
+		t.Errorf("%q", got)
+	}
+	if managedHeadings["要約"] {
+		t.Error("要約は管理する節に入れない")
+	}
+}
+
+func TestDemoteIndentedHeadings(t *testing.T) {
+	got := demote("文\n\n  ## 要約\n   # 見出し\n\t    ## 4 字下げ・タブでも見出し\n##なし")
+	want := "文\n\n#### 要約\n### 見出し\n#### 4 字下げ・タブでも見出し\n##なし"
+	if got != want {
+		t.Errorf("%q", got)
+	}
+	if _, secs := split(ReplaceManaged("", []Section{{Heading: "本文", Text: got}})); len(secs) != 1 {
+		t.Errorf("節が増えた: %v", secs)
+	}
+}
+
+// 囲みは Mac アプリの読み方に合わせる(行頭が ``` か ~~~ で開き、同じ記号で始まる次の行で閉じる)。
+func TestFencesFollowTheAppsReader(t *testing.T) {
+	if got := CloseFence("a\n~~~\n```\nb"); got != "a\n~~~\n```\nb\n~~~" {
+		t.Errorf("同じ記号でないと閉じない: %q", got)
+	}
+	if got := CloseFence("```ls -la``` のように\n本文"); got != "```ls -la``` のように\n本文\n```" {
+		t.Errorf("アプリは行頭の ``` で囲みを開く: %q", got)
+	}
+	if got := CloseFence("文 ```ls``` です\n``` で始まらない行は囲みでない"); strings.HasSuffix(got, "\n```") && !strings.HasPrefix(strings.Split(got, "\n")[1], "```") {
+		t.Errorf("%q", got)
+	}
+	if got := CloseFence("```\nx\n```"); got != "```\nx\n```" {
+		t.Errorf("閉じた囲みに足した: %q", got)
+	}
+	if got := demote("~~~\n# a"); got != "~~~\n# a\n~~~" {
+		t.Errorf("%q", got)
+	}
+	// 囲みの中の「## 本文」は節ではない
+	body := "## メモ\n\n```md\n## 本文\n```\n\n## 続き\n\nx\n"
+	if _, secs := split(body); len(secs) != 2 {
+		t.Errorf("%+v", secs)
+	}
+}
+
+func TestDemoteHeadingsIndentedWithWideSpaces(t *testing.T) {
+	got := demote("文\n\n\u3000## 要約\n\u00a0# 見出し\n\u3000\u3000##\u3000x")
+	for _, l := range strings.Split(got, "\n") {
+		// アプリは前後の空白(全角・NBSP を含む)を取ってから、# 1〜2 個と半角空白の行を見出しにする
+		if t2 := strings.TrimFunc(l, unicode.IsSpace); strings.HasPrefix(t2, "# ") || strings.HasPrefix(t2, "## ") {
+			t.Errorf("1〜2 段の見出しが残った: %q in %q", l, got)
+		}
 	}
 }

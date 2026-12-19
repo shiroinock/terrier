@@ -1,0 +1,4 @@
+{
+  "data": {"id": "1869000000000000010", "text": "単独の取得", "author_id": "300", "created_at": "2026-12-20T00:00:00Z"},
+  "includes": {"users": [{"id": "300", "name": "三人目", "username": "third"}]}
+}
