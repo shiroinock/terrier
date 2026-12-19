@@ -226,6 +226,9 @@ func TestRunStopsWhenTheToolIsNotUsable(t *testing.T) {
 	if err != nil || !res.Aborted || len(r.calls) != 3 || res.LastError != "login" {
 		t.Fatalf("3 件続けて使えなければやめる: %+v %v calls=%d", res, err, len(r.calls))
 	}
+	if st := f.stateOf(f.opts(r)); len(st.Failures) != 0 {
+		t.Errorf("使えない道具の失敗を資料の失敗に数えた: %v", st.Failures)
+	}
 	mb, _ := os.ReadFile(filepath.Join(f.root, "index", "manifest.json"))
 	if !strings.Contains(string(mb), `"aborted": true`) || !strings.Contains(string(mb), `"last_error": "login"`) {
 		t.Errorf("%s", mb)
@@ -325,5 +328,46 @@ func TestRunSkipsWhatIsNotAnXPostThatIsReady(t *testing.T) {
 	}
 	if _, err := Run(context.Background(), Options{Root: filepath.Join(f.root, "nothing"), StateDir: f.state, CacheDir: f.cache, Runner: r}); err == nil {
 		t.Error("置き場が無いのに流れた")
+	}
+}
+
+func (f *fixture) stateOf(o Options) state { return o.loadState() }
+
+// 読めない・本文が空の資料は、毎回の枠を取り続けない(失敗として数え、3 回で飛ばす)。
+func TestItemsThatCannotBeReadAreCountedAndGivenUp(t *testing.T) {
+	f := newFixture(t)
+	for n := 1; n <= 10; n++ {
+		f.item(n, func(s string) string { return strings.Replace(s, "X の本文", "", 1) })
+	}
+	good := f.item(0, nil) // 一番古い。本文のある資料
+	r := &fakeRunner{}
+	o := f.opts(r)
+	for i := 0; i < 3; i++ {
+		res, err := Run(context.Background(), o)
+		if err != nil || res.Failed != 10 || res.LastError != "write" || len(r.calls) != 0 {
+			t.Fatalf("%d 回目: %+v %v", i+1, res, err)
+		}
+		f.now = f.now.Add(48 * time.Hour)
+	}
+	if f.read(good).Get("summary") != nil {
+		t.Fatal("枠が埋まっている間は古い資料に届かない")
+	}
+	res, _ := Run(context.Background(), o)
+	if res.Failed != 0 || res.Written != 1 || f.read(good).Get("summary") == nil {
+		t.Errorf("あきらめたあとは、あとの資料に回る: %+v", res)
+	}
+}
+
+func TestCancellationIsNotAFailure(t *testing.T) {
+	f := newFixture(t)
+	f.item(1, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &fakeRunner{answer: func(int, string) (*Answer, error) { cancel(); return nil, ctx.Err() }}
+	res, err := Run(ctx, f.opts(r))
+	if err != nil || res.Failed != 0 || res.LastError != "" {
+		t.Errorf("%+v %v", res, err)
+	}
+	if st := f.stateOf(f.opts(r)); len(st.Failures) != 0 {
+		t.Errorf("%v", st.Failures)
 	}
 }

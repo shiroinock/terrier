@@ -357,7 +357,8 @@ func runSummarize(args []string) error {
 	fmt.Printf("下書き: 作った %d・失敗 %d・見送り %d・待ち %d / 手直しで印が外れた %d\n",
 		res.Written, res.Failed, res.Skipped, max(res.Candidates-res.Written, 0), res.Reconciled)
 	if res.Aborted {
-		fmt.Println("注意: claude が使えない(起動できない・ログインが切れている)ので、この回は途中でやめた:", res.LastError)
+		// the status is already written; a non-zero exit shows in the log of the launchd job
+		return fmt.Errorf("claude が使えない(起動できない・ログインが切れている)ので、この回は途中でやめた: %s", res.LastError)
 	}
 	return nil
 }

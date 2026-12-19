@@ -1,6 +1,9 @@
 package summarize
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // Schema is the JSON Schema of the answer (the points of a summary).
 const Schema = `{"type":"object","required":["points"],"additionalProperties":false,"properties":{"points":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"string","minLength":1,"maxLength":200}},"lang":{"type":"string"}}}`
@@ -35,7 +38,13 @@ func Prompt(in Input) string {
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-func fenceSafe(s, tag string) string {
-	s = strings.ReplaceAll(s, "</"+tag+">", "< /"+tag+">")
+// fenceTag matches the tags that fence the material, whatever the case, spaces or slash: all of them are
+// turned into full-width brackets, so the text can neither end the fence nor start one of its own.
+var fenceTag = regexp.MustCompile(`(?i)<\s*/?\s*(投稿|メモ)\s*>`)
+
+func fenceSafe(s, _ string) string {
+	s = fenceTag.ReplaceAllStringFunc(s, func(m string) string {
+		return "＜" + strings.TrimSuffix(strings.TrimPrefix(m, "<"), ">") + "＞"
+	})
 	return strings.TrimSpace(s)
 }

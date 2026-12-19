@@ -233,30 +233,33 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 			unusable = 0
 		case err == nil:
 			res.Skipped++ // the file changed while the model worked: nothing is written, nothing counted as a failure
+		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+			// the run was cancelled while the model worked: nothing failed
 		default:
+			f := st.Failures[it.id]
+			kind := "write" // not the model: the item could not be read or written (an empty body, a lock timeout)
 			var ce *Error
 			if errors.As(err, &ce) {
-				res.Failed++
-				res.LastError = string(ce.Kind)
-				f := st.Failures[it.id]
+				kind = string(ce.Kind)
+			}
+			res.Failed++
+			res.LastError = kind
+			// a tool that is not usable (no claude, logged out) says nothing about this item: it is not
+			// counted against it, so a long outage does not give up the newest items
+			if ce == nil || !ce.Unusable() {
 				f.Count++
-				f.Last, f.Kind = doc.Stamp(now), string(ce.Kind)
+				f.Last, f.Kind = doc.Stamp(now), kind
 				st.Failures[it.id] = f
-				telemetry.Logger().WarnContext(ctx, "summary failed", "item.id", it.id, "kind", string(ce.Kind), "attempt", f.Count)
-				o.logf("要約 %s: %s", it.id, ce.Kind)
-				if ce.Unusable() {
-					unusable++
-					if unusable >= stopAfter {
-						res.Aborted = true
-					}
-				} else {
-					unusable = 0
+			}
+			telemetry.Logger().WarnContext(ctx, "summary failed", "item.id", it.id, "kind", kind, "attempt", f.Count)
+			o.logf("要約 %s: %s", it.id, kind)
+			if ce != nil && ce.Unusable() {
+				unusable++
+				if unusable >= stopAfter {
+					res.Aborted = true
 				}
 			} else {
-				o.logf("要約 %s: %v", it.id, err)
-				telemetry.Logger().WarnContext(ctx, "summary not written", "item.id", it.id, telemetry.Err(err))
-				res.Failed++
-				res.LastError = "write"
+				unusable = 0
 			}
 		}
 		if res.Aborted {
