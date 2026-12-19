@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -54,8 +55,8 @@ type Runner interface {
 }
 
 // Claude runs the `claude` CLI: a new call each time (not a branch or a continuation), with no tools,
-// no MCP servers, no project or local settings and hooks, and nothing saved. The prompt goes in through
-// standard input, so the text of a post never shows up in the process list.
+// no MCP servers, no project or local settings and hooks (the user's own settings still apply), and
+// nothing saved. The prompt goes in through standard input, so the text of a post never shows up in the process list.
 type Claude struct {
 	Bin     string        // path of claude; "" looks at $TERRIER_CLAUDE and then PATH
 	Dir     string        // the working directory: an empty folder outside the library
@@ -209,7 +210,16 @@ func parseOutput(b []byte) (*Answer, error) {
 	var p points
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&p); err != nil || dec.More() {
+	err := dec.Decode(&p)
+	if err == nil {
+		_, err = dec.Token() // nothing may follow the answer
+		if err == io.EOF {
+			err = nil
+		} else if err == nil {
+			err = errors.New("trailing data")
+		}
+	}
+	if err != nil {
 		return nil, &Error{KindBadOutput, errors.New("答えが JSON Schema の形でない")}
 	}
 	if n := len(p.Points); n < 1 || n > 5 {
@@ -221,7 +231,7 @@ func parseOutput(b []byte) (*Answer, error) {
 		}
 		s = strings.Join(strings.Fields(s), " ") // one line each
 		if s == "" {
-			return nil, &Error{KindBadOutput, fmt.Errorf("%d 点目が空か長すぎる", i+1)}
+			return nil, &Error{KindBadOutput, fmt.Errorf("%d 点目が空", i+1)}
 		}
 		p.Points[i] = s
 	}

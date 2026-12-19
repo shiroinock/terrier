@@ -183,6 +183,9 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 			}
 			if ok, err := o.reconcileOne(it, o.now()); err != nil {
 				o.logf("下書き %s: %v", it.id, err)
+				if errors.Is(err, errLockBusy) {
+					break // ingest keeps the lock: the rest is looked at next time
+				}
 			} else if ok {
 				res.Reconciled++
 			}
@@ -292,7 +295,9 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 				cur.Failures[id] = *f
 			}
 		}
-		_ = o.saveState(cur)
+		if err := o.saveState(cur); err != nil {
+			o.logf("状態を書けない: %v", err)
+		}
 		for _, f := range cur.Failures {
 			if f.Count >= maxFailures {
 				stat.GivenUp++
@@ -382,6 +387,10 @@ func writeDoc(path string, d *doc.Doc) error {
 
 // reconcileOne takes the draft mark off an item whose summary a person edited.
 func (o *Options) reconcileOne(it item, now time.Time) (bool, error) {
+	// most drafts are untouched: look first, without the lock (ingest may hold it for long)
+	if d, err := readDoc(it.path); err != nil || !Reconcile(d) {
+		return false, err
+	}
 	unlock, err := o.lock()
 	if err != nil {
 		return false, err

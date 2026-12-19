@@ -50,6 +50,7 @@ func TestParseOutputRejectsWhatDoesNotFitTheSchema(t *testing.T) {
 		"空の点":          {`{"is_error":false,"structured_output":{"points":["a","  "]}}`, KindBadOutput},
 		"長すぎる点":        {`{"is_error":false,"structured_output":{"points":["` + long + `"]}}`, KindBadOutput},
 		"空の答え":         {`{"is_error":false,"result":""}`, KindBadOutput},
+		"答えのあとに続きがある":  {`{"is_error":false,"result":"{\"points\":[\"a\"]}}"}`, KindBadOutput},
 		"定義にない項目":      {`{"is_error":false,"result":"{\"points\":[\"a\"],\"extra\":1}"}`, KindBadOutput},
 		"lang が文字列でない": {`{"is_error":false,"result":"{\"points\":[\"a\"],\"lang\":3}"}`, KindBadOutput},
 		"空白を詰める前に長い":   {`{"is_error":false,"structured_output":{"points":["` + strings.Repeat("あ ", 101) + `"]}}`, KindBadOutput},
