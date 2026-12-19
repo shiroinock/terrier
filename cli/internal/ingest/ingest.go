@@ -107,7 +107,7 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	lib := newLibrary(sr.Snapshot)
+	lib := NewLibrary(sr.Snapshot)
 	if sr.Snapshot != nil && sr.Snapshot.Unreadable > 0 {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("読めないファイルが %d 件ある(iCloud から落ちていない・壊れた frontmatter)。同じ URL の資料が重複して作られることがある。terrier check で確かめる", sr.Snapshot.Unreadable))
 	}
@@ -201,19 +201,23 @@ func Lock(cacheDir string) (func(), error) {
 
 // ---- library lookups ----
 
-type library struct {
+type Library struct {
 	byKey   map[string]index.ItemRef
 	items   []index.ItemRef
 	byID    map[string]bool
 	colls   map[string]string // id → id
 	byTitle map[string]string // NFC title → id
+	// unreadable is the number of files the snapshot could not read: items may be missing from the view
+	unreadable int
 }
 
-func newLibrary(s *index.Snapshot) *library {
-	l := &library{byKey: map[string]index.ItemRef{}, byID: map[string]bool{}, colls: map[string]string{}, byTitle: map[string]string{}}
+// NewLibrary is a view of the library for lookups by URL key and by id.
+func NewLibrary(s *index.Snapshot) *Library {
+	l := &Library{byKey: map[string]index.ItemRef{}, byID: map[string]bool{}, colls: map[string]string{}, byTitle: map[string]string{}}
 	if s == nil {
 		return l
 	}
+	l.unreadable = s.Unreadable
 	for _, it := range s.Items {
 		l.add(it)
 	}
@@ -226,7 +230,7 @@ func newLibrary(s *index.Snapshot) *library {
 	return l
 }
 
-func (l *library) add(it index.ItemRef) {
+func (l *Library) add(it index.ItemRef) {
 	l.items = append(l.items, it)
 	l.byID[it.ID] = true
 	if it.URL != "" {
@@ -238,7 +242,7 @@ func (l *library) add(it index.ItemRef) {
 	}
 }
 
-func (l *library) resolve(names []string, def string) (ids []string, missing []string) {
+func (l *Library) resolve(names []string, def string) (ids []string, missing []string) {
 	for _, n := range names {
 		n = strings.TrimSpace(n)
 		if n == "" {
@@ -263,7 +267,7 @@ func (l *library) resolve(names []string, def string) (ids []string, missing []s
 }
 
 // captureCandidates are items whose body should be fetched now, oldest first.
-func (l *library) captureCandidates(now time.Time) []index.ItemRef {
+func (l *Library) captureCandidates(now time.Time) []index.ItemRef {
 	var out []index.ItemRef
 	for _, it := range l.items {
 		if it.URL == "" || (it.Type != "clip" && it.Type != "video") {
@@ -309,7 +313,7 @@ func loadConfig(root string) config {
 
 // ---- one inbox file ----
 
-func (o *Options) processOne(path string, lib *library, cfg config, res *Result) error {
+func (o *Options) processOne(path string, lib *Library, cfg config, res *Result) error {
 	e, err := inbox.Parse(path)
 	if err != nil {
 		if st, serr := os.Stat(path); serr == nil && o.now().Sub(st.ModTime()) < time.Minute {
@@ -370,6 +374,18 @@ func (o *Options) done(path string, now time.Time) error {
 }
 
 func (o *Options) merge(path string, e *inbox.Entry, colls []string, now time.Time) error {
+	return mergeItem(path, mergeSpec{colls: colls, tags: e.Tags, title: e.Title, note: e.Note}, now)
+}
+
+// mergeSpec is what is added to an item that already exists. Nothing a person wrote (the title, the
+// notes) is overwritten.
+type mergeSpec struct {
+	colls, tags []string
+	title, note string
+	x           *xSpec // an X post that is the same post as the item
+}
+
+func mergeItem(path string, m mergeSpec, now time.Time) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -379,20 +395,23 @@ func (o *Options) merge(path string, e *inbox.Entry, colls []string, now time.Ti
 		return err
 	}
 	changed := false
-	if nl, ok := unionList(d, "collections", colls); ok {
+	if nl, ok := unionList(d, "collections", m.colls); ok {
 		d.Set("collections", nl)
 		changed = true
 	}
-	if nl, ok := unionList(d, "tags", e.Tags); ok {
+	if nl, ok := unionList(d, "tags", m.tags); ok {
 		d.Set("tags", nl)
 		changed = true
 	}
-	if d.String("title") == "" && e.Title != "" {
-		d.Set("title", doc.Str(e.Title))
+	if d.String("title") == "" && m.title != "" {
+		d.Set("title", doc.Str(m.title))
 		changed = true
 	}
-	if n := strings.TrimSpace(e.Note); n != "" {
+	if n := strings.TrimSpace(m.note); n != "" {
 		d.Body = doc.AppendToSection(d.Body, "メモ", doc.Demote(n))
+		changed = true
+	}
+	if m.x != nil && m.x.mergeInto(d, now) {
 		changed = true
 	}
 	if !changed {
@@ -434,44 +453,75 @@ func (o *Options) create(e *inbox.Entry, key urlnorm.Result, colls []string, now
 	default:
 		typ = "clip"
 	}
-	jst := time.FixedZone("JST", 9*3600)
-	id := ulid.New(now)
 	title := strings.TrimSpace(e.Title)
 	if typ == "note" && title == "" {
 		title = firstLine(e.Note)
 	}
+	return createItem(o.Root, newItem{typ: typ, title: title, url: e.URL, key: key, colls: colls, tags: e.Tags, note: e.Note}, now)
+}
+
+// newItem is an item to be created: from an inbox file, or from an X post (x set).
+type newItem struct {
+	typ, title, url string
+	key             urlnorm.Result
+	colls, tags     []string
+	note            string
+	x               *xSpec
+}
+
+// createItem writes a new item file and returns its entry for the library lookups. It is the one
+// place that makes item files.
+func createItem(root string, n newItem, now time.Time) (index.ItemRef, error) {
+	typ, title := n.typ, n.title
+	jst := time.FixedZone("JST", 9*3600)
+	id := ulid.New(now)
 	d := doc.New()
 	d.Set("id", doc.Str(id))
 	d.Set("type", doc.Str(typ))
 	d.Set("title", doc.OptStr(title))
-	d.Set("url", doc.OptStr(e.URL))
+	d.Set("url", doc.OptStr(n.url))
 	site := ""
-	if u, err := url.Parse(e.URL); err == nil {
+	if u, err := url.Parse(n.url); err == nil {
 		site = strings.ToLower(u.Hostname())
 	}
 	d.Set("site", doc.OptStr(site))
-	d.Set("collections", doc.List(colls))
-	d.Set("tags", doc.List(cleanList(e.Tags)))
+	d.Set("collections", doc.List(n.colls))
+	d.Set("tags", doc.List(cleanList(n.tags)))
 	d.Set("status", doc.Str("inbox"))
 	d.Set("archived", doc.Null())
 	d.Set("created", doc.TS(doc.Stamp(now)))
 	d.Set("updated", doc.TS(doc.Stamp(now)))
-	d.Set("published", doc.Null())
-	d.Set("thumbnail", doc.Null())
-	if typ != "note" {
+	if n.x != nil {
+		d.Set("published", doc.TS(stampOrEmpty(n.x.m.CreatedAt)))
+		d.Set("thumbnail", doc.OptStr(n.x.m.Thumbnail()))
+	} else {
+		d.Set("published", doc.Null())
+		d.Set("thumbnail", doc.Null())
+	}
+	switch {
+	case n.x != nil:
+		d.Set("capture", doc.Map("state", doc.Str("done"), "at", doc.TS(doc.Stamp(now)), "error", doc.Null(), "attempts", doc.Int(0)))
+	case typ != "note":
 		d.Set("capture", doc.Map("state", doc.Str("pending"), "at", doc.Null(), "error", doc.Null(), "attempts", doc.Int(0)))
 	}
 	d.Set("related", doc.List(nil))
 	if typ == "video" {
-		d.Set("video", doc.Map("id", doc.Str(key.ID), "channel", doc.Null(), "channel_name", doc.Null(),
-			"duration", doc.Int(0), "shorts", doc.Bool(urlnorm.IsShortsURL(e.URL))))
+		d.Set("video", doc.Map("id", doc.Str(n.key.ID), "channel", doc.Null(), "channel_name", doc.Null(),
+			"duration", doc.Int(0), "shorts", doc.Bool(urlnorm.IsShortsURL(n.url))))
 		d.Set("watch", doc.Map("state", doc.Str("unwatched"), "at", doc.Null(), "by", doc.Null()))
+	}
+	if n.x != nil {
+		d.Set("x", n.x.node(now))
 	}
 	switch {
 	case typ == "note":
-		d.Body = strings.TrimSpace(e.Note) + "\n"
-	case strings.TrimSpace(e.Note) != "":
-		d.Body = "## メモ\n\n" + doc.Demote(strings.TrimSpace(e.Note)) + "\n"
+		d.Body = strings.TrimSpace(n.note) + "\n"
+	case strings.TrimSpace(n.note) != "":
+		d.Body = "## メモ\n\n" + doc.Demote(strings.TrimSpace(n.note)) + "\n"
+	}
+	if n.x != nil {
+		// the text from X is the "## 本文" section, after any "## メモ"
+		d.Body = doc.ReplaceManaged(d.Body, n.x.sections())
 	}
 	t := now.In(jst)
 	var rel string
@@ -486,11 +536,14 @@ func (o *Options) create(e *inbox.Entry, key urlnorm.Result, colls []string, now
 	if err != nil {
 		return index.ItemRef{}, err
 	}
-	if err := doc.WriteFileAtomic(filepath.Join(o.Root, rel), data); err != nil {
+	if err := doc.WriteFileAtomic(filepath.Join(root, rel), data); err != nil {
 		return index.ItemRef{}, err
 	}
-	ref := index.ItemRef{ID: id, Path: filepath.ToSlash(rel), Type: typ, URL: e.URL, Title: title}
-	if typ != "note" {
+	ref := index.ItemRef{ID: id, Path: filepath.ToSlash(rel), Type: typ, URL: n.url, Title: title}
+	switch {
+	case n.x != nil:
+		ref.CaptureState = "done"
+	case typ != "note":
 		ref.CaptureState = "pending"
 	}
 	return ref, nil

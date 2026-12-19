@@ -64,3 +64,21 @@ func TestReplaceManagedKeepsSectionsFreshLacks(t *testing.T) {
 		t.Fatalf("%s", got)
 	}
 }
+
+// 「## 要約」は人や別の道具が書く節。管理する節(本文・字幕)を書き直しても、消さず、順も変えない。
+func TestReplaceManagedKeepsASummarySectionAndTheOrder(t *testing.T) {
+	body := "## メモ\n\n自分のメモ\n\n## 要約\n\n下書きの要約\n\n## 本文\n\n古い本文\n"
+	got := ReplaceManaged(body, []Section{{Heading: "本文", Text: "新しい本文"}})
+	want := "## メモ\n\n自分のメモ\n\n## 要約\n\n下書きの要約\n\n## 本文\n\n新しい本文\n"
+	if got != want {
+		t.Errorf("%q", got)
+	}
+	// 本文がまだ無い資料でも、メモと要約のあとに本文が付く
+	got = ReplaceManaged("## メモ\n\nm\n\n## 要約\n\ns\n", []Section{{Heading: "本文", Text: "b"}})
+	if got != "## メモ\n\nm\n\n## 要約\n\ns\n\n## 本文\n\nb\n" {
+		t.Errorf("%q", got)
+	}
+	if managedHeadings["要約"] {
+		t.Error("要約は管理する節に入れない")
+	}
+}

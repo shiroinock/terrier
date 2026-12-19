@@ -1,0 +1,61 @@
+{
+  "data": [
+    {
+      "id": "1869000000000000001",
+      "text": "推論を速くする話 &amp; 小技 https://t.co/aaa111 https://t.co/bbb222 https://t.co/ccc333",
+      "author_id": "100",
+      "created_at": "2026-12-19T13:03:00.000Z",
+      "conversation_id": "1869000000000000001",
+      "lang": "ja",
+      "entities": {
+        "urls": [
+          {"url": "https://t.co/aaa111", "expanded_url": "https://example.com/post?a=1&b=2"},
+          {"url": "https://t.co/bbb222", "expanded_url": "https://x.com/other/status/1868000000000000002", "display_url": "x.com/other/status/1…"},
+          {"url": "https://t.co/ccc333", "expanded_url": "https://x.com/someone/status/1869000000000000001/photo/1", "media_key": "3_111"}
+        ]
+      },
+      "referenced_tweets": [{"type": "quoted", "id": "1868000000000000002"}],
+      "attachments": {"media_keys": ["3_111", "7_222"]}
+    },
+    {
+      "id": "1869000000000000003",
+      "text": "長い投稿の先頭だけ…",
+      "author_id": "100",
+      "created_at": "2026-12-18T01:00:00.000Z",
+      "conversation_id": "1868990000000000009",
+      "note_tweet": {
+        "text": "# 長い投稿\n\n## 見出しに見える行\n\n全文はここにある https://t.co/ddd444\n```\nコードの途中",
+        "entities": {"urls": [{"url": "https://t.co/ddd444", "expanded_url": "https://example.org/long"}]}
+      },
+      "referenced_tweets": [{"type": "replied_to", "id": "1868990000000000009"}]
+    },
+    {
+      "id": "1869000000000000004",
+      "text": "引用が読めない投稿 https://t.co/eee555",
+      "author_id": "999",
+      "entities": {"urls": [{"url": "https://t.co/eee555", "expanded_url": "https://x.com/gone/status/1860000000000000000"}]},
+      "referenced_tweets": [{"type": "quoted", "id": "1860000000000000000"}]
+    },
+    {"text": "id が無い"}
+  ],
+  "includes": {
+    "users": [
+      {"id": "100", "name": "某さん", "username": "someone"},
+      {"id": "200", "name": "別の人", "username": "other"}
+    ],
+    "tweets": [
+      {
+        "id": "1868000000000000002",
+        "text": "引用された投稿の全文\n\n2 行目 https://t.co/fff666",
+        "author_id": "200",
+        "created_at": "2026-12-17T15:30:00.000Z",
+        "entities": {"urls": [{"url": "https://t.co/fff666", "expanded_url": "https://example.net/q"}]}
+      }
+    ],
+    "media": [
+      {"media_key": "3_111", "type": "photo", "url": "https://pbs.example.com/media/sample1.jpg", "alt_text": "図 [1] の説明", "width": 800, "height": 600},
+      {"media_key": "7_222", "type": "video", "preview_image_url": "https://pbs.example.com/media/sample2_preview.jpg", "width": 1280, "height": 720}
+    ]
+  },
+  "meta": {"result_count": 4, "next_token": "tok"}
+}
