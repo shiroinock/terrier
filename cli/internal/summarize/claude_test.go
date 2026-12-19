@@ -158,11 +158,12 @@ func TestClaudeFailures(t *testing.T) {
 		t.Errorf("起動できない: %v", err)
 	}
 	t.Setenv("TERRIER_CLAUDE", "")
+	realPath := os.Getenv("PATH") // the fake script needs cat: not the same /usr/bin on every system
 	t.Setenv("PATH", t.TempDir())
 	if _, err := (&Claude{Dir: t.TempDir()}).Run(context.Background(), "p"); kindOf(err) != KindUnavailable {
 		t.Errorf("PATH に無い: %v", err)
 	}
-	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("PATH", realPath)
 	t.Setenv("TERRIER_CLAUDE", bin)
 	_ = os.Remove(filepath.Join(dir, "sleep"))
 	if a, err := (&Claude{Dir: t.TempDir()}).Run(context.Background(), "p"); err != nil || len(a.Points) != 5 {
