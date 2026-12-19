@@ -338,3 +338,38 @@ final class MarkdownBlocksTests: XCTestCase {
         XCTAssertEqual(MarkdownBlocks.parse("#タグ"), [.paragraph("#タグ")])
     }
 }
+
+final class SchemaExampleTests: XCTestCase {
+    /// schema/examples/ の見本(Go 側の試験が schema に照らしている)が、アプリの読み書きで壊れないこと。
+    private func example(_ name: String) throws -> String {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent("schema/examples/\(name)"), encoding: .utf8)
+    }
+
+    func testXPostExampleReads() throws {
+        let text = try example("x-post.md")
+        let f = try XCTUnwrap(MarkdownFile(parsing: text))
+        XCTAssertEqual(f.render(), text, "読んで書き戻しても 1 バイトも変わらない")
+        XCTAssertEqual(f.scalar("type"), "clip")
+        XCTAssertEqual(f.scalar("site"), "x.com")
+        XCTAssertEqual(f.nested("x", "id"), "1869000000000000000", "19 桁の id は文字列のまま")
+        XCTAssertEqual(f.nested("x", "username"), "someone")
+        XCTAssertEqual(f.nested("x", "source"), "api")
+        XCTAssertEqual(f.nested("x", "state"), "active")
+        XCTAssertNil(f.nested("x", "reply_to"))
+    }
+
+    func testEditingAnXPostKeepsTheXBlock() throws {
+        var f = try XCTUnwrap(MarkdownFile(parsing: try example("x-post.md")))
+        f.setList("tags", ["推論"])
+        f.setScalar("status", "archived")
+        f.body = f.body + "\n追記。\n"
+        let out = f.render()
+        XCTAssertTrue(out.contains("x:\n  id: \"1869000000000000000\"\n  author_id: \"123456\"\n"), "x の項目は触らない")
+        let again = try XCTUnwrap(MarkdownFile(parsing: out))
+        XCTAssertEqual(again.nested("x", "id"), "1869000000000000000")
+        XCTAssertEqual(again.scalar("status"), "archived")
+    }
+}

@@ -25,7 +25,7 @@ type Result struct {
 
 var (
 	ytID   = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
-	xID    = regexp.MustCompile(`^[0-9]{1,25}$`)
+	xID    = regexp.MustCompile(`^[0-9]{1,20}$`)
 	tracks = map[string]bool{"fbclid": true, "gclid": true, "dclid": true, "msclkid": true, "mc_cid": true,
 		"mc_eid": true, "igshid": true, "yclid": true, "_hsenc": true, "_hsmi": true, "ref_src": true}
 )
@@ -116,8 +116,19 @@ func xPostID(host string, u *url.URL) string {
 		return ""
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if len(parts) >= 3 && parts[1] == "status" && xID.MatchString(parts[2]) {
-		return parts[2]
+	// /<user>/status/<id>、/<user>/statuses/<id>、/i/status/<id>、/i/web/status(es)/<id>(後ろの /photo/1 などは見ない)
+	switch {
+	case len(parts) >= 3 && (parts[1] == "status" || parts[1] == "statuses"):
+		return matchXID(parts[2])
+	case len(parts) >= 4 && parts[0] == "i" && parts[1] == "web" && (parts[2] == "status" || parts[2] == "statuses"):
+		return matchXID(parts[3])
+	}
+	return ""
+}
+
+func matchXID(s string) string {
+	if xID.MatchString(s) {
+		return s
 	}
 	return ""
 }

@@ -50,6 +50,23 @@
         "by": { "enum": ["app", "nou", null] }
       }
     },
+    "x": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[0-9]{1,20}$" },
+        "author_id": { "type": ["string", "null"] },
+        "username": { "type": ["string", "null"] },
+        "name": { "type": ["string", "null"] },
+        "conversation_id": { "type": ["string", "null"] },
+        "quoted": { "type": ["string", "null"] },
+        "reply_to": { "type": ["string", "null"] },
+        "bookmarked": { "$ref": "#/$defs/timestampOrNull" },
+        "source": { "enum": ["api", "oembed", "share"] },
+        "state": { "enum": ["active", "removed", "unavailable"] },
+        "checked": { "$ref": "#/$defs/timestampOrNull" }
+      }
+    },
     "nou_id": { "type": "string" },
     "nou_updated": { "$ref": "#/$defs/timestamp" },
     "nou_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
