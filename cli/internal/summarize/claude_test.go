@@ -180,3 +180,20 @@ func TestRealClaudeOnce(t *testing.T) {
 		t.Fatalf("%+v %v", a, err)
 	}
 }
+
+// claude が終わったあとも、残した子がパイプを持ち続けるとき(ErrWaitDelay)は、出た答えを読む。
+func TestAChildHoldingThePipeDoesNotHideTheAnswer(t *testing.T) {
+	old := waitDelay
+	waitDelay = 200 * time.Millisecond
+	defer func() { waitDelay = old }()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude")
+	script := "#!/bin/sh\ncat > /dev/null\nprintf '%s' '{\"is_error\":false,\"structured_output\":{\"points\":[\"要点\"]}}'\nsleep 5 &\nexit 0\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a, err := (&Claude{Bin: bin, Dir: dir}).Run(context.Background(), "p")
+	if err != nil || len(a.Points) != 1 {
+		t.Fatalf("%+v %v", a, err)
+	}
+}

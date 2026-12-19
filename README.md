@@ -118,7 +118,7 @@ ingest の launchd は **1 台の Mac だけ**で有効にする(ロックは Ma
 X の投稿(`x:` のある資料)に、あとで投稿が読めなくなっても中身を思い出せるよう、`claude` で日本語の箇条書き(3〜5 点)の下書きを付ける。X の API は呼ばない(材料は資料の `## 本文` と `## メモ`、`x:` の投稿者から読む)。
 
 ```sh
-terrier summarize                 # 下書きの無い資料を新しい順に、1 回 10 件まで
+terrier summarize                 # 下書きの無い資料を新しい順に、1 回 10 件まで(--limit で変えられる)
 terrier summarize --limit 3 --dry-run   # 作らずに、対象の id を出す
 terrier summarize <id>            # 1 件を作る(失敗の数えに関わらず。下書きなら作り直す)
 ```

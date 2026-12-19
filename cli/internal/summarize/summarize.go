@@ -1,6 +1,7 @@
 package summarize
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -222,6 +223,7 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 		return res, nil
 	}
 	unusable := 0
+	upd := map[string]*failure{} // what this run changed: nil is a failure that was cleared
 	for _, it := range todo {
 		if ctx.Err() != nil {
 			break
@@ -230,12 +232,15 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 		switch {
 		case err == nil && wrote:
 			res.Written++
-			delete(st.Failures, it.id)
+			upd[it.id] = nil
 			unusable = 0
 		case err == nil:
 			res.Skipped++ // the file changed while the model worked: nothing is written, nothing counted as a failure
 		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
 			// the run was cancelled while the model worked: nothing failed
+		case errors.Is(err, errLockBusy):
+			res.Skipped++ // ingest kept the lock: tried again next time, not counted as a failure
+			o.logf("要約 %s: ロックが空かない。次の回に回す", it.id)
 		default:
 			f := st.Failures[it.id]
 			kind := "write" // not the model: the item could not be read or written (an empty body, a lock timeout)
@@ -251,6 +256,7 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 				f.Count++
 				f.Last, f.Kind = doc.Stamp(now), kind
 				st.Failures[it.id] = f
+				upd[it.id] = &f
 			}
 			telemetry.Logger().WarnContext(ctx, "summary failed", "item.id", it.id, "kind", kind, "attempt", f.Count)
 			o.logf("要約 %s: %s", it.id, kind)
@@ -267,25 +273,35 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 			break
 		}
 	}
-	_ = o.saveState(st)
-	given := 0
-	for _, f := range st.Failures {
-		if f.Count >= maxFailures {
-			given++
-		}
-	}
+	// The state file and the manifest are read, changed and written back: under the library lock, and
+	// only with what this run changed (another run may have recorded failures meanwhile; an index
+	// published by ingest in between must not be replaced by the older one).
 	stat := Status{LastRun: doc.Stamp(now), Written: res.Written, Failed: res.Failed, Waiting: max(res.Candidates-res.Written, 0),
-		GivenUp: given, LastError: res.LastError, AbortedRun: res.Aborted, Reconciled: res.Reconciled}
+		LastError: res.LastError, AbortedRun: res.Aborted, Reconciled: res.Reconciled}
 	if res.LastError != "" {
 		stat.LastErrorAt = doc.Stamp(now)
 	}
-	// the manifest is read, changed and written back: under the library lock, so that an index
-	// published by ingest in between is not replaced by the older one
 	if unlock, err := o.lock(); err != nil {
-		o.logf("manifest に書けない: %v", err)
+		o.logf("状態を書けない: %v", err)
 	} else {
-		if err := index.WriteSummarizeStatus(o.Root, stat); err != nil {
-			o.logf("manifest に書けない: %v", err)
+		cur := o.loadState()
+		for id, f := range upd {
+			if f == nil {
+				delete(cur.Failures, id)
+			} else {
+				cur.Failures[id] = *f
+			}
+		}
+		_ = o.saveState(cur)
+		for _, f := range cur.Failures {
+			if f.Count >= maxFailures {
+				stat.GivenUp++
+			}
+		}
+		if o.Only == "" { // one item by hand says nothing about the backlog
+			if err := index.WriteSummarizeStatus(o.Root, stat); err != nil {
+				o.logf("manifest に書けない: %v", err)
+			}
 		}
 		unlock()
 	}
@@ -314,6 +330,9 @@ func findOne(root, id string) (item, error) {
 	return item{}, fmt.Errorf("%s のファイルが複数ある(衝突コピー?): terrier check で確かめる", id)
 }
 
+// errLockBusy: the library lock stayed taken (ingest runs long). It says nothing about the item.
+var errLockBusy = errors.New("ライブラリのロックが空かない")
+
 // lock takes the library lock, waiting a little: a model call is long, the lock is held only to write.
 func (o *Options) lock() (func(), error) {
 	deadline := time.Now().Add(o.LockWait)
@@ -323,18 +342,34 @@ func (o *Options) lock() (func(), error) {
 			return unlock, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, err
+			return nil, fmt.Errorf("%w: %v", errLockBusy, err)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 }
 
 func readDoc(path string) (*doc.Doc, error) {
+	d, _, err := readDocBytes(path)
+	return d, err
+}
+
+func readDocBytes(path string) (*doc.Doc, []byte, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return doc.Parse(b)
+	d, err := doc.Parse(b)
+	return d, b, err
+}
+
+// writeDocIfSame writes d only when the file is still what was read: the app saves items too, with its
+// own coordination, so the file is looked at once more right before it is replaced. It reports
+// whether it wrote.
+func writeDocIfSame(path string, was []byte, d *doc.Doc) (bool, error) {
+	if cur, err := os.ReadFile(path); err != nil || !bytes.Equal(cur, was) {
+		return false, err
+	}
+	return true, writeDoc(path, d)
 }
 
 func writeDoc(path string, d *doc.Doc) error {
@@ -352,7 +387,7 @@ func (o *Options) reconcileOne(it item, now time.Time) (bool, error) {
 		return false, err
 	}
 	defer unlock()
-	d, err := readDoc(it.path) // read again inside the lock
+	d, was, err := readDocBytes(it.path) // read again inside the lock
 	if err != nil {
 		return false, err
 	}
@@ -360,7 +395,7 @@ func (o *Options) reconcileOne(it item, now time.Time) (bool, error) {
 		return false, nil
 	}
 	d.Set("updated", doc.TS(doc.Stamp(now)))
-	return true, writeDoc(it.path, d)
+	return writeDocIfSame(it.path, was, d)
 }
 
 // checkOnly refuses an item that must not get a draft by its id: not an X post, or the person's own
@@ -403,7 +438,7 @@ func (o *Options) makeOne(ctx context.Context, it item) (bool, error) {
 		return false, err
 	}
 	defer unlock()
-	d, err = readDoc(it.path) // the person may have edited the file while the model worked
+	d, was, err := readDocBytes(it.path) // the person may have edited the file while the model worked
 	if err != nil {
 		return false, err
 	}
@@ -425,7 +460,7 @@ func (o *Options) makeOne(ctx context.Context, it item) (bool, error) {
 	d.Set("summary", doc.Map("state", doc.Str(StateDraft), "by", doc.Str("claude"), "model", doc.Str(ans.Model),
 		"at", doc.TS(doc.Stamp(now)), "hash", doc.Str(Hash(text))))
 	d.Set("updated", doc.TS(doc.Stamp(now)))
-	if err := writeDoc(it.path, d); err != nil {
+	if ok, err := writeDocIfSame(it.path, was, d); err != nil || !ok {
 		return false, err
 	}
 	telemetry.Logger().DebugContext(ctx, "summary draft written", "item.id", it.id, "points", len(ans.Points))

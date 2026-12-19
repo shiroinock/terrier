@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/shiroinock/terrier/cli/internal/doc"
+	"github.com/shiroinock/terrier/cli/internal/ingest"
 	"github.com/shiroinock/terrier/cli/internal/testutil"
 )
 
@@ -407,5 +408,53 @@ func TestAHandWrittenSummarySectionIsNeverReplaced(t *testing.T) {
 	}
 	if got, _ := doc.SectionText(f.read(p).Body, "要約"); !strings.Contains(got, "自分で書いた") {
 		t.Errorf("%q", got)
+	}
+}
+
+// ingest が長くロックを持っていても、答えを捨てるだけで、資料の失敗には数えない。
+func TestALockThatStaysTakenIsNotAnItemFailure(t *testing.T) {
+	f := newFixture(t)
+	f.item(1, nil)
+	var release func()
+	r := &fakeRunner{answer: func(int, string) (*Answer, error) {
+		var err error
+		if release, err = ingest.Lock(f.cache); err != nil {
+			t.Error(err)
+		}
+		return &Answer{Points: []string{"要点"}, Model: "m"}, nil
+	}}
+	o := f.opts(r)
+	o.LockWait = 300 * time.Millisecond
+	res, err := Run(context.Background(), o)
+	if release != nil {
+		release()
+	}
+	if err != nil || res.Written != 0 || res.Failed != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if st := o.loadState(); len(st.Failures) != 0 {
+		t.Errorf("ロックの待ち切れを失敗に数えた: %v", st.Failures)
+	}
+}
+
+// 別の実行が控えた失敗は、この実行の保存で消えない。
+func TestAnotherRunsFailuresSurviveTheSave(t *testing.T) {
+	f := newFixture(t)
+	f.item(1, nil)
+	o := f.opts(nil)
+	r := &fakeRunner{answer: func(int, string) (*Answer, error) {
+		other := o.loadState()
+		other.Failures[ulid(9)] = failure{Count: 2, Last: doc.Stamp(f.now), Kind: "timeout"}
+		if err := o.saveState(other); err != nil {
+			t.Error(err)
+		}
+		return &Answer{Points: []string{"要点"}, Model: "m"}, nil
+	}}
+	o.Runner = r
+	if res, err := Run(context.Background(), o); err != nil || res.Written != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if st := o.loadState(); st.Failures[ulid(9)].Count != 2 {
+		t.Errorf("別の実行の失敗が消えた: %v", st.Failures)
 	}
 }

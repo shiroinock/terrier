@@ -30,7 +30,7 @@ const usage = `terrier — 資料の置き場の CLI
   terrier index build [--root DIR] [--full]     索引(library.sqlite・fulltext.sqlite・manifest.json)を作る
   terrier ingest [--root DIR]                   受付箱を資料にし、本文を取り、索引を出す
   terrier capture ID [--root DIR]               1 件の本文を取り直す
-  terrier summarize [ID] [--root DIR] [--limit N] [--dry-run]   X の投稿の要約の下書きを claude で作る(1 回 10 件まで)
+  terrier summarize [ID] [--root DIR] [--limit N] [--dry-run]   X の投稿の要約の下書きを claude で作る(1 回 10 件まで。--limit で変えられる)
   terrier check [--root DIR]                    衝突コピー・壊れた frontmatter・iCloud から落ちていないものを数える
   terrier inbox add URL [--note TEXT] [--title T] [--collection C]... [--tag T]... [--root DIR]
   terrier launchd plist --bin PATH --log FILE [--root DIR] [--path PATH] [--job ingest|summarize] [--claude PATH]   launchd の plist を出す(読み込みはしない)
@@ -428,6 +428,9 @@ func runLaunchd(args []string) error {
 	claude := fs.String("claude", "", "summarize: claude の絶対パス(TERRIER_CLAUDE に入れる。空なら PATH から探す)")
 	if _, err := parse(fs, args[1:], 0); err != nil {
 		return err
+	}
+	if *claude != "" && *job != "summarize" {
+		return errors.New("--claude は --job summarize のときだけ使える")
 	}
 	r, err := config.Root(*root)
 	if err != nil {

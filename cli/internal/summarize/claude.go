@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"sort"
@@ -13,6 +14,9 @@ import (
 	"time"
 	"unicode/utf8"
 )
+
+// waitDelay is how long claude's pipes are read after it exited (a child it left behind may hold them).
+var waitDelay = 5 * time.Second
 
 // Kind of a failure of the model call.
 type Kind string
@@ -109,7 +113,7 @@ func (c *Claude) Run(ctx context.Context, prompt string) (*Answer, error) {
 	var out, errb bytes.Buffer
 	cmd.Stdout = &limited{b: &out, max: 4 << 20}
 	cmd.Stderr = &limited{b: &errb, max: 64 << 10}
-	cmd.WaitDelay = 5 * time.Second
+	cmd.WaitDelay = waitDelay
 	runErr := cmd.Run()
 	if cctx.Err() == context.DeadlineExceeded {
 		return nil, &Error{KindTimeout, fmt.Errorf("%v たっても終わらない", timeout)}
@@ -117,11 +121,20 @@ func (c *Claude) Run(ctx context.Context, prompt string) (*Answer, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	var ee *exec.ExitError
+	var xe *exec.Error
+	var pe *fs.PathError
+	switch {
+	case runErr == nil, errors.Is(runErr, exec.ErrWaitDelay):
+		// ErrWaitDelay: claude exited, but a child it left behind holds the pipe. What it printed is read.
+		runErr = nil
+	case errors.As(runErr, &ee):
+	case errors.As(runErr, &xe), errors.As(runErr, &pe): // not found, not executable: it never started
+		return nil, &Error{KindUnavailable, runErr}
+	default:
+		return nil, &Error{KindFailed, runErr}
+	}
 	if runErr != nil {
-		var ee *exec.ExitError
-		if !errors.As(runErr, &ee) {
-			return nil, &Error{KindUnavailable, runErr}
-		}
 		// claude reports its own errors as JSON on standard output when it can
 		if _, perr := parseOutput(out.Bytes()); perr != nil {
 			if e, ok := perr.(*Error); ok && (e.Kind == KindLogin || e.Kind == KindFailed) {
