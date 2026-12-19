@@ -309,3 +309,19 @@ func TestPutXLeavesAReSharedItemOfATombstoneAlone(t *testing.T) {
 		t.Errorf("墓標を付け替えた: %+v", ent)
 	}
 }
+
+// 人が題に URL を入れていても、題は書き換えない(空のときだけ補う)。
+func TestPutXKeepsATitleThatIsTheURL(t *testing.T) {
+	e := setup(t)
+	o := &Options{Root: e.root}
+	shared := "https://x.com/someone/status/" + postA
+	key, _ := urlnorm.Normalize(shared)
+	ref, _ := o.create(&inbox.Entry{URL: shared, Title: shared}, key, nil, e.now)
+	seen, _ := xseen.Load(e.root)
+	if _, _, err := PutX(e.xopts(), e.library(t), seen, materials(t)[postA]); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := readItem(t, e.root, ref.Path); d.String("title") != shared {
+		t.Errorf("題を書き換えた: %s", d.String("title"))
+	}
+}

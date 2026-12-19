@@ -59,12 +59,13 @@ func TestRoundTripTombstoneAndUnknownLines(t *testing.T) {
 	want := "# 控え\nabc\tx\ty\n" +
 		"1869000000000000001\t2026-12-21T09:20:11+09:00\t01jfa2n4w8k3m5q7r9s1t2v6xz\n" +
 		"1869000000000000002\t2026-12-21T09:20:12+09:00\tn2\n" +
-		"1869000000000000003\t2026-12-22T09:00:00+09:00\t\n"
+		"1869000000000000003\t2026-12-22T09:00:00+09:00\t\n" +
+		"1869000000000000001\t2030-01-01T00:00:00+09:00\tother\n" // 重複の行は、あとに残す(先の行が勝つまま)
 	if string(b) != want {
 		t.Errorf("書き戻し:\n%s\n--- want\n%s", b, want)
 	}
 	again, _ := Load(root)
-	if strings.Count(string(b), "\n") != 5 || again.Len() != 3 {
+	if strings.Count(string(b), "\n") != 6 || again.Len() != 3 {
 		t.Errorf("読み直し: %d", again.Len())
 	}
 }

@@ -32,6 +32,7 @@ type Set struct {
 	byID    map[string]*Entry
 	order   []string // post ids, as in the file
 	extra   []string // lines that are not entries (comments, lines of a newer format)
+	dups    []string // second lines of a post id (a conflicted copy); written after the entries, so the first still wins
 	Skipped int      // lines that could not be understood when loading (kept in extra)
 }
 
@@ -68,7 +69,9 @@ func Load(root string) (*Set, error) {
 			continue
 		}
 		if _, dup := s.byID[f[0]]; dup {
-			continue // the first line wins
+			// the first line wins; the other is kept as it is (a conflicted copy may carry state)
+			s.dups = append(s.dups, line)
+			continue
 		}
 		e := &Entry{PostID: f[0], At: f[1]}
 		if len(f) >= 3 {
@@ -130,7 +133,7 @@ func (s *Set) Entries() []Entry {
 // Save writes the file back atomically. Nothing is written when the set is empty and the file is
 // not there.
 func (s *Set) Save() error {
-	if len(s.order) == 0 && len(s.extra) == 0 {
+	if len(s.order) == 0 && len(s.extra) == 0 && len(s.dups) == 0 {
 		if _, err := os.Stat(s.path); err != nil {
 			return nil
 		}
@@ -144,6 +147,9 @@ func (s *Set) Save() error {
 	for _, id := range s.order {
 		e := s.byID[id]
 		b.WriteString(e.PostID + "\t" + e.At + "\t" + e.ItemID + "\n")
+	}
+	for _, l := range s.dups {
+		b.WriteString(l + "\n")
 	}
 	return doc.WriteFileAtomic(s.path, []byte(b.String()))
 }

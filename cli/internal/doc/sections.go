@@ -25,22 +25,71 @@ func Demote(text string) string { return demote(text) }
 // mistaken for the section headings of the file; fenced code is left alone.
 func demote(text string) string {
 	var out []string
-	fence := false
+	var f fence
 	for _, l := range strings.Split(text, "\n") {
-		t := strings.TrimSpace(l)
-		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			fence = !fence
-		}
-		if !fence && h12.MatchString(l) {
+		wasOpen := f.open()
+		f.feed(l)
+		if !wasOpen && !f.open() && h12.MatchString(l) {
 			// an indented "## x" is a heading to Markdown too: the indent goes, so "####" starts the line
 			l = "##" + strings.TrimLeft(l, " ")
 		}
 		out = append(out, l)
 	}
-	if fence {
-		out = append(out, "```") // close a fence the captured text left open
+	if f.open() {
+		out = append(out, f.closer()) // close a fence the captured text left open
 	}
 	return strings.Join(out, "\n")
+}
+
+// CloseFence closes a code fence that text leaves open (with the same marker), so what is written
+// after it is not taken as code.
+func CloseFence(text string) string {
+	var f fence
+	for _, l := range strings.Split(text, "\n") {
+		f.feed(l)
+	}
+	if f.open() {
+		return text + "\n" + f.closer()
+	}
+	return text
+}
+
+// fence follows the code fences of a text the way CommonMark reads them: a fence opens with three or
+// more backticks or tildes (a backtick line must not hold another backtick: that is inline code), and
+// closes with the same character, at least as long, and nothing else on the line.
+type fence struct {
+	ch byte
+	n  int
+}
+
+func (f fence) open() bool { return f.n > 0 }
+
+func (f fence) closer() string { return strings.Repeat(string(f.ch), f.n) }
+
+func (f *fence) feed(line string) {
+	t := strings.TrimLeft(line, " ")
+	if len(line)-len(t) > 3 || len(t) < 3 || (t[0] != '`' && t[0] != '~') {
+		return
+	}
+	ch := t[0]
+	n := 0
+	for n < len(t) && t[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return
+	}
+	rest := t[n:]
+	if f.n > 0 {
+		if ch == f.ch && n >= f.n && strings.TrimSpace(rest) == "" {
+			*f = fence{}
+		}
+		return
+	}
+	if ch == '`' && strings.Contains(rest, "`") {
+		return
+	}
+	*f = fence{ch: ch, n: n}
 }
 
 // split cuts a body at lines that start with "## ".
@@ -57,13 +106,11 @@ func split(body string) (pre string, secs []Section) {
 		}
 		buf = nil
 	}
-	fence := false
+	var f fence
 	for _, l := range lines {
-		t := strings.TrimSpace(l)
-		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			fence = !fence
-		}
-		if !fence && strings.HasPrefix(l, "## ") {
+		wasOpen := f.open()
+		f.feed(l)
+		if !wasOpen && !f.open() && strings.HasPrefix(l, "## ") {
 			flush()
 			cur = &Section{Heading: strings.TrimSpace(l[3:])}
 			continue

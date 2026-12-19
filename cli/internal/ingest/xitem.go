@@ -77,7 +77,7 @@ func (x *xSpec) mergeInto(d *doc.Doc, now time.Time) bool {
 	if captureDone(d) {
 		return changed
 	}
-	if t := d.String("title"); t == "" || t == d.String("url") {
+	if d.String("title") == "" {
 		d.Set("title", doc.Str(x.m.Title()))
 	}
 	if d.String("published") == "" && !x.m.CreatedAt.IsZero() {
@@ -142,7 +142,8 @@ func PutX(o XOptions, lib *Library, seen *xseen.Set, m *xpost.Material) (XOutcom
 	}
 	spec := &xSpec{m: m, source: o.Source, bookmarked: o.Bookmarked}
 	if ex, ok := lib.byKey["x:"+m.ID]; ok {
-		if e, had := seen.Get(m.ID); had && (e.ItemID == ex.ID || e.ItemID == "") {
+		// a stale id (its item is gone) is a tombstone too, as ReconcileSeen would have made it
+		if e, had := seen.Get(m.ID); had && (e.ItemID == ex.ID || e.ItemID == "" || (!lib.byID[e.ItemID] && lib.unreadable == 0)) {
 			// already taken in; or the item was deleted (a tombstone) and the post was shared again by
 			// hand: that item is the person's own, and the sync leaves it alone
 			return XSkipped, ex.ID, nil

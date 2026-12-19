@@ -4,6 +4,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/shiroinock/terrier/cli/internal/doc"
 )
 
 func load(t *testing.T, name string) *Response {
@@ -146,7 +148,7 @@ func TestOpenFenceDoesNotSwallowTheRestOfTheBody(t *testing.T) {
 	if !strings.Contains(body, "> 途中\n> ~~~\n>\n> https://x.com/q/status/2") {
 		t.Errorf("%s", body)
 	}
-	if got := closeFence("```\na\n```\n~~~\nb\n~~~"); got != "```\na\n```\n~~~\nb\n~~~" {
+	if got := doc.CloseFence("```\na\n```\n~~~\nb\n~~~"); got != "```\na\n```\n~~~\nb\n~~~" {
 		t.Errorf("閉じた囲みに足した: %q", got)
 	}
 }

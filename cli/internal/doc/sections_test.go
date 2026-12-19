@@ -93,3 +93,24 @@ func TestDemoteIndentedHeadings(t *testing.T) {
 		t.Errorf("節が増えた: %v", secs)
 	}
 }
+
+func TestFencesFollowMarkerAndLength(t *testing.T) {
+	// 4 本の囲みの中の 3 本の囲みと「## 本文」は、コードの一部
+	body := "## メモ\n\n````md\n```\ncode\n```\n## 本文\n````\n\n## 続き\n\nx\n"
+	if _, secs := split(body); len(secs) != 2 || secs[0].Heading != "メモ" || secs[1].Heading != "続き" {
+		t.Errorf("%+v", secs)
+	}
+	// 同じ文字でないと閉じない・1 行の ``` は囲みではない
+	if got := CloseFence("a\n~~~\n```\nb"); got != "a\n~~~\n```\nb\n~~~" {
+		t.Errorf("%q", got)
+	}
+	if got := CloseFence("ここは ```ls``` です\n```ls -la``` のように"); strings.Contains(got, "\n```\n") || got != "ここは ```ls``` です\n```ls -la``` のように" {
+		t.Errorf("インラインのコードを囲みと読んだ: %q", got)
+	}
+	if got := CloseFence("```\nx\n````"); got != "```\nx\n````" {
+		t.Errorf("長い囲みで閉じられる: %q", got)
+	}
+	if got := demote("~~~\n# a"); got != "~~~\n# a\n~~~" {
+		t.Errorf("%q", got)
+	}
+}
