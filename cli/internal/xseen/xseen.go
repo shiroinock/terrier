@@ -7,8 +7,6 @@
 package xseen
 
 import (
-	"bufio"
-	"bytes"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -51,10 +49,8 @@ func Load(root string) (*Set, error) {
 		}
 		return nil, err
 	}
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	for sc.Scan() {
-		line := strings.TrimRight(sc.Text(), "\r")
+	for _, raw := range strings.Split(string(b), "\n") {
+		line := strings.TrimRight(raw, "\r")
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
@@ -79,9 +75,6 @@ func Load(root string) (*Set, error) {
 		}
 		s.byID[f[0]] = e
 		s.order = append(s.order, f[0])
-	}
-	if err := sc.Err(); err != nil {
-		return nil, err // a half-read set must not be saved over the file
 	}
 	return s, nil
 }

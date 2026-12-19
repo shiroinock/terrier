@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Section is "## <Heading>\n\n<Text>" in a body.
@@ -16,7 +17,8 @@ var jst = time.FixedZone("JST", 9*3600)
 // Stamp formats t as ISO 8601 in +09:00, the way every frontmatter date is written.
 func Stamp(t time.Time) string { return t.In(jst).Format("2006-01-02T15:04:05-07:00") }
 
-var h12 = regexp.MustCompile(`^\s*#{1,2}(\s|$)`)
+// the indent is any space, as the app trims it (it also drops U+3000 and no-break spaces)
+var h12 = regexp.MustCompile(`^[\p{Zs}\t]*#{1,2}([\p{Zs}\t]|$)`)
 
 // Demote is demote for text typed by a person (inbox notes).
 func Demote(text string) string { return demote(text) }
@@ -31,7 +33,7 @@ func demote(text string) string {
 		f.feed(l)
 		if !wasOpen && !f.open() && h12.MatchString(l) {
 			// the app shows an indented "## x" as a heading too: the indent goes, so "####" starts the line
-			l = "##" + strings.TrimLeft(l, " \t")
+			l = "##" + strings.TrimLeftFunc(l, unicode.IsSpace)
 		}
 		out = append(out, l)
 	}

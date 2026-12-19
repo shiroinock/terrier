@@ -129,7 +129,7 @@ var postIDForm = regexp.MustCompile(`^[0-9]{1,20}$`)
 // PutX writes one X post into the library: a new item, or an addition to the item that already is
 // this post (found by its post id, whatever form its URL has). A post that is in seen but has no item
 // any more (the item was deleted) is not taken in again. seen is updated; the caller saves it.
-// It returns the id of the item.
+// It returns the id of the item. Check err before the outcome: with an error the outcome is XSkipped.
 func PutX(o XOptions, lib *Library, seen *xseen.Set, m *xpost.Material) (XOutcome, string, error) {
 	if m == nil || !postIDForm.MatchString(m.ID) {
 		return XSkipped, "", fmt.Errorf("投稿の id が数字でない")

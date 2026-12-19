@@ -190,3 +190,12 @@ func TestQuotedDisplayNameCannotMakeALink(t *testing.T) {
 		t.Errorf("%s", got)
 	}
 }
+
+func TestAddressesWrittenInAreNotRewrittenAgain(t *testing.T) {
+	got := tweetText(Tweet{ID: "1", Text: "a https://t.co/1 b https://t.co/2", Entities: Entities{URLs: []URLEntity{
+		{URL: "https://t.co/1", ExpandedURL: "https://example.com/?next=https://t.co/2"},
+		{URL: "https://t.co/2", ExpandedURL: "https://example.org/"}}}}, "1", "")
+	if got != "a https://example.com/?next=https://t.co/2 b https://example.org/" {
+		t.Errorf("%q", got)
+	}
+}

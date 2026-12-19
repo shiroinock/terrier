@@ -293,6 +293,8 @@ func tweetText(t Tweet, selfID, quotedID string) string {
 	// the API escapes & < > in the text; undo that first, so that the addresses written in below
 	// (which may hold "&copy=2" and the like) are not decoded a second time
 	text = html.UnescapeString(text)
+	// one pass over the text: an address written in is never looked at again
+	var pairs []string
 	for _, e := range ents {
 		if e.URL == "" {
 			continue
@@ -304,7 +306,10 @@ func tweetText(t Tweet, selfID, quotedID string) string {
 		if e.MediaKey != "" || pointsAt(e.ExpandedURL, selfID, quotedID) {
 			repl = ""
 		}
-		text = strings.ReplaceAll(text, e.URL, repl)
+		pairs = append(pairs, e.URL, repl)
+	}
+	if len(pairs) > 0 {
+		text = strings.NewReplacer(pairs...).Replace(text)
 	}
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	for i, l := range lines {

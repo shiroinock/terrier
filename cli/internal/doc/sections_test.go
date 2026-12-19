@@ -3,6 +3,7 @@ package doc
 import (
 	"strings"
 	"testing"
+	"unicode"
 )
 
 func TestReplaceManaged(t *testing.T) {
@@ -115,5 +116,15 @@ func TestFencesFollowTheAppsReader(t *testing.T) {
 	body := "## メモ\n\n```md\n## 本文\n```\n\n## 続き\n\nx\n"
 	if _, secs := split(body); len(secs) != 2 {
 		t.Errorf("%+v", secs)
+	}
+}
+
+func TestDemoteHeadingsIndentedWithWideSpaces(t *testing.T) {
+	got := demote("文\n\n\u3000## 要約\n\u00a0# 見出し\n\u3000\u3000##\u3000x")
+	for _, l := range strings.Split(got, "\n") {
+		// アプリは前後の空白(全角・NBSP を含む)を取ってから、# 1〜2 個と半角空白の行を見出しにする
+		if t2 := strings.TrimFunc(l, unicode.IsSpace); strings.HasPrefix(t2, "# ") || strings.HasPrefix(t2, "## ") {
+			t.Errorf("1〜2 段の見出しが残った: %q in %q", l, got)
+		}
 	}
 }
