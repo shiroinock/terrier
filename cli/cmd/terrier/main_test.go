@@ -109,6 +109,19 @@ func TestIngestCommands(t *testing.T) {
 	}
 }
 
+// 手元の TERRIER_X_TOKEN_STORE は x-sync の plist にだけ写る。間違った値が ingest の plist を壊さない。
+func TestTokenStoreEnvOnlyReachesTheXJob(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TERRIER_X_TOKEN_STORE", "File")
+	base := []string{"launchd", "plist", "--root", root, "--bin", "/bin/terrier", "--log", "/tmp/x.log"}
+	if err := run(append(append([]string{}, base...), "--job", "ingest")); err != nil {
+		t.Errorf("ingest の plist が環境変数で壊れた: %v", err)
+	}
+	if err := run(append(append([]string{}, base...), "--job", "x-sync")); err == nil {
+		t.Error("x-sync に不正な環境変数が通った")
+	}
+}
+
 // terrier summarize を、偽の claude(TERRIER_CLAUDE)で通す。本物の claude にも X にも出ない。
 func TestSummarizeCommandWithAFakeClaude(t *testing.T) {
 	tmp := t.TempDir()

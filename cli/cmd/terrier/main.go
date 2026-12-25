@@ -440,6 +440,12 @@ func runLaunchd(args []string) error {
 	if *claude != "" && *job != "summarize" {
 		return errors.New("--claude は --job summarize のときだけ使える")
 	}
+	// The token store only matters to the X job: a shell value is not copied into the other jobs' plists.
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "token-store" })
+	if *job != launchd.JobXSync && !given {
+		*tokenStore = ""
+	}
 	r, err := config.Root(*root)
 	if err != nil {
 		return err
