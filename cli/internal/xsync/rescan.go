@@ -561,7 +561,11 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 		if !o.DryRun {
 			rs.Phase = phaseHeld
 		}
-		res.Warnings = append(res.Warnings, fmt.Sprintf("X が「無い・読めない」と答えた投稿が %d 件あり、一度に消してよい数(%d 件)を超えたので、何も消さずに止めた。terrier x rescan --dry-run で対象を見て、よければ --max-gone %d を付けて流し直す", nGone, res.Limit, nGone))
+		if o.DryRun {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("X が「無い・読めない」と答えた投稿が %d 件あり、一度に消してよい数(%d 件)を超えている。このまま流すと何も消さずに止まる。対象を見て、よければ --max-gone %d を付けて流す", nGone, res.Limit, nGone))
+		} else {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("X が「無い・読めない」と答えた投稿が %d 件あり、一度に消してよい数(%d 件)を超えたので、何も消さずに止めた。terrier x rescan --dry-run で対象を見て、よければ --max-gone %d を付けて流し直す", nGone, res.Limit, nGone))
+		}
 		if !o.DryRun && !wasHeld && o.Notify != nil {
 			o.Notify("X の見回りで、消えた投稿が多すぎたので何も消さずに止めた。terrier x rescan --dry-run で確かめてください")
 		}

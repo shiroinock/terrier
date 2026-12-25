@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -293,7 +294,11 @@ func runXPurge(args []string) error {
 	for _, id := range res.Quoting {
 		fmt.Printf("引用か返信: 資料 %s はこの投稿を引用している(その本文の引用部分は消えない。その資料の投稿も消すなら、その投稿も purge する)\n", id)
 	}
-	fmt.Printf("%d 件の資料(消した %d)。URL・メモ・タグ・コレクションは残してある\n", len(res.Items), changed)
+	if *dry {
+		fmt.Printf("%d 件の資料が対象(--dry-run: 何も変えていない)。URL・メモ・タグ・コレクションは残る\n", len(res.Items))
+	} else {
+		fmt.Printf("%d 件の資料(消した %d)。URL・メモ・タグ・コレクションは残してある\n", len(res.Items), changed)
+	}
 	if res.Unreadable > 0 {
 		fmt.Fprintf(os.Stderr, "警告: 読めないファイルが %d 件ある(iCloud から落ちていない・壊れた frontmatter)。その中の X の資料は消えていない\n", res.Unreadable)
 	}
@@ -333,9 +338,8 @@ func askYes(in *os.File, prompt string) bool {
 		return false
 	}
 	fmt.Print(prompt)
-	var ans string
-	_, _ = fmt.Fscanln(in, &ans)
-	return strings.TrimSpace(ans) == "yes"
+	line, _ := bufio.NewReader(in).ReadString('\n') // the whole line: "yes please" is not yes
+	return strings.TrimSpace(line) == "yes"
 }
 
 func runXStatus(args []string) error {
