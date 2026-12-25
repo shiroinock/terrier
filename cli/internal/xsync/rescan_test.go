@@ -479,3 +479,110 @@ func TestRescanDoesNotCallEverythingUnbookmarkedWhenNoBookmarkCameBack(t *testin
 		}
 	}
 }
+
+func TestRescanDoesNotMarkAnItemThatWasMadeAfterItBegan(t *testing.T) {
+	f := rescanFixture(t, 60)
+	_ = os.WriteFile(filepath.Join(f.root, "config", "x.yaml"), []byte("rescan_budget: 150\n"), 0o644)
+	if res := f.rescan(nil); res.Stopped != StopBudget || res.Phase != phaseWalk {
+		t.Fatalf("1 日目は途中で止まるはず: %+v", res)
+	}
+	// the day after: a new bookmark, taken in by the sync while the rescan is going on
+	f.now = f.now.Add(24 * time.Hour)
+	f.x.addNewest(1)
+	if r := f.sync(nil); r.Created != 1 {
+		t.Fatalf("%+v", r)
+	}
+	for day := 0; day < 5; day++ {
+		if res := f.rescan(nil); res.Phase == "" {
+			break
+		}
+		f.now = f.now.Add(24 * time.Hour)
+	}
+	if st := f.state2(); st.Rescan != nil || st.LastRescan == "" {
+		t.Fatalf("見回りが終わっていない: %+v", st.Rescan)
+	}
+	if got := f.read(61); !strings.Contains(got, "state: active") {
+		t.Errorf("見回りの途中で取り込んだ資料に、外した印が付いた:\n%s", got)
+	}
+}
+
+func TestAWalkThatTakesMoreThanTwoWeeksIsNotThrownAway(t *testing.T) {
+	f := rescanFixture(t, 60)
+	_ = os.WriteFile(filepath.Join(f.root, "config", "x.yaml"), []byte("rescan_budget: 150\n"), 0o644)
+	f.rescan(nil)
+	started := f.state2().Rescan.Started
+	f.now = f.now.Add(20 * 24 * time.Hour)
+	f.rescan(nil)
+	if st := f.state2(); st.Rescan != nil && st.Rescan.Started != started {
+		t.Errorf("途中の見回りを捨てて最初からやり直した: %s → %s", started, st.Rescan.Started)
+	}
+}
+
+func TestAHeldRescanWaitsForAPersonAndAnOldAnswerIsNotUsed(t *testing.T) {
+	f := rescanFixture(t, 10)
+	f.dropFromBookmarks(1, 2, 3, 4)
+	for n := 1; n <= 4; n++ {
+		f.x.gone[postID(n)] = "Not Found Error"
+	}
+	if res := f.rescan(nil); !res.Held {
+		t.Fatalf("%+v", res)
+	}
+	before := snapshotItems(t, f)
+	f.now = f.now.Add(20 * 24 * time.Hour)
+	n := len(f.x.lookups)
+	res := f.rescan(func(ro *RescanOptions) { ro.MaxGone = 10 })
+	if !res.Held || res.Removed != 0 || len(f.x.lookups) != n || len(f.notes) != 1 {
+		t.Fatalf("古い答えで消した・聞き直した・また知らせた: %+v lookups %d→%d notes %d", res, n, len(f.x.lookups), len(f.notes))
+	}
+	sameItems(t, f, before, "古い答え")
+	if st := f.state2(); st.Rescan == nil || st.Rescan.Phase != phaseHeld {
+		t.Errorf("止めた見回りが捨てられた: %+v", st.Rescan)
+	}
+	// --force asks again from the start
+	f.x.gone = map[string]string{}
+	res = f.rescan(func(ro *RescanOptions) { ro.Force = true })
+	if res.Held || res.Removed != 0 {
+		t.Errorf("%+v", res)
+	}
+}
+
+func TestRescanTakesTheConflictCopiesOfAGonePostToo(t *testing.T) {
+	f := rescanFixture(t, 6)
+	src, _ := os.ReadFile(f.itemOf(2).Path)
+	_ = os.MkdirAll(filepath.Join(f.root, "conflicts"), 0o755)
+	cp := filepath.Join(f.root, "conflicts", "copy.md")
+	_ = os.WriteFile(cp, src, 0o644)
+	f.dropFromBookmarks(2)
+	f.x.gone[postID(2)] = "Not Found Error"
+	res := f.rescan(func(ro *RescanOptions) { ro.DryRun = true })
+	if !strings.Contains(strings.Join(res.Plan, "\n"), "衝突コピー") {
+		t.Errorf("dry-run の一覧に衝突コピーが無い: %v", res.Plan)
+	}
+	if b, _ := os.ReadFile(cp); string(b) != string(src) {
+		t.Fatal("dry-run で衝突コピーを変えた")
+	}
+	res = f.rescan(nil)
+	if res.Removed != 2 || res.Copies != 1 {
+		t.Fatalf("%+v", res)
+	}
+	if b, _ := os.ReadFile(cp); strings.Contains(string(b), "作り物の投稿 2") {
+		t.Error("衝突コピーに本文が残っている")
+	}
+}
+
+func TestTheWarningAboutFilesThatCannotBeReadComesOnce(t *testing.T) {
+	f := rescanFixture(t, 4)
+	broken := filepath.Join(f.root, "items", "2026", "broken.md")
+	_ = os.MkdirAll(filepath.Dir(broken), 0o755)
+	_ = os.WriteFile(broken, []byte("---\n: : :\n"), 0o644)
+	res := f.rescan(nil)
+	n := 0
+	for _, w := range res.Warnings {
+		if strings.Contains(w, "読めないファイル") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("警告が %d 回: %v", n, res.Warnings)
+	}
+}

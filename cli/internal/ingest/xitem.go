@@ -73,6 +73,10 @@ func (x *xSpec) sections() []doc.Section {
 // shared from a phone). The x block is added when missing. While the body of the item has not been
 // fetched (capture is not done), the text from X fills it. It reports whether d changed.
 func (x *xSpec) mergeInto(d *doc.Doc, now time.Time) bool {
+	if d.Nested("x", "state") == "unavailable" {
+		// X said the post is gone, or the content was taken out because it was asked for: what came from X is not put back
+		return false
+	}
 	if x.isAPI() && xSourceOf(d) == XSourceOEmbed && captureDone(d) && (d.Nested("x", "state") == "" || d.Nested("x", "state") == "active") {
 		// the body of this item came from oEmbed (text, author, a day): what the API gives is more (pictures,
 		// the quoted post, the reply, the time, the whole of a long post), so the item is raised to it. What a

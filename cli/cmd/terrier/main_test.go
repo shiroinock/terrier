@@ -120,6 +120,9 @@ func TestTokenStoreEnvOnlyReachesTheXJob(t *testing.T) {
 	if err := run(append(append([]string{}, base...), "--job", "x-sync")); err == nil {
 		t.Error("x-sync に不正な環境変数が通った")
 	}
+	if err := run(append(append([]string{}, base...), "--job", "x-rescan")); err == nil {
+		t.Error("x-rescan に不正な環境変数が通った(トークンの置き場が plist に写らない)")
+	}
 }
 
 // terrier summarize を、偽の claude(TERRIER_CLAUDE)で通す。本物の claude にも X にも出ない。

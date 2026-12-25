@@ -266,3 +266,76 @@ func TestTheUnavailableExampleIsWhatUnavailableLeaves(t *testing.T) {
 		t.Error("見本に source_removed が無い")
 	}
 }
+
+func TestATitleAPersonEditedStaysEvenWhenItBeginsLikeTheMachineOne(t *testing.T) {
+	for _, mode := range []Mode{Unavailable, Purge, Wipe} {
+		d := parse(t, item(`"某さん (@someone): 設計案の出典"`, "null", ""))
+		Apply(d, mode, now)
+		if d.String("title") != "某さん (@someone): 設計案の出典" {
+			t.Errorf("mode %d: 人が直した題を書き換えた: %q", mode, d.String("title"))
+		}
+	}
+}
+
+func TestATitleMadeFromThePostWithoutAnAuthorGoesAndAPersonsDoesNot(t *testing.T) {
+	noAuthor := func(title string) *doc.Doc {
+		s := item(title, "null", "")
+		for _, k := range []string{"  author_id: \"123456\"\n", "  username: someone\n", "  name: 某さん\n"} {
+			s = strings.Replace(s, k, "", 1)
+		}
+		return parse(t, s)
+	}
+	d := noAuthor("投稿の全文")
+	Apply(d, Wipe, now)
+	if d.String("title") != "X の投稿(読めない)" {
+		t.Errorf("投稿の文から作った題が残った: %q", d.String("title"))
+	}
+	d = noAuthor("私の題")
+	Apply(d, Wipe, now)
+	if d.String("title") != "私の題" {
+		t.Errorf("人の題を消した: %q", d.String("title"))
+	}
+}
+
+func TestAPostThatBeginsLikeTheNoteIsStillReplaced(t *testing.T) {
+	s := strings.Replace(item(generated, "null", ""), "投稿の全文。", "X で消されたか非公開になった(理由は下記)。長い話。", 1)
+	d := parse(t, s)
+	Apply(d, Unavailable, now)
+	if body, _ := doc.SectionText(d.Body, "本文"); strings.Contains(body, "理由は下記") || !strings.Contains(body, "2026-12-28 に確かめた") {
+		t.Errorf("投稿の文が残った: %q", body)
+	}
+}
+
+func TestWipeTakesThePostDateToo(t *testing.T) {
+	d := parse(t, item(generated, "null", ""))
+	Apply(d, Wipe, now)
+	if d.String("published") != "" {
+		t.Errorf("published が残った: %q", d.String("published"))
+	}
+	d = parse(t, item(generated, "null", ""))
+	Apply(d, Purge, now)
+	if d.String("published") == "" {
+		t.Error("purge は published を消さない(消すのは --all のとき)")
+	}
+}
+
+func TestScanCountsAPlaceholderAndReadsTheConflictCopies(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "2026/a.md", item(generated, "null", ""))
+	write(t, root, "2026/.01jfa2n4w8k3m5q7r9s1t2v6y0.md.icloud", "placeholder")
+	got, bad, err := Scan(root)
+	if err != nil || len(got) != 1 || bad != 1 {
+		t.Errorf("プレースホルダを数えていない: %+v %d %v", got, bad, err)
+	}
+	cp := filepath.Join(root, "conflicts", "resolved")
+	_ = os.MkdirAll(cp, 0o755)
+	_ = os.WriteFile(filepath.Join(root, "conflicts", "a-2.md"), []byte(item(generated, "null", "draft")), 0o644)
+	_ = os.WriteFile(filepath.Join(cp, "a-3.md"), []byte(item(generated, "null", "")), 0o644)
+	copies, bad, err := ScanCopies(root)
+	if err != nil || len(copies) != 2 || bad != 0 || copies[0].PostID != postID {
+		t.Errorf("衝突コピー: %+v %d %v", copies, bad, err)
+	}
+	if got, _, _ := ScanCopies(t.TempDir()); len(got) != 0 {
+		t.Error("conflicts が無い置き場")
+	}
+}

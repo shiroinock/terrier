@@ -639,6 +639,9 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 	if err != nil {
 		return false, err
 	}
+	if d.Nested("x", "state") == "unavailable" {
+		return false, errors.New("X で読めない(または、消すよう求められた)投稿なので、取り直さない")
+	}
 	raw := d.String("url")
 	stamp := doc.Stamp(now)
 	itemID, itemType := d.String("id"), d.String("type")
@@ -745,6 +748,9 @@ func (o *Options) applyOEmbed(ctx context.Context, path string, m *xpost.Materia
 	d, err := doc.Parse(b)
 	if err != nil {
 		return false, err
+	}
+	if d.Nested("x", "state") == "unavailable" {
+		return true, nil // what came from X was taken out while we were fetching: it is not put back
 	}
 	if captureDone(d) && !refresh {
 		return true, nil // the body came in while we were fetching: the item has it, nothing to write

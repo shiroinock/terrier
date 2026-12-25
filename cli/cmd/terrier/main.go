@@ -33,8 +33,8 @@ const usage = `terrier — 資料の置き場の CLI
   terrier summarize [ID] [--root DIR] [--limit N] [--dry-run]   X の投稿の要約の下書きを claude で作る(1 回 10 件まで。--limit で変えられる)
   terrier x login [--port N]                    X にログインする(TERRIER_X_CLIENT_ID に X のアプリの Client ID を入れて流す)
   terrier x sync [--dry-run] [--backfill-only]  X のブックマークを資料にする(予算の範囲で)
-  terrier x rescan [--dry-run] [--max-gone N]    月 1 回の見回り(X で消えた投稿の中身を消す。多すぎるときは止める)
-  terrier x purge <投稿の id> | --all [--dry-run] X から取った中身を消す(求められたとき / 契約を終えるとき)
+  terrier x rescan [--dry-run] [--force] [--max-gone N] 月 1 回の見回り(X で消えた投稿の中身を消す。多すぎるときは止める)
+  terrier x purge <投稿の id> | --all [--dry-run] [--yes] X から取った中身を消す(求められたとき / 契約を終えるとき)
   terrier x status | logout                     接続と今日の resource を見る / トークンを無効にして消す
   terrier check [--root DIR]                    衝突コピー・壊れた frontmatter・iCloud から落ちていないものを数える
   terrier inbox add URL [--note TEXT] [--title T] [--collection C]... [--tag T]... [--root DIR]
@@ -445,7 +445,7 @@ func runLaunchd(args []string) error {
 	// The token store only matters to the X job: a shell value is not copied into the other jobs' plists.
 	given := false
 	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "token-store" })
-	if *job != launchd.JobXSync && !given {
+	if *job != launchd.JobXSync && *job != launchd.JobXRescan && !given {
 		*tokenStore = ""
 	}
 	r, err := config.Root(*root)

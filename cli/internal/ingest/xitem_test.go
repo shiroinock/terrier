@@ -466,3 +466,39 @@ func TestRaisingKeepsOtherKeysAndSkipsAnItemThatIsNotActive(t *testing.T) {
 		t.Errorf("上がっていないか、足した鍵が消えた: %v", d.Get("x"))
 	}
 }
+
+// makeUnavailable does by hand what `terrier x purge` leaves: the state, the note instead of the post, capture skipped.
+func makeUnavailable(t *testing.T, e *env, rel string) string {
+	t.Helper()
+	d, _ := readItem(t, e.root, rel)
+	d.SetFields("x", "state", doc.Str("unavailable"))
+	d.SetFields("capture", "state", doc.Str("skipped"))
+	d.Body = doc.ReplaceManaged(d.Body, []doc.Section{{Heading: "本文", Text: "X から取った内容を消した(2026-12-28)。"}})
+	d.Set("thumbnail", doc.Null())
+	out, _ := d.Render()
+	if err := os.WriteFile(filepath.Join(e.root, rel), out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func TestWhatWasTakenOutIsNotPutBackWhenThePostComesAgain(t *testing.T) {
+	e := setup(t)
+	ms := materials(t)
+	seen, _ := xseen.Load(e.root)
+	if _, _, err := PutX(e.xopts(), e.library(t), seen, ms[postA]); err != nil {
+		t.Fatal(err)
+	}
+	rel := itemPath(t, e, e.library(t), postA)
+	want := makeUnavailable(t, e, rel)
+	// the same post comes in again (a list of taken-in posts that was lost, or an item shared by hand)
+	seen2, _ := xseen.Load(t.TempDir())
+	if _, _, err := PutX(e.xopts(), e.library(t), seen2, ms[postA]); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(e.root, rel))
+	d, _ := doc.Parse(b)
+	if strings.Contains(d.Body, ms[postA].Text) || d.Nested("x", "state") != "unavailable" || d.Nested("capture", "state") != "skipped" || d.String("thumbnail") != "" {
+		t.Errorf("消した中身が書き戻った:\n%s\n--- 消した直後:\n%s", b, want)
+	}
+}

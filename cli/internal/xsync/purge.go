@@ -13,6 +13,7 @@ import (
 	"github.com/shiroinock/terrier/cli/internal/index"
 	"github.com/shiroinock/terrier/cli/internal/xgone"
 	"github.com/shiroinock/terrier/cli/internal/xseen"
+	"github.com/shiroinock/terrier/cli/internal/xtoken"
 )
 
 // PurgeOptions of Purge. It asks nothing of X: it works on files of this Mac only.
@@ -25,6 +26,7 @@ type PurgeOptions struct {
 // PurgeItem is one item that is (or would be) cleared.
 type PurgeItem struct {
 	ItemID, PostID string
+	Copy           bool // a copy in conflicts/ (the other version of an item that could not be merged)
 	Effects        xgone.Effects
 	Changed        bool
 	Err            error
@@ -74,26 +76,36 @@ func Purge(ctx context.Context, po PurgeOptions) (*PurgeResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	copies, cbad, err := xgone.ScanCopies(o.Root)
+	if err != nil {
+		return nil, err
+	}
+	unreadable += cbad
 	res.Unreadable = unreadable
 	mode := xgone.Purge
 	if po.All {
 		mode = xgone.Wipe
 	}
-	var mine []xgone.Item
+	var mine, mineCopies []xgone.Item
 	for _, it := range items {
 		if po.All || it.PostID == po.PostID {
 			mine = append(mine, it)
 		}
 	}
+	for _, it := range copies {
+		if po.All || it.PostID == po.PostID {
+			mineCopies = append(mineCopies, it)
+		}
+	}
 	if !po.All {
 		res.Quoting = quotingItems(items, po.PostID)
-		if len(mine) == 0 {
+		if len(mine)+len(mineCopies) == 0 {
 			return res, fmt.Errorf("投稿 %s の資料が見つからない", po.PostID)
 		}
 	}
 	now := o.now()
-	for _, it := range mine {
-		pi := PurgeItem{ItemID: it.ID, PostID: it.PostID}
+	for i, it := range append(append([]xgone.Item(nil), mine...), mineCopies...) {
+		pi := PurgeItem{ItemID: it.ID, PostID: it.PostID, Copy: i >= len(mine)}
 		if b, rerr := os.ReadFile(it.Path); rerr == nil {
 			pi.Effects = xgone.EffectsFromBytes(b, mode)
 		}
@@ -113,16 +125,10 @@ func Purge(ctx context.Context, po PurgeOptions) (*PurgeResult, error) {
 	if o.DryRun {
 		return res, nil
 	}
-	changed := 0
-	for _, pi := range res.Items {
-		if pi.Changed {
-			changed++
-		}
-	}
-	if changed > 0 {
-		if _, ierr := index.Build(index.Options{Root: o.Root, StateDir: o.StateDir}); ierr != nil {
-			o.logf("索引を作れない(次の ingest か同期で作り直される): %v", ierr)
-		}
+	// the index holds the text too: it is made again every time (an earlier run may have changed the files and failed at this)
+	if _, ierr := index.Build(index.Options{Root: o.Root, StateDir: o.StateDir}); ierr != nil {
+		res.Done = false
+		return res, fmt.Errorf("資料は書き換えたが、索引を作り直せなかった(全文の索引に中身が残っている)。原因を直して、同じコマンドをもう一度流す: %w", ierr)
 	}
 	if po.All && res.Done {
 		cleared, cerr := clearAll(o)
@@ -153,44 +159,49 @@ func quotingItems(items []xgone.Item, postID string) []string {
 	return out
 }
 
-// clearAll deletes what the sync keeps about X besides the items: the list of taken-in posts, the
-// state, the token and the status in the manifest. It does not talk to X (a login is made useless at X
-// by `terrier x logout`).
+// clearAll deletes what the sync keeps about X besides the items: the token, the status in the
+// manifest, the list of taken-in posts, and the state. It does not talk to X (a login is made useless at
+// X by `terrier x logout`). The token goes first and the state last: when the token cannot be deleted
+// the state stays, and the same command can be run again.
 func clearAll(o Options) (cleared []string, err error) {
-	var errs []error
+	st, serr := loadState(o.StateDir, o.Root)
+	if o.Store != nil {
+		tokenErr := func(derr error) error {
+			return fmt.Errorf("%s からトークンを消せない(ほかは消していない。直して、もう一度流す): %w", o.Store.Name(), derr)
+		}
+		if purger, ok := o.Store.(xtoken.Purger); ok {
+			if derr := purger.DeleteAll(); derr != nil { // every account: the state may be unreadable, and then nothing says whose it is
+				return cleared, tokenErr(derr)
+			}
+		} else if serr != nil {
+			return cleared, fmt.Errorf("同期の状態が読めないので、どのトークンを消すか分からない(ほかは消していない): %w", serr)
+		}
+		if serr == nil && st.UserID != "" {
+			if derr := o.Store.Delete(st.UserID); derr != nil {
+				return cleared, tokenErr(derr)
+			}
+		}
+		cleared = append(cleared, "トークン("+o.Store.Name()+")")
+	}
+	if merr := index.RemoveXStatus(o.Root); merr != nil {
+		return cleared, fmt.Errorf("manifest から X の欄を消せない: %w", merr)
+	}
+	cleared = append(cleared, "manifest の X の欄")
 	seenFiles, _ := filepath.Glob(filepath.Join(filepath.Dir(xseen.Path(o.Root)), "x-seen*.tsv"))
 	removed := 0
 	for _, f := range seenFiles {
 		if rerr := os.Remove(f); rerr != nil && !os.IsNotExist(rerr) {
-			errs = append(errs, rerr)
-		} else {
-			removed++
+			return cleared, fmt.Errorf("取り込み済みの控えを消せない: %w", rerr)
 		}
+		removed++
 	}
 	if removed > 0 {
 		cleared = append(cleared, "取り込み済みの控え(config/x-seen.tsv)")
 	}
-	st, serr := loadState(o.StateDir, o.Root)
-	if serr != nil {
-		// a state that cannot be read is deleted all the same: it holds nothing of the items
-		st = State{}
-	}
-	if st.UserID != "" && o.Store != nil {
-		if derr := o.Store.Delete(st.UserID); derr != nil {
-			errs = append(errs, fmt.Errorf("%s からトークンを消せない: %w", o.Store.Name(), derr))
-		} else {
-			cleared = append(cleared, "トークン("+o.Store.Name()+")")
-		}
-	}
 	if rerr := os.Remove(statePath(o.StateDir, o.Root)); rerr == nil {
 		cleared = append(cleared, "同期の状態")
 	} else if !os.IsNotExist(rerr) {
-		errs = append(errs, rerr)
+		return cleared, fmt.Errorf("同期の状態を消せない: %w", rerr)
 	}
-	if merr := index.WriteXStatus(o.Root, ManifestStatus{Connected: false}); merr != nil {
-		errs = append(errs, fmt.Errorf("manifest に書けない: %w", merr))
-	} else {
-		cleared = append(cleared, "manifest の X の欄")
-	}
-	return cleared, errors.Join(errs...)
+	return cleared, nil
 }

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -75,7 +76,7 @@ func (e Effects) String() string {
 		p = append(p, "手直し済みの要約を消す")
 	}
 	if e.Profile {
-		p = append(p, "投稿者の名前と関連の投稿を外す")
+		p = append(p, "投稿者の名前・関連の投稿・投稿の日時を外す")
 	}
 	if len(p) == 0 {
 		return "変えるものは無い"
@@ -125,6 +126,9 @@ func hasSection(d *doc.Doc, h string) bool { _, ok := doc.SectionText(d.Body, h)
 var profileKeys = []string{"author_id", "username", "name", "conversation_id", "quoted", "reply_to"}
 
 func profileLeft(d *doc.Doc) bool {
+	if d.String("published") != "" {
+		return true
+	}
 	for _, k := range profileKeys {
 		if d.Nested("x", k) != "" {
 			return true
@@ -149,9 +153,11 @@ func xThumbnail(raw string) bool {
 // unreadable is the end of every title this package writes.
 const unreadableSuffix = " の投稿(読めない)"
 
-// machineTitle reports whether the title is one the CLI made from the post: "<name> (@user): text",
-// "<name> (@user)", "@user", "X の投稿 <id>", or what this package wrote. A title a person wrote is
-// left alone.
+// machineTitle reports whether the title is one the CLI made from the post: "<name> (@user): <the
+// first line of the post>", "<name> (@user)", "@user", "X の投稿 <id>", or what this package wrote. A
+// title a person wrote or edited is left alone: the part after "<who>: " (or the whole title, when
+// the post had no author) must be the beginning of a line of the post as it stands in "## 本文",
+// which is where the CLI took it from.
 func machineTitle(d *doc.Doc) bool {
 	title := strings.TrimSpace(d.String("title"))
 	if title == "" {
@@ -170,7 +176,42 @@ func machineTitle(d *doc.Doc) bool {
 	case name != "":
 		who = name
 	}
-	return who != "" && (title == who || strings.HasPrefix(title, who+": "))
+	tail := title
+	if who != "" {
+		switch {
+		case title == who:
+			return true
+		case strings.HasPrefix(title, who+": "):
+			tail = strings.TrimPrefix(title, who+": ")
+		default:
+			return false
+		}
+	}
+	tail = plainLine(tail)
+	if tail == "" {
+		return false
+	}
+	body, _ := doc.SectionText(d.Body, "本文")
+	n := 0
+	for _, l := range strings.Split(body, "\n") {
+		if l = plainLine(l); l == "" {
+			continue
+		}
+		if strings.HasPrefix(l, tail) {
+			return true
+		}
+		if n++; n >= 40 {
+			break
+		}
+	}
+	return false
+}
+
+// plainLine is a line without the marks the body adds (a quotation mark, the escapes of Markdown).
+func plainLine(l string) string {
+	l = strings.TrimSpace(l)
+	l = strings.TrimSpace(strings.TrimPrefix(l, ">"))
+	return strings.TrimSpace(strings.ReplaceAll(l, "\\", ""))
 }
 
 // newTitle is the title an item gets, or "" when it keeps the one it has (a title a person wrote is
@@ -189,11 +230,11 @@ func newTitle(d *doc.Doc, mode Mode) string {
 	return t
 }
 
-// isNote reports whether the text is already the note this package leaves (so a second run is quiet).
-func isNote(text string) bool {
-	t := strings.TrimSpace(text)
-	return strings.HasPrefix(t, "X で消されたか非公開になった(") || strings.HasPrefix(t, "X から取った内容を消した(")
-}
+var noteForm = regexp.MustCompile(`^(X で消されたか非公開になった\(\d{4}-\d{2}-\d{2} に確かめた\)。|X から取った内容を消した\(\d{4}-\d{2}-\d{2}\)。)$`)
+
+// isNote reports whether the text is exactly the note this package leaves (so a second run is quiet). A post
+// that only begins like the note is a post.
+func isNote(text string) bool { return noteForm.MatchString(strings.TrimSpace(text)) }
 
 func note(mode Mode, now time.Time) string {
 	day := now.In(time.FixedZone("JST", 9*3600)).Format("2006-01-02")
@@ -240,6 +281,9 @@ func Apply(d *doc.Doc, mode Mode, now time.Time) bool {
 		for _, k := range profileKeys {
 			xs = append(xs, k, doc.Null())
 		}
+		if d.Get("published") != nil {
+			d.Set("published", doc.Null())
+		}
 	}
 	d.SetFields("x", xs...)
 	if first || d.Nested("capture", "state") != "skipped" {
@@ -285,14 +329,24 @@ func dropKey(c []*yaml.Node, key string) []*yaml.Node {
 type Item struct {
 	ID, PostID, Path string
 	State, Source    string
-	Bookmarked       bool // x.bookmarked has a time: the post was seen as a bookmark by the sync
+	Bookmarked       bool      // x.bookmarked has a time: the post was seen as a bookmark by the sync
+	Created          time.Time // when the item was made (zero when the head does not say)
 }
 
-// Scan reads the head of every item file and returns the ones with an x block. unreadable counts the
-// files that could not be read (an iCloud file that is not downloaded, a broken frontmatter): an item
-// of X may be among them.
+// Scan reads the head of every item file (items/) and returns the ones with an x block. unreadable
+// counts the files that could not be read: an iCloud file that is not downloaded yet (a ".….md.icloud"
+// placeholder), a broken frontmatter. An item of X may be among them.
 func Scan(root string) (items []Item, unreadable int, err error) {
-	base := filepath.Join(root, "items")
+	return scanDir(filepath.Join(root, "items"))
+}
+
+// ScanCopies is Scan for conflicts/: the other versions of an item that could not be merged hold the
+// text of the post as well.
+func ScanCopies(root string) (items []Item, unreadable int, err error) {
+	return scanDir(filepath.Join(root, "conflicts"))
+}
+
+func scanDir(base string) (items []Item, unreadable int, err error) {
 	if _, serr := os.Stat(base); errors.Is(serr, fs.ErrNotExist) {
 		return nil, 0, nil
 	}
@@ -301,7 +355,16 @@ func Scan(root string) (items []Item, unreadable int, err error) {
 			unreadable++
 			return nil
 		}
-		if de.IsDir() || !strings.HasSuffix(p, ".md") || strings.HasPrefix(de.Name(), ".") {
+		if de.IsDir() {
+			return nil
+		}
+		if strings.HasPrefix(de.Name(), ".") {
+			if strings.HasSuffix(de.Name(), ".md.icloud") {
+				unreadable++ // not downloaded: what is in it is not known
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".md") {
 			return nil
 		}
 		d, herr := doc.ReadHead(p)
@@ -312,8 +375,9 @@ func Scan(root string) (items []Item, unreadable int, err error) {
 		if d.Get("x") == nil {
 			return nil
 		}
+		created, _ := time.Parse(time.RFC3339, d.String("created"))
 		items = append(items, Item{ID: d.String("id"), PostID: d.Nested("x", "id"), Path: p, State: d.Nested("x", "state"),
-			Source: d.Nested("x", "source"), Bookmarked: d.Nested("x", "bookmarked") != ""})
+			Source: d.Nested("x", "source"), Bookmarked: d.Nested("x", "bookmarked") != "", Created: created})
 		return nil
 	})
 	return items, unreadable, err

@@ -168,8 +168,8 @@ func TestPurgeAllClearsEverythingOfXAndTheLoginButKeepsWhatThePersonHas(t *testi
 		t.Errorf("同期の状態が残っている: %v", files)
 	}
 	man, _ := os.ReadFile(filepath.Join(f.root, "index", "manifest.json"))
-	if !strings.Contains(string(man), `"connected": false`) {
-		t.Errorf("manifest: %s", man)
+	if len(man) == 0 || strings.Contains(string(man), `"x"`) || strings.Contains(string(man), `"connected"`) {
+		t.Errorf("manifest に X の欄が残っている: %s", man)
 	}
 }
 
@@ -197,11 +197,132 @@ type deleteFailsStore struct{ xtoken.Store }
 
 func (deleteFailsStore) Delete(string) error { return os.ErrPermission }
 
-func TestPurgeAllSaysSoWhenTheTokenCannotBeDeleted(t *testing.T) {
+func TestPurgeAllKeepsTheStateWhenTheTokenCannotBeDeletedSoThatItCanBeRunAgain(t *testing.T) {
 	f := rescanFixture(t, 2)
-	f.store = deleteFailsStore{f.store}
+	real := f.store
+	f.store = deleteFailsStore{real}
 	res, err := f.purge(func(po *PurgeOptions) { po.All = true })
 	if err == nil || res.Done {
-		t.Errorf("トークンを消せなかったのに成功した: %+v %v", res, err)
+		t.Fatalf("トークンを消せなかったのに成功した: %+v %v", res, err)
+	}
+	if files, _ := filepath.Glob(filepath.Join(f.state, "x", "*.json")); len(files) != 1 {
+		t.Errorf("同期の状態を先に消した(もう一度流しても、誰のトークンか分からなくなる): %v", files)
+	}
+	if _, serr := os.Stat(xseen.Path(f.root)); serr != nil {
+		t.Error("取り込み済みの控えを先に消した")
+	}
+	if _, lerr := real.Load("777"); lerr != nil {
+		t.Error("トークンは残っているはず")
+	}
+	f.store = real // the keychain is open now
+	res, err = f.purge(func(po *PurgeOptions) { po.All = true })
+	if err != nil || !res.Done {
+		t.Fatalf("流し直したら通るはず: %+v %v", res, err)
+	}
+	if _, lerr := real.Load("777"); lerr == nil {
+		t.Error("流し直してもトークンが残った")
+	}
+}
+
+func TestPurgeAllDeletesTheTokenEvenWhenTheStateCannotBeRead(t *testing.T) {
+	f := rescanFixture(t, 2)
+	files, _ := filepath.Glob(filepath.Join(f.state, "x", "*.json"))
+	if len(files) != 1 {
+		t.Fatalf("%v", files)
+	}
+	_ = os.WriteFile(files[0], []byte("{ not json"), 0o600)
+	res, err := f.purge(func(po *PurgeOptions) { po.All = true })
+	if err != nil || !res.Done {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if _, lerr := f.store.Load("777"); lerr == nil {
+		t.Error("状態が読めなかったので、トークンが残った")
+	}
+	if _, serr := os.Stat(files[0]); !os.IsNotExist(serr) {
+		t.Error("壊れた状態のファイルが残った")
+	}
+}
+
+// a store that cannot say which tokens it holds, and a state that cannot be read: nothing says whose token it is
+type plainStore struct{ s xtoken.Store }
+
+func (p plainStore) Load(a string) (*xtoken.Record, error) { return p.s.Load(a) }
+func (p plainStore) Save(a string, r xtoken.Record) error  { return p.s.Save(a, r) }
+func (p plainStore) Delete(a string) error                 { return p.s.Delete(a) }
+func (p plainStore) Name() string                          { return p.s.Name() }
+
+func TestPurgeAllStopsWhenItCannotKnowWhichTokenToDelete(t *testing.T) {
+	f := rescanFixture(t, 2)
+	files, _ := filepath.Glob(filepath.Join(f.state, "x", "*.json"))
+	_ = os.WriteFile(files[0], []byte("{ not json"), 0o600)
+	f.store = plainStore{f.store}
+	res, err := f.purge(func(po *PurgeOptions) { po.All = true })
+	if err == nil || res.Done {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if _, serr := os.Stat(files[0]); serr != nil {
+		t.Error("トークンの持ち主が分からないのに、状態のファイルを消した")
+	}
+	if _, serr := os.Stat(xseen.Path(f.root)); serr != nil {
+		t.Error("控えを消した")
+	}
+}
+
+func TestPurgeAllNeverCallsItDoneWhileAFileIsNotDownloadedYet(t *testing.T) {
+	f := rescanFixture(t, 2)
+	ph := filepath.Join(f.root, "items", "2026", ".01jfa2n4w8k3m5q7r9s1t2v6y0.md.icloud")
+	_ = os.MkdirAll(filepath.Dir(ph), 0o755)
+	_ = os.WriteFile(ph, []byte("placeholder"), 0o644)
+	res, err := f.purge(func(po *PurgeOptions) { po.All = true })
+	if err != nil || res.Done || res.Unreadable != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if _, lerr := f.store.Load("777"); lerr != nil {
+		t.Error("まだ落ちていない資料があるのにトークンを消した")
+	}
+	if _, serr := os.Stat(xseen.Path(f.root)); serr != nil {
+		t.Error("まだ落ちていない資料があるのに控えを消した")
+	}
+}
+
+func TestPurgeTakesTheConflictCopiesToo(t *testing.T) {
+	f := rescanFixture(t, 3)
+	src, _ := os.ReadFile(f.itemOf(2).Path)
+	_ = os.MkdirAll(filepath.Join(f.root, "conflicts", "resolved"), 0o755)
+	c1 := filepath.Join(f.root, "conflicts", "copy.md")
+	c2 := filepath.Join(f.root, "conflicts", "resolved", "old.md")
+	_ = os.WriteFile(c1, src, 0o644)
+	_ = os.WriteFile(c2, src, 0o644)
+	res, err := f.purge(func(po *PurgeOptions) { po.PostID = postID(2) })
+	if err != nil || len(res.Items) != 3 || !res.Done {
+		t.Fatalf("%+v %v", res, err)
+	}
+	for _, c := range []string{c1, c2} {
+		if b, _ := os.ReadFile(c); strings.Contains(string(b), "作り物の投稿 2") {
+			t.Errorf("%s に本文が残っている", c)
+		}
+	}
+}
+
+func TestPurgeSaysSoWhenTheIndexCannotBeMadeAgainAndIsRunAgainEvenWithNothingToWrite(t *testing.T) {
+	f := rescanFixture(t, 2)
+	idx := filepath.Join(f.root, "index")
+	if err := os.Chmod(idx, 0o500); err != nil {
+		t.Skip("chmod が使えない")
+	}
+	defer os.Chmod(idx, 0o755)
+	if res, err := f.purge(func(po *PurgeOptions) { po.PostID = postID(1) }); err == nil || res.Done {
+		if os.Geteuid() == 0 {
+			t.Skip("root は書けてしまう")
+		}
+		t.Fatalf("索引を作れなかったのに成功した: %+v %v", res, err)
+	}
+	if strings.Contains(f.read(1), "作り物の投稿 1") {
+		t.Error("資料は書き換わっているはず")
+	}
+	_ = os.Chmod(idx, 0o755)
+	res, err := f.purge(func(po *PurgeOptions) { po.PostID = postID(1) }) // nothing to write now: the index is still made
+	if err != nil || !res.Done || res.Items[0].Changed {
+		t.Fatalf("%+v %v", res, err)
 	}
 }

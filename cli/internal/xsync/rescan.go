@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"time"
 
@@ -21,7 +22,10 @@ import (
 // that is a lot of posts at once.
 const (
 	rescanEvery = 28 * 24 * time.Hour // a rescan is started at most this often
-	rescanStale = 14 * 24 * time.Hour // what a rescan learned is not used after this long: it starts again
+	rescanStale = 14 * 24 * time.Hour // what the lookups said is not used after this long: they are asked again
+	// reading the bookmarks goes on over days (it has a budget of its own), so it is given longer: a walk
+	// that has not come to its end in a month is started again
+	rescanWalkStale = 30 * 24 * time.Hour
 
 	// Many "gone" at once says more about the answer than about the posts: nothing is removed. The
 	// limit is a tenth of the items looked at, at least minGone and at most maxGone; a person who has
@@ -42,6 +46,7 @@ const (
 // RescanState is where a rescan stands. It is kept in the state of the library on this Mac.
 type RescanState struct {
 	Started   string   `json:"started"`
+	LookupAt  string   `json:"lookup_at,omitempty"` // when the list of posts to ask about was made
 	Phase     string   `json:"phase"`
 	WalkToken string   `json:"walk_token,omitempty"`
 	Seen      []string `json:"seen,omitempty"`     // posts met while reading the bookmarks
@@ -66,7 +71,8 @@ type RescanResult struct {
 	Pages, Looked            int
 	Exists, Gone             int
 	Marked                   int // posts whose x.state was set ("removed" or "active")
-	Removed                  int // items whose content of X was taken away
+	Removed                  int // items whose content of X was taken away (the copies in conflicts/ among them)
+	Copies                   int // of those, copies in conflicts/
 	Failed                   int // items that could not be written this time (they are tried at the next run)
 	Held                     bool
 	Limit                    int
@@ -74,6 +80,16 @@ type RescanResult struct {
 	Warnings                 []string
 	Plan                     []string // what a dry run would do, or what is held
 	Next                     time.Time
+}
+
+// warn adds a warning once.
+func (r *RescanResult) warn(w string) {
+	for _, x := range r.Warnings {
+		if x == w {
+			return
+		}
+	}
+	r.Warnings = append(r.Warnings, w)
 }
 
 func (o *Options) rescanKeysToday(st *State) map[string]bool {
@@ -160,9 +176,22 @@ func Rescan(ctx context.Context, ro RescanOptions) (*RescanResult, error) {
 	}
 	rs := st.Rescan
 	if rs != nil {
-		if at, perr := time.Parse(time.RFC3339, rs.Started); perr != nil || now.Sub(at) > rescanStale {
-			o.logf("前の見回りは古すぎる(%d 日より前に始めた)ので、使わずに最初からやり直す", int(rescanStale.Hours()/24))
+		switch {
+		case ro.Force:
+			o.logf("--force: 前の見回りは使わずに最初からやり直す")
 			rs = nil
+		case rs.Phase == phaseHeld:
+			// a held rescan waits for a person: it is not started over by itself
+		case rs.Phase == phaseWalk:
+			if at, perr := time.Parse(time.RFC3339, rs.Started); perr != nil || now.Sub(at) > rescanWalkStale {
+				o.logf("前の見回りは古すぎる(%d 日より前に始めた)ので、使わずに最初からやり直す", int(rescanWalkStale.Hours()/24))
+				rs = nil
+			}
+		default:
+			if at, perr := time.Parse(time.RFC3339, rs.LookupAt); perr != nil || now.Sub(at) > rescanStale {
+				o.logf("前の見回りの答えは古すぎる(%d 日より前)ので、使わずに最初からやり直す", int(rescanStale.Hours()/24))
+				rs = nil
+			}
 		}
 	}
 	if rs == nil {
@@ -335,7 +364,7 @@ func (r *rescanner) startLookup() error {
 		return err
 	}
 	if unreadable > 0 {
-		r.res.Warnings = append(r.res.Warnings, fmt.Sprintf("読めないファイルが %d 件ある。その中の X の資料は見回れない", unreadable))
+		r.res.warn(fmt.Sprintf("読めないファイルが %d 件ある。その中の X の資料は見回れない", unreadable))
 	}
 	seen := map[string]bool{}
 	for _, id := range r.rs.Seen {
@@ -358,6 +387,7 @@ func (r *rescanner) startLookup() error {
 	}
 	sort.Strings(r.rs.Cands)
 	r.rs.Cursor, r.rs.Exists, r.rs.Gone = 0, nil, nil
+	r.rs.LookupAt = stamp(r.o.now())
 	r.rs.Phase = phaseLookup
 	return nil
 }
@@ -416,17 +446,23 @@ func (r *rescanner) limit() int {
 func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 	o, rs, res := &r.o.Options, r.rs, r.res
 	res.Exists, res.Gone = len(rs.Exists), len(rs.Gone)
+	if at, perr := time.Parse(time.RFC3339, rs.LookupAt); rs.Phase == phaseHeld && (perr != nil || now.Sub(at) > rescanStale) {
+		res.Held = true
+		res.warn(fmt.Sprintf("止めた見回りの答えが古い(%d 日より前)ので、何も消さない。--force で最初から聞き直す", int(rescanStale.Hours()/24)))
+		return nil
+	}
 	items, unreadable, err := xgone.Scan(o.Root)
 	if err != nil {
 		return err
 	}
 	if unreadable > 0 {
-		res.Warnings = append(res.Warnings, fmt.Sprintf("読めないファイルが %d 件ある。その中の X の資料は見回れない", unreadable))
+		res.warn(fmt.Sprintf("読めないファイルが %d 件ある。その中の X の資料は見回れない", unreadable))
 	}
+	started, _ := time.Parse(time.RFC3339, rs.Started)
 	seen, exists, gone := set(rs.Seen), set(rs.Exists), set(rs.Gone)
 	if len(rs.Seen) == 0 && rs.Eligible > 0 {
 		// no bookmark was met at all: X may have answered with an empty list. "Not a bookmark any more" is not said of anything.
-		res.Warnings = append(res.Warnings, "ブックマークが 1 件も返らなかったので、「ブックマークから外れた」印は付けない")
+		res.warn("ブックマークが 1 件も返らなかったので、「ブックマークから外れた」印は付けない")
 	}
 	type act struct {
 		it      xgone.Item
@@ -444,8 +480,24 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 			acts = append(acts, act{it: it, kind: "gone"})
 		case st == "removed" && seen[it.PostID]:
 			acts = append(acts, act{it: it, kind: "active"})
-		case st == "active" && len(rs.Seen) > 0 && exists[it.PostID] && (it.Bookmarked || it.Source == "api"):
+		case st == "active" && len(rs.Seen) > 0 && exists[it.PostID] && (it.Bookmarked || it.Source == "api") && !it.Created.IsZero() && it.Created.Before(started):
+			// an item made after the rescan began (the sync goes on meanwhile) was not among the bookmarks read at its start:
+			// that says nothing about it
 			acts = append(acts, act{it: it, kind: "removed"})
+		}
+	}
+	// the other versions of an item that could not be merged (conflicts/) hold the same text
+	copies, cbad, cerr := xgone.ScanCopies(o.Root)
+	if cerr != nil {
+		return cerr
+	}
+	if cbad > 0 {
+		res.warn(fmt.Sprintf("conflicts/ に読めないファイルが %d 件ある。その中の X の資料は見回れない", cbad))
+	}
+	var goneCopies []xgone.Item
+	for _, c := range copies {
+		if gone[c.PostID] {
+			goneCopies = append(goneCopies, c)
 		}
 	}
 	nGone := 0
@@ -478,6 +530,10 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 			case "active":
 				res.Plan = append(res.Plan, fmt.Sprintf("印だけ: 資料 %s(投稿 %s): またブックマークされている(x.state: active)", a.it.ID, a.it.PostID))
 			}
+		}
+		for _, c := range goneCopies {
+			rel, _ := filepath.Rel(o.Root, c.Path)
+			res.Plan = append(res.Plan, fmt.Sprintf("消す: 衝突コピー %s(投稿 %s): %s", filepath.ToSlash(rel), c.PostID, describeEffects(c.Path)))
 		}
 		sort.Strings(res.Plan)
 		return nil
@@ -513,6 +569,18 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 			}
 			o.logf("資料 %s を書けなかった(次の回にやり直す): %v", a.it.ID, werr)
 			continue
+		}
+	}
+	for _, c := range goneCopies {
+		rr, werr := xgone.ApplyFile(c.Path, c.PostID, xgone.Unavailable, now)
+		switch {
+		case werr != nil:
+			res.Failed++
+			failed = append(failed, c.PostID)
+			o.logf("衝突コピー %s を書けなかった(次の回にやり直す): %v", c.ID, werr)
+		case rr.Changed:
+			res.Removed++
+			res.Copies++
 		}
 	}
 	if res.Removed+res.Marked > 0 {
