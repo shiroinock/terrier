@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/shiroinock/terrier/cli/internal/doc"
+	"github.com/shiroinock/terrier/cli/internal/ingest"
 	"github.com/shiroinock/terrier/cli/internal/summarize"
 	"github.com/shiroinock/terrier/cli/internal/testutil"
 )
@@ -126,6 +127,9 @@ func TestWipeTakesTheWholeXBlockButKeepsTheURL(t *testing.T) {
 	}
 	if d.Get("x") != nil || strings.Contains(out, "\nx:") || strings.Contains(out, "username") {
 		t.Errorf("x の欄が残っている:\n%s", out)
+	}
+	if d.Nested("capture", "error") != ingest.TakenOutMark || d.Nested("capture", "state") != "skipped" {
+		t.Errorf("消した印が無い:\n%s", out)
 	}
 }
 

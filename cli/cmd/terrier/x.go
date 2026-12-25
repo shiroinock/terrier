@@ -381,6 +381,8 @@ func runXStatus(args []string) error {
 		fmt.Printf("最後の回: %s(作った %d・足した %d)\n", in.LastRun, in.LastCreated, in.LastMerged)
 	}
 	switch {
+	case in.RescanPhase == "held":
+		fmt.Println("見回り: 消えた投稿が多すぎて止めている。terrier x rescan --dry-run で対象を見て、よければ --max-gone N を付けて流す(捨てるなら --force)")
 	case in.RescanPhase != "":
 		fmt.Printf("見回り: 途中(%s)。terrier x rescan で続ける\n", in.RescanPhase)
 	case in.LastRescan != "":

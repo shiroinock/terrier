@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/shiroinock/terrier/cli/internal/doc"
+	"github.com/shiroinock/terrier/cli/internal/ingest"
 	"github.com/shiroinock/terrier/cli/internal/summarize"
 	"gopkg.in/yaml.v3"
 )
@@ -317,8 +318,12 @@ func Apply(d *doc.Doc, mode Mode, now time.Time) bool {
 	default:
 		d.SetFields("x", xs...)
 	}
-	if first || d.Nested("capture", "state") != "skipped" {
-		d.SetFields("capture", "state", doc.Str("skipped"), "at", doc.TS(doc.Stamp(now)), "error", doc.Null())
+	capErr := doc.Null()
+	if mode == Wipe {
+		capErr = doc.Str(ingest.TakenOutMark) // the x block is gone: this is what says the content was taken out
+	}
+	if first || d.Nested("capture", "state") != "skipped" || (mode == Wipe && d.Nested("capture", "error") != ingest.TakenOutMark) {
+		d.SetFields("capture", "state", doc.Str("skipped"), "at", doc.TS(doc.Stamp(now)), "error", capErr)
 	}
 	after := renderOrEmpty(d)
 	if bytes.Equal(before, after) {
