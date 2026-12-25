@@ -110,3 +110,24 @@ func TestXSyncPlist(t *testing.T) {
 		t.Errorf("ingest の引数が変わった:\n%s", ing)
 	}
 }
+
+func TestXDGPlacesAreHandedToTheAgentOnlyWhenGiven(t *testing.T) {
+	for _, job := range []string{JobIngest, JobSummarize, JobXSync} {
+		s, err := Plist(Options{Job: job, Binary: "/b", Root: "/r", LogFile: "/l", StateHome: "/home/me/state", CacheHome: "/home/me/cache"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"<key>XDG_STATE_HOME</key>\n    <string>/home/me/state</string>", "<key>XDG_CACHE_HOME</key>\n    <string>/home/me/cache</string>"} {
+			if !strings.Contains(s, want) {
+				t.Errorf("%s: %q が無い", job, want)
+			}
+		}
+		plain, _ := Plist(Options{Job: job, Binary: "/b", Root: "/r", LogFile: "/l"})
+		if strings.Contains(plain, "XDG_") {
+			t.Errorf("%s: 指していないのに XDG がある", job)
+		}
+	}
+	if _, err := Plist(Options{Binary: "/b", Root: "/r", LogFile: "/l", StateHome: "state"}); err == nil {
+		t.Error("相対の StateHome が通った")
+	}
+}

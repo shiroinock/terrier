@@ -430,6 +430,8 @@ func runLaunchd(args []string) error {
 	logf := fs.String("log", "", "ログのファイル(iCloud の外。例 ~/Library/Logs/terrier/ingest.log を絶対パスで)")
 	path := fs.String("path", "", "agent の PATH(yt-dlp のある場所)")
 	job := fs.String("job", "ingest", "ingest・summarize(毎時 40 分に要約の下書きを作る)・x-sync(6 時間ごとに X のブックマークを取る)")
+	stateHome := fs.String("state-home", os.Getenv("XDG_STATE_HOME"), "agent の XDG_STATE_HOME(既定は今の環境変数。ログインと状態の置き場を手で流すときと揃える)")
+	cacheHome := fs.String("cache-home", os.Getenv("XDG_CACHE_HOME"), "agent の XDG_CACHE_HOME(既定は今の環境変数。ロックの置き場を手で流すときと揃える)")
 	claude := fs.String("claude", "", "summarize: claude の絶対パス(TERRIER_CLAUDE に入れる。空なら PATH から探す)")
 	if _, err := parse(fs, args[1:], 0); err != nil {
 		return err
@@ -441,7 +443,7 @@ func runLaunchd(args []string) error {
 	if err != nil {
 		return err
 	}
-	out, err := launchd.Plist(launchd.Options{Job: *job, Claude: *claude, Binary: *bin, Root: r, LogFile: *logf, Path: *path})
+	out, err := launchd.Plist(launchd.Options{Job: *job, Claude: *claude, Binary: *bin, Root: r, LogFile: *logf, Path: *path, StateHome: *stateHome, CacheHome: *cacheHome})
 	if err != nil {
 		return err
 	}

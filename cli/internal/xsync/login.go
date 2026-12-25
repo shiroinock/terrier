@@ -182,6 +182,10 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 	}
 	unlock, err := lockWait(ctx, o.CacheDir, saveWait)
 	if err != nil {
+		// the tokens are not kept: they are made useless at X, so that no valid login is left unused
+		rctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = o.Client.Revoke(rctx, tok.RefreshToken)
 		return nil, fmt.Errorf("%w(許可は受け取ったが、保存できなかった。もう一度 terrier x login を流す)", err)
 	}
 	defer unlock()

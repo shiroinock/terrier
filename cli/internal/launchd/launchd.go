@@ -31,14 +31,18 @@ var XSyncTimes = []int{3, 9, 15, 21}
 
 // Options of Plist.
 type Options struct {
-	Job      string // JobIngest (default), JobSummarize (once an hour, at minute 40) or JobXSync (every six hours)
-	Claude   string // JobSummarize: absolute path of claude, passed as TERRIER_CLAUDE; "" leaves it to PATH
-	Binary   string // absolute path of terrier
-	Root     string // the library folder (the iCloud container's Documents)
-	LogFile  string // absolute path; outside iCloud
-	Path     string // PATH for the agent (where yt-dlp is); "" leaves it out
-	Interval int    // StartInterval seconds (300)
-	Throttle int    // ThrottleInterval seconds (30)
+	Job     string // JobIngest (default), JobSummarize (once an hour, at minute 40) or JobXSync (every six hours)
+	Claude  string // JobSummarize: absolute path of claude, passed as TERRIER_CLAUDE; "" leaves it to PATH
+	Binary  string // absolute path of terrier
+	Root    string // the library folder (the iCloud container's Documents)
+	LogFile string // absolute path; outside iCloud
+	Path    string // PATH for the agent (where yt-dlp is); "" leaves it out
+	// StateHome and CacheHome are XDG_STATE_HOME and XDG_CACHE_HOME of the agent: where the login, the state and
+	// the library lock are. A launchd agent does not read the shell's settings; when the commands run by hand use
+	// other places, the agent has to be told, or it works from its own and does not see the login or the lock.
+	StateHome, CacheHome string // absolute paths; "" leaves them out
+	Interval             int    // StartInterval seconds (300)
+	Throttle             int    // ThrottleInterval seconds (30)
 }
 
 func esc(s string) string {
@@ -82,6 +86,17 @@ func Plist(o Options) (string, error) {
 		if o.Claude != "" {
 			env += "    <key>TERRIER_CLAUDE</key>\n    <string>" + esc(o.Claude) + "</string>\n"
 		}
+	}
+	for name, v := range map[string]string{"StateHome": o.StateHome, "CacheHome": o.CacheHome} {
+		if v != "" && !strings.HasPrefix(v, "/") {
+			return "", fmt.Errorf("%s は絶対パスで指定する: %q", name, v)
+		}
+	}
+	if o.StateHome != "" {
+		env += "    <key>XDG_STATE_HOME</key>\n    <string>" + esc(o.StateHome) + "</string>\n"
+	}
+	if o.CacheHome != "" {
+		env += "    <key>XDG_CACHE_HOME</key>\n    <string>" + esc(o.CacheHome) + "</string>\n"
 	}
 	if o.Path != "" {
 		env += "    <key>PATH</key>\n    <string>" + esc(o.Path) + "</string>\n"

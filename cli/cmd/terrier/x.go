@@ -98,7 +98,7 @@ func runXSync(args []string) error {
 		return err
 	}
 	o.DryRun, o.BackfillOnly = *dry, *backfill
-	o.LockWait = 3 * time.Minute // ingest takes seconds; a scheduled run waits for it rather than lose its turn
+	o.LockWait = 10 * time.Minute // waiting holds nothing: a scheduled run waits for a long ingest rather than lose its turn (six hours)
 	res, err := xsync.Sync(context.Background(), o)
 	if err != nil {
 		return err
@@ -111,7 +111,7 @@ func runXSync(args []string) error {
 		fmt.Println("config/x.yaml で enabled: false になっているので、何もしない")
 		return nil
 	case res.Locked:
-		fmt.Println("ingest か別の書き込みが動いている。何もせず終わる(次の回に回す)")
+		fmt.Fprintln(os.Stderr, "ingest か別の書き込みが 10 分たっても終わらなかったので、今回は何もしなかった(定期なら次の回、6 時間後に流れる)")
 		return nil
 	case *dry && res.Stopped == xsync.StopLoginRequired:
 		return errors.New("X のログインが切れている。terrier x login をやり直す")

@@ -101,6 +101,9 @@ func TestIngestCommands(t *testing.T) {
 	if err := run([]string{"launchd", "plist", "--root", root, "--bin", "/bin/terrier", "--log", "/tmp/x.log", "--job", "x-sync", "--claude", "/bin/claude"}); err == nil {
 		t.Error("x-sync に --claude が通った")
 	}
+	if err := run([]string{"launchd", "plist", "--root", root, "--bin", "/bin/terrier", "--log", "/tmp/x.log", "--state-home", "rel"}); err == nil {
+		t.Error("相対の --state-home が通った")
+	}
 	if err := run([]string{"capture", "not-an-id", "--root", root}); err == nil {
 		t.Error("不正な id が通った")
 	}

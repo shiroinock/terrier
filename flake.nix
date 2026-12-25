@@ -74,6 +74,8 @@
             }).config.launchd.user.agents;
           on = evalWith {
             enable = true;
+            stateHome = "/Users/me/.local/state";
+            cacheHome = "/Users/me/.cache";
             x = {
               enable = true;
               logFile = "/Users/me/Library/Logs/terrier/x-sync.log";
@@ -96,8 +98,21 @@
               ];
             assert lib.all (d: d.Minute == 20) sc.StartCalendarInterval;
             assert sc.StandardOutPath == "/Users/me/Library/Logs/terrier/x-sync.log";
+            assert
+              sc.EnvironmentVariables == {
+                TERRIER_ROOT = "/Users/me/Documents";
+                XDG_STATE_HOME = "/Users/me/.local/state";
+                XDG_CACHE_HOME = "/Users/me/.cache";
+              };
+            assert !(off.terrier-ingest.serviceConfig.EnvironmentVariables ? XDG_STATE_HOME);
+            assert sc.ThrottleInterval == 30 && sc.ProcessType == "Background";
             pkgs.runCommand "terrier-darwin-module-check" { } ''
-              plist=$(${terrier}/bin/terrier launchd plist --job x-sync --bin ${terrier}/bin/terrier --log /l/x-sync.log --root /r)
+              plist=$(${terrier}/bin/terrier launchd plist --job x-sync --bin ${terrier}/bin/terrier --log /l/x-sync.log --root /r \
+                --state-home ${sc.EnvironmentVariables.XDG_STATE_HOME} --cache-home ${sc.EnvironmentVariables.XDG_CACHE_HOME})
+              echo "$plist" | grep -q '<key>XDG_STATE_HOME</key>'
+              echo "$plist" | grep -q '<key>XDG_CACHE_HOME</key>'
+              echo "$plist" | grep -q '<integer>${toString sc.ThrottleInterval}</integer>'
+              echo "$plist" | grep -q '<string>${sc.ProcessType}</string>'
               echo "$plist" | grep -q '<string>${sc.Label}</string>'
               for h in ${lib.concatMapStringsSep " " toString hours}; do
                 echo "$plist" | grep -q "<integer>$h</integer>"
@@ -143,6 +158,15 @@
         }:
         let
           cfg = config.services.terrier;
+          # 3 つの agent に共通の環境変数(置き場と、手で流すときと揃えた XDG の場所)
+          envOf =
+            extra:
+            {
+              TERRIER_ROOT = cfg.root;
+            }
+            // lib.optionalAttrs (cfg.stateHome != null) { XDG_STATE_HOME = cfg.stateHome; }
+            // lib.optionalAttrs (cfg.cacheHome != null) { XDG_CACHE_HOME = cfg.cacheHome; }
+            // extra;
         in
         {
           options.services.terrier = {
@@ -161,6 +185,18 @@
               type = lib.types.str;
               example = "/Users/me/Library/Logs/terrier/ingest.log";
               description = "ログのファイル(iCloud の外)の絶対パス。";
+            };
+            stateHome = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              example = "/Users/me/.local/state";
+              description = "agent の XDG_STATE_HOME(絶対パス)。手でコマンドを流すときの XDG_STATE_HOME と違う場所を使っているときだけ指す(ログインと状態の置き場を揃える)。null なら agent の既定(~/.local/state)。";
+            };
+            cacheHome = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              example = "/Users/me/.cache";
+              description = "agent の XDG_CACHE_HOME(絶対パス)。ロックの置き場。手で流すときと違う場所を使っているときだけ指す。null なら agent の既定(~/.cache)。";
             };
             interval = lib.mkOption {
               type = lib.types.int;
@@ -197,7 +233,7 @@
                 "${cfg.package}/bin/terrier"
                 "ingest"
               ];
-              EnvironmentVariables.TERRIER_ROOT = cfg.root;
+              EnvironmentVariables = envOf { };
               StartInterval = cfg.interval;
               WatchPaths = [ "${cfg.root}/inbox" ];
               ThrottleInterval = 30;
@@ -212,10 +248,9 @@
                   "${cfg.package}/bin/terrier"
                   "summarize"
                 ];
-                EnvironmentVariables = {
-                  TERRIER_ROOT = cfg.root;
-                }
-                // lib.optionalAttrs (cfg.summarize.claude != null) { TERRIER_CLAUDE = cfg.summarize.claude; };
+                EnvironmentVariables = envOf (
+                  lib.optionalAttrs (cfg.summarize.claude != null) { TERRIER_CLAUDE = cfg.summarize.claude; }
+                );
                 StartCalendarInterval = [ { Minute = 40; } ];
                 ThrottleInterval = 30;
                 ProcessType = "Background";
@@ -231,7 +266,7 @@
                   "x"
                   "sync"
                 ];
-                EnvironmentVariables.TERRIER_ROOT = cfg.root;
+                EnvironmentVariables = envOf { };
                 StartCalendarInterval =
                   map
                     (hour: {

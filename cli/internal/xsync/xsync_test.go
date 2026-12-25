@@ -1229,6 +1229,13 @@ func TestALoginThatCannotGetTheLockAfterTheApprovalSaysSo(t *testing.T) {
 	saveWait = 300 * time.Millisecond
 	defer func() { saveWait = old }()
 	f := newFixture(t, 1)
+	revokes := 0
+	f.x.fail = func(r *http.Request) (int, string) {
+		if r.URL.Path == "/2/oauth2/revoke" {
+			revokes++
+		}
+		return 0, ""
+	}
 	var unlock func()
 	lo := f.loginOpts(func(u string) error {
 		var err error
@@ -1247,6 +1254,9 @@ func TestALoginThatCannotGetTheLockAfterTheApprovalSaysSo(t *testing.T) {
 	}
 	if st := f.state2(); st.UserID != "" {
 		t.Error("ロックが取れないのに書いた")
+	}
+	if revokes != 1 {
+		t.Errorf("受け取ったトークンを無効にしていない: %d", revokes)
 	}
 }
 
