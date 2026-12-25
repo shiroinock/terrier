@@ -31,6 +31,7 @@ type Options struct {
 	DryRun          bool
 	BackfillOnly    bool
 	PublishInterval time.Duration // an index is not published more often than this (5 minutes)
+	LockWait        time.Duration // how long to wait for ingest (or another writer) to let go of the lock; 0 does not wait
 }
 
 func (o *Options) now() time.Time {
@@ -98,13 +99,17 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		return res, nil
 	}
 	if !o.DryRun {
-		unlock, ok, err := ingest.TryLock(o.CacheDir)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
+		unlock, err := lockWait(ctx, o.CacheDir, o.LockWait, func() {
+			if o.LockWait > 0 {
+				o.logf("ingest か別の書き込みが動いている。終わるのを待つ(最長 %d 分)", int(o.LockWait.Minutes()))
+			}
+		})
+		if errors.Is(err, errLockBusy) {
 			res.Locked = true
 			return res, nil
+		}
+		if err != nil {
+			return nil, err
 		}
 		defer unlock()
 	}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/shiroinock/terrier/cli/internal/config"
 	"github.com/shiroinock/terrier/cli/internal/xapi"
@@ -80,6 +81,9 @@ func runXLogin(args []string) error {
 	return nil
 }
 
+// xSyncLockWait is how long `terrier x sync` waits for the library lock.
+const xSyncLockWait = 10 * time.Minute
+
 func runXSync(args []string) error {
 	fs := flag.NewFlagSet("x sync", flag.ContinueOnError)
 	root := fs.String("root", "", "置き場")
@@ -97,6 +101,7 @@ func runXSync(args []string) error {
 		return err
 	}
 	o.DryRun, o.BackfillOnly = *dry, *backfill
+	o.LockWait = xSyncLockWait // waiting holds nothing: a scheduled run waits for a long ingest rather than lose its turn (six hours)
 	res, err := xsync.Sync(context.Background(), o)
 	if err != nil {
 		return err
@@ -109,7 +114,7 @@ func runXSync(args []string) error {
 		fmt.Println("config/x.yaml で enabled: false になっているので、何もしない")
 		return nil
 	case res.Locked:
-		fmt.Println("ingest か別の書き込みが動いている。何もせず終わる(次の回に回す)")
+		fmt.Fprintf(os.Stderr, "ingest か別の書き込みが %d 分たっても終わらなかったので、今回は何もしなかった(定期なら次の回、6 時間後に流れる)\n", int(xSyncLockWait.Minutes()))
 		return nil
 	case *dry && res.Stopped == xsync.StopLoginRequired:
 		return errors.New("X のログインが切れている。terrier x login をやり直す")

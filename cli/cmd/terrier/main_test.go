@@ -95,8 +95,30 @@ func TestIngestCommands(t *testing.T) {
 	if err := run([]string{"launchd", "plist", "--root", root, "--bin", "terrier", "--log", "/tmp/x.log"}); err == nil {
 		t.Error("相対の --bin が通った")
 	}
+	if err := run([]string{"launchd", "plist", "--root", root, "--bin", "/bin/terrier", "--log", "/tmp/x.log", "--job", "x-sync"}); err != nil {
+		t.Errorf("x-sync の plist: %v", err)
+	}
+	if err := run([]string{"launchd", "plist", "--root", root, "--bin", "/bin/terrier", "--log", "/tmp/x.log", "--job", "x-sync", "--claude", "/bin/claude"}); err == nil {
+		t.Error("x-sync に --claude が通った")
+	}
+	if err := run([]string{"launchd", "plist", "--root", root, "--bin", "/bin/terrier", "--log", "/tmp/x.log", "--state-home", "rel"}); err == nil {
+		t.Error("相対の --state-home が通った")
+	}
 	if err := run([]string{"capture", "not-an-id", "--root", root}); err == nil {
 		t.Error("不正な id が通った")
+	}
+}
+
+// 手元の TERRIER_X_TOKEN_STORE は x-sync の plist にだけ写る。間違った値が ingest の plist を壊さない。
+func TestTokenStoreEnvOnlyReachesTheXJob(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TERRIER_X_TOKEN_STORE", "File")
+	base := []string{"launchd", "plist", "--root", root, "--bin", "/bin/terrier", "--log", "/tmp/x.log"}
+	if err := run(append(append([]string{}, base...), "--job", "ingest")); err != nil {
+		t.Errorf("ingest の plist が環境変数で壊れた: %v", err)
+	}
+	if err := run(append(append([]string{}, base...), "--job", "x-sync")); err == nil {
+		t.Error("x-sync に不正な環境変数が通った")
 	}
 }
 

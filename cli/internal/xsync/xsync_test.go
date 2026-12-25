@@ -1181,3 +1181,99 @@ func TestAPageThatCannotBeReadIsStillCountedAgainstTheBudget(t *testing.T) {
 		t.Errorf("予算を超えた: %d %+v", st.Used(), res)
 	}
 }
+
+func (f *fixture) loginOpts(open func(string) error) LoginOptions {
+	return LoginOptions{Root: f.root, StateDir: f.state, CacheDir: f.cache, Client: f.x.client(), Store: f.store, Wait: 5 * time.Second,
+		Now: func() time.Time { return f.now }, Open: open}
+}
+
+func TestLoginDoesNotHoldTheLockWhileThePersonIsInTheBrowser(t *testing.T) {
+	f := newFixture(t, 1)
+	var tookIt bool
+	lo := f.loginOpts(func(u string) error {
+		// the browser is open: ingest and the sync can take the lock
+		unlock, ok, err := ingest.TryLock(f.cache)
+		if err != nil || !ok {
+			t.Errorf("承認の待ちのあいだ、ロックを持っている: %v %v", ok, err)
+		} else {
+			tookIt = true
+			unlock()
+		}
+		return approve(u, "GOODCODE")
+	})
+	if _, err := Login(context.Background(), lo); err != nil || !tookIt {
+		t.Fatalf("%v %v", err, tookIt)
+	}
+}
+
+func TestALoginThatMeetsASyncAfterTheApprovalWaitsForItAndKeepsTheCode(t *testing.T) {
+	f := newFixture(t, 1)
+	lo := f.loginOpts(func(u string) error {
+		unlock, err := ingest.Lock(f.cache) // a sync starts while the person is in the browser
+		if err != nil {
+			return err
+		}
+		go func() { time.Sleep(400 * time.Millisecond); unlock() }()
+		return approve(u, "GOODCODE")
+	})
+	if _, err := Login(context.Background(), lo); err != nil {
+		t.Fatalf("同期が始まったせいで承認が無駄になった: %v", err)
+	}
+	if rec, err := f.store.Load("777"); err != nil || rec.Refresh != "R1" {
+		t.Errorf("%+v %v", rec, err)
+	}
+}
+
+func TestALoginThatCannotGetTheLockAfterTheApprovalSaysSo(t *testing.T) {
+	old := saveWait
+	saveWait = 300 * time.Millisecond
+	defer func() { saveWait = old }()
+	f := newFixture(t, 1)
+	revokes := 0
+	f.x.fail = func(r *http.Request) (int, string) {
+		if r.URL.Path == "/2/oauth2/revoke" {
+			revokes++
+		}
+		return 0, ""
+	}
+	var unlock func()
+	lo := f.loginOpts(func(u string) error {
+		var err error
+		unlock, err = ingest.Lock(f.cache)
+		if err != nil {
+			return err
+		}
+		return approve(u, "GOODCODE")
+	})
+	_, err := Login(context.Background(), lo)
+	if unlock != nil {
+		defer unlock()
+	}
+	if err == nil || !strings.Contains(err.Error(), "もう一度 terrier x login") {
+		t.Errorf("%v", err)
+	}
+	if st := f.state2(); st.UserID != "" {
+		t.Error("ロックが取れないのに書いた")
+	}
+	if revokes != 1 {
+		t.Errorf("受け取ったトークンを無効にしていない: %d", revokes)
+	}
+}
+
+func TestASyncWaitsForIngestInsteadOfLosingItsTurn(t *testing.T) {
+	f := newFixture(t, 2)
+	f.login()
+	unlock, err := ingest.Lock(f.cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := f.sync(nil) // LockWait 0: it does not wait
+	if !res.Locked {
+		t.Fatalf("待たないはずが動いた: %+v", res)
+	}
+	go func() { time.Sleep(400 * time.Millisecond); unlock() }()
+	res = f.sync(func(o *Options) { o.LockWait = 5 * time.Second })
+	if res.Locked || res.Created != 2 {
+		t.Errorf("待っても取れなかった: %+v", res)
+	}
+}

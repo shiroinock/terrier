@@ -55,13 +55,14 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	// the library lock is taken before the browser is opened and kept to the end: a sync that is running
-	// is known before anything is asked of the person, and the code (30 seconds) is traded at once.
-	unlock, err := lockWait(o.CacheDir, lockTimeout)
+	// a sync that is running is known before anything is asked of the person: the lock is taken and let go
+	// at once. It is not held while the person is in the browser (ingest and the sync go on), and is taken
+	// again, for a moment, to write the login.
+	unlock0, err := lockWait(ctx, o.CacheDir, lockTimeout)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	unlock0()
 	port := o.Port
 	// only the loopback address: nothing else on the network can reach the receiver
 	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
@@ -154,7 +155,7 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 	if cb.err != nil {
 		return nil, cb.err
 	}
-	// the state and the tokens change under the library lock (taken above); the code lives 30 seconds
+	// the code lives 30 seconds: it is traded at once, before the lock is asked for
 	xctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	tok, err := o.Client.Exchange(xctx, cb.code, verifier, redirect)
@@ -173,6 +174,27 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 	}
 	rec := xtoken.Record{ClientID: o.Client.ClientID, Refresh: tok.RefreshToken, Access: tok.AccessToken,
 		ExpiresAt: o.Now().Add(time.Duration(tok.ExpiresIn) * time.Second)}
+	// the state and the tokens change under the library lock, so that a sync that began meanwhile does not
+	// write its older picture over them. The tokens are in hand and nothing is lost by waiting: a run of
+	// the sync is waited out (the wait is long; it holds the lock for the length of a run).
+	if o.Out != nil {
+		fmt.Fprintln(o.Out, "許可を受け取った。ログインを書く")
+	}
+	unlock, err := lockWait(ctx, o.CacheDir, saveWait, func() {
+		if o.Out != nil {
+			fmt.Fprintln(o.Out, "terrier x sync か ingest が動いている。終わるのを待つ(最長 5 分。トークンは手元にあり、承認はやり直さずに済む)")
+		}
+	})
+	if err != nil {
+		// the tokens are not kept: they are made useless at X, so that no valid login is left unused
+		rctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if rerr := o.Client.Revoke(rctx, tok.RefreshToken); rerr != nil {
+			return nil, fmt.Errorf("%w(許可は受け取ったが、保存できなかった。X でも無効にできなかったので、X のアプリの設定から許可を外してから、もう一度 terrier x login を流す)", err)
+		}
+		return nil, fmt.Errorf("%w(許可は受け取ったが、保存できなかった。もう一度 terrier x login を流す)", err)
+	}
+	defer unlock()
 	if err := o.Store.Save(me.ID, rec); err != nil {
 		return nil, fmt.Errorf("トークンを %s に保存できない: %w", o.Store.Name(), err)
 	}
@@ -228,9 +250,17 @@ func OpenBrowser(url string) error {
 // lockTimeout is how long login and logout wait for the library lock.
 var lockTimeout = 15 * time.Second
 
-// lockWait takes the library lock (the sync holds it for the whole run), waiting a little.
-func lockWait(cacheDir string, wait time.Duration) (func(), error) {
+// errLockBusy: ingest, the sync or another writer still holds the library lock after the wait.
+var errLockBusy = errors.New("terrier x sync か ingest が動いている。終わってから流し直す")
+
+// saveWait is how long login waits for the lock to write what it was given: the sync may be in the middle of a run.
+var saveWait = 5 * time.Minute
+
+// lockWait takes the library lock (the sync holds it for the whole run), waiting for it up to wait.
+// onWait, when given, is called once, when the lock is found taken.
+func lockWait(ctx context.Context, cacheDir string, wait time.Duration, onWait ...func()) (func(), error) {
 	deadline := time.Now().Add(wait)
+	told := false
 	for {
 		unlock, ok, err := ingest.TryLock(cacheDir)
 		if err != nil {
@@ -239,16 +269,30 @@ func lockWait(cacheDir string, wait time.Duration) (func(), error) {
 		if ok {
 			return unlock, nil
 		}
-		if time.Now().After(deadline) {
-			return nil, errors.New("terrier x sync か ingest が動いている。終わってから流し直す")
+		left := time.Until(deadline)
+		if left <= 0 {
+			return nil, errLockBusy
 		}
-		time.Sleep(200 * time.Millisecond)
+		if !told {
+			told = true
+			for _, f := range onWait {
+				f()
+			}
+		}
+		if left > 200*time.Millisecond {
+			left = 200 * time.Millisecond
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(left):
+		}
 	}
 }
 
 // Logout makes the login useless at X (when it can), and forgets it here. The items stay.
 func Logout(ctx context.Context, o Options) (revoked bool, err error) {
-	unlock, err := lockWait(o.CacheDir, lockTimeout)
+	unlock, err := lockWait(ctx, o.CacheDir, lockTimeout)
 	if err != nil {
 		return false, err
 	}
