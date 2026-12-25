@@ -346,3 +346,14 @@ func TestPurgeOfOnePostIsDoneEvenWhenAnUnrelatedFileCannotBeRead(t *testing.T) {
 		t.Fatalf("%+v %v", res, err)
 	}
 }
+
+func TestAFileWithoutAFrontmatterDoesNotStopPurgeAll(t *testing.T) {
+	f := rescanFixture(t, 2)
+	note := filepath.Join(f.root, "items", "2026", "README.md")
+	_ = os.MkdirAll(filepath.Dir(note), 0o755)
+	_ = os.WriteFile(note, []byte("# 置いてあるだけのメモ\n"), 0o644)
+	res, err := f.purge(func(po *PurgeOptions) { po.All = true })
+	if err != nil || !res.Done || res.Unreadable != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+}

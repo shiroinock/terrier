@@ -196,6 +196,8 @@ func runXRescan(args []string) error {
 	switch {
 	case res.Held && *dry:
 		fmt.Printf("(--dry-run: 消してよい数(%d 件)を超えている。上の一覧を見て、よければ --max-gone を付けて流す)\n", res.Limit)
+	case res.Held && res.HeldAgain:
+		fmt.Printf("止めたままの見回りがある(消してよい数 %d 件を超えている)。--dry-run で対象を見て、よければ --max-gone を付けて流す。捨てるなら --force\n", res.Limit)
 	case res.Held:
 		return fmt.Errorf("何も消さずに止めた(%d 件を超えた)。上の一覧を見て、よければ --max-gone を付けて流し直す", res.Limit)
 	case res.Stopped == xsync.StopBudget:
@@ -210,6 +212,9 @@ func runXRescan(args []string) error {
 		return errors.New("X の読み込みが途中で止まった(次の回に続きから。細かくは標準エラーを見る)")
 	case *dry && res.Phase == "ready":
 		fmt.Println("(--dry-run: 資料は変えていない。本番は --dry-run を外して流す。X には聞き直さない)")
+	}
+	if res.Failed > 0 {
+		return fmt.Errorf("書けなかった資料が %d 件ある(消えた投稿の中身が残っているかもしれない。次の回にやり直す)", res.Failed)
 	}
 	return nil
 }

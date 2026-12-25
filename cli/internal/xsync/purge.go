@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 
 	"github.com/shiroinock/terrier/cli/internal/doc"
@@ -98,7 +99,7 @@ func Purge(ctx context.Context, po PurgeOptions) (*PurgeResult, error) {
 		}
 	}
 	if !po.All {
-		res.Quoting = quotingItems(items, po.PostID)
+		res.Quoting = quotingItems(append(append([]xgone.Item(nil), items...), copies...), po.PostID)
 		if len(mine)+len(mineCopies) == 0 {
 			return res, fmt.Errorf("投稿 %s の資料が見つからない", po.PostID)
 		}
@@ -157,7 +158,7 @@ func quotingItems(items []xgone.Item, postID string) []string {
 		}
 	}
 	sort.Strings(out)
-	return out
+	return slices.Compact(out)
 }
 
 // clearAll deletes what the sync keeps about X besides the items: the token, the status in the

@@ -666,3 +666,31 @@ func TestACopyInConflictsCountsTowardsTheLimit(t *testing.T) {
 		t.Fatalf("上限を超えたのに消した: %+v", res)
 	}
 }
+
+func TestNothingDueIsNotAnErrorEvenWhenTheLoginHasExpired(t *testing.T) {
+	f := rescanFixture(t, 3)
+	f.rescan(nil) // a rescan is done: the next is a month away
+	st := f.state2()
+	st.LoginRequired = true
+	if err := saveState(f.state, f.root, st); err != nil {
+		t.Fatal(err)
+	}
+	if res := f.rescan(nil); !res.NotDue || res.Stopped != "" {
+		t.Errorf("次の見回りはまだなのに、ログインの切れを返した: %+v", res)
+	}
+}
+
+func TestAHeldRescanTellsOnlyTheFirstTimeThatItIsHeld(t *testing.T) {
+	f := rescanFixture(t, 10)
+	f.dropFromBookmarks(1, 2, 3, 4)
+	for n := 1; n <= 4; n++ {
+		f.x.gone[postID(n)] = "Not Found Error"
+	}
+	if res := f.rescan(nil); !res.Held || res.HeldAgain {
+		t.Fatalf("%+v", res)
+	}
+	f.now = f.now.Add(24 * time.Hour)
+	if res := f.rescan(nil); !res.Held || !res.HeldAgain {
+		t.Fatalf("2 回目: %+v", res)
+	}
+}

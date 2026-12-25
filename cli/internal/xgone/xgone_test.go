@@ -315,7 +315,7 @@ func TestAPostThatBeginsLikeTheNoteIsStillReplaced(t *testing.T) {
 	}
 }
 
-func TestWipeTakesThePostDateToo(t *testing.T) {
+func TestPurgeAndWipeTakeThePostDate(t *testing.T) {
 	d := parse(t, item(generated, "null", ""))
 	Apply(d, Wipe, now)
 	if d.String("published") != "" {
@@ -323,8 +323,13 @@ func TestWipeTakesThePostDateToo(t *testing.T) {
 	}
 	d = parse(t, item(generated, "null", ""))
 	Apply(d, Purge, now)
-	if d.String("published") == "" {
-		t.Error("purge は published を消さない(消すのは --all のとき)")
+	if d.String("published") != "" || d.Nested("x", "username") != "" || d.Nested("x", "author_id") != "" || d.Nested("x", "id") != postID {
+		t.Errorf("purge は投稿者と日付を外し、id だけ残す: %q %q", d.String("published"), d.Nested("x", "username"))
+	}
+	d = parse(t, item(generated, "null", ""))
+	Apply(d, Unavailable, now)
+	if d.String("published") == "" || d.Nested("x", "username") != "someone" {
+		t.Error("X が読めないと答えただけのときは、投稿者と日付は残す(題に使う)")
 	}
 }
 

@@ -80,6 +80,7 @@ type RescanResult struct {
 	Copies                   int // of those, copies in conflicts/
 	Failed                   int // items that could not be written this time (they are tried at the next run)
 	Held                     bool
+	HeldAgain                bool // it was held already: the person was told then
 	Limit                    int
 	Stopped                  string
 	Warnings                 []string
@@ -173,6 +174,10 @@ func Rescan(ctx context.Context, ro RescanOptions) (*RescanResult, error) {
 	}
 	if st.UserID == "" {
 		return nil, errors.New("X にログインしていない。terrier x login を流す")
+	}
+	if at, perr := time.Parse(time.RFC3339, st.LastRescan); st.Rescan == nil && perr == nil && now.Sub(at) < rescanEvery && !ro.Force {
+		res.NotDue, res.Next = true, at.Add(rescanEvery) // nothing is due: an expired login is not told every day for it
+		return res, nil
 	}
 	if st.LoginRequired {
 		res.Stopped = StopLoginRequired
@@ -465,7 +470,7 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 	o, rs, res := &r.o.Options, r.rs, r.res
 	res.Exists, res.Gone = len(rs.Exists), len(rs.Gone)
 	if at, perr := time.Parse(time.RFC3339, rs.LookupAt); rs.Phase == phaseHeld && (perr != nil || now.Sub(at) > rescanStale) {
-		res.Held = true
+		res.Held, res.HeldAgain = true, true
 		res.warn(fmt.Sprintf("止めた見回りの答えが古い(%d 日より前)ので、何も消さない。--force で最初から聞き直す", int(rescanStale.Hours()/24)))
 		return nil
 	}
@@ -536,7 +541,7 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 	over := nGone > res.Limit
 	wasHeld := rs.Phase == phaseHeld // a held rescan is looked at every day: it tells the person once
 	if over {
-		res.Held = true
+		res.Held, res.HeldAgain = true, wasHeld
 		if !o.DryRun {
 			rs.Phase = phaseHeld
 		}

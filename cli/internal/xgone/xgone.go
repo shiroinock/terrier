@@ -32,7 +32,9 @@ const (
 	// a summary with them. A summary the person edited stays (marked as written about a post that is
 	// not readable any more).
 	Unavailable Mode = iota
-	// Purge: X or the author asked. As Unavailable, and the edited summary goes too.
+	// Purge: X or the author asked. As Unavailable, and the edited summary goes too, and so do the author and the other
+	// posts named in the x block and the date the post was written (the id of the post stays: the list of taken-in posts
+	// is kept by it).
 	Purge
 	// Wipe: the end of the contract (`purge --all`). As Purge, and the whole x block goes (the id, the author, the
 	// other posts named in it), and the date the post was written. The URL stays: it is the person's own link.
@@ -105,8 +107,8 @@ func EffectsOf(d *doc.Doc, mode Mode) Effects {
 			e.EditedSummary = "keep"
 		}
 	}
-	if mode == Wipe {
-		e.Profile = profileLeft(d)
+	if mode != Unavailable {
+		e.Profile = profileLeft(d, mode)
 	}
 	return e
 }
@@ -125,8 +127,11 @@ func hasSection(d *doc.Doc, h string) bool { _, ok := doc.SectionText(d.Body, h)
 // profileKeys are the parts of the x block that name the author and the other posts.
 var profileKeys = []string{"author_id", "username", "name", "conversation_id", "quoted", "reply_to"}
 
-func profileLeft(d *doc.Doc) bool {
-	if d.Get("x") != nil || d.String("published") != "" {
+func profileLeft(d *doc.Doc, mode Mode) bool {
+	if mode == Wipe && d.Get("x") != nil {
+		return true
+	}
+	if d.String("published") != "" {
 		return true
 	}
 	for _, k := range profileKeys {
@@ -292,12 +297,18 @@ func Apply(d *doc.Doc, mode Mode, now time.Time) bool {
 	if first {
 		xs = append(xs, "checked", doc.TS(doc.Stamp(now))) // a second run does not move the day it was checked
 	}
-	if mode == Wipe {
-		if d.Get("published") != nil {
-			d.Set("published", doc.Null())
-		}
+	if mode != Unavailable && d.Get("published") != nil {
+		d.Set("published", doc.Null())
+	}
+	switch mode {
+	case Wipe:
 		d.Meta.Content = dropKey(d.Meta.Content, "x")
-	} else {
+	case Purge:
+		for _, k := range profileKeys {
+			xs = append(xs, k, doc.Null())
+		}
+		d.SetFields("x", xs...)
+	default:
 		d.SetFields("x", xs...)
 	}
 	if first || d.Nested("capture", "state") != "skipped" {
@@ -382,6 +393,9 @@ func scanDir(base string) (items []Item, unreadable int, err error) {
 			return nil
 		}
 		d, herr := doc.ReadHead(p)
+		if errors.Is(herr, doc.ErrNoFrontmatter) {
+			return nil // a file that is not an item (a note put among them)
+		}
 		if herr != nil {
 			unreadable++
 			return nil
