@@ -112,7 +112,7 @@ func TestPurgeTakesTheEditedSummaryToo(t *testing.T) {
 	}
 }
 
-func TestWipeAlsoTakesTheAuthorButKeepsThePostIDAndTheURL(t *testing.T) {
+func TestWipeTakesTheWholeXBlockButKeepsTheURL(t *testing.T) {
 	d := parse(t, item(generated, "null", "draft"))
 	Apply(d, Wipe, now)
 	out := render(t, d)
@@ -121,11 +121,20 @@ func TestWipeAlsoTakesTheAuthorButKeepsThePostIDAndTheURL(t *testing.T) {
 			t.Errorf("%q が残っている:\n%s", gone, out)
 		}
 	}
-	if !strings.Contains(out, "title: X の投稿(読めない)") || !strings.Contains(out, "id: \""+postID+"\"") || !strings.Contains(out, "url: https://x.com/someone/status/"+postID) {
-		t.Errorf("題・id・URL:\n%s", out)
+	if !strings.Contains(out, "title: X の投稿(読めない)") || !strings.Contains(out, "url: https://x.com/someone/status/"+postID) {
+		t.Errorf("題・URL:\n%s", out)
 	}
-	if got := d.Nested("x", "id"); got != postID {
-		t.Errorf("x.id %q", got)
+	if d.Get("x") != nil || strings.Contains(out, "\nx:") || strings.Contains(out, "username") {
+		t.Errorf("x の欄が残っている:\n%s", out)
+	}
+}
+
+// What a person or X asked to be taken away is not named in the title either; what X said is gone is.
+func TestAskedForTitleDoesNotNameTheAuthor(t *testing.T) {
+	d := parse(t, item(generated, "null", "draft"))
+	Apply(d, Purge, now)
+	if d.String("title") != "X の投稿(読めない)" || d.Nested("x", "id") != postID {
+		t.Errorf("題 %q・x.id %q", d.String("title"), d.Nested("x", "id"))
 	}
 }
 
@@ -337,5 +346,24 @@ func TestScanCountsAPlaceholderAndReadsTheConflictCopies(t *testing.T) {
 	}
 	if got, _, _ := ScanCopies(t.TempDir()); len(got) != 0 {
 		t.Error("conflicts が無い置き場")
+	}
+}
+
+// The author changed the name or the username after the title was made: the title is still the CLI's.
+func TestATitleMadeBeforeTheAuthorWasRenamedStillGoes(t *testing.T) {
+	for _, title := range []string{`"旧名さん (@oldname): 投稿の全文"`, `"某さん (@oldname): 投稿の全文"`, `"旧名さん (@someone): 投稿の全文"`, `"旧名さん (@oldname)"`} {
+		d := parse(t, item(title, "null", ""))
+		Apply(d, Purge, now)
+		if d.String("title") != "X の投稿(読めない)" {
+			t.Errorf("%s: 改名前の自動の題が残った: %q", title, d.String("title"))
+		}
+	}
+	// what is not the CLI's form, or not from this post, stays: that cannot be told from the person's own
+	for _, title := range []string{`"旧名さん (@oldname): 別の話"`, `"旧名さん: 投稿の全文"`, `"メモ (@oldname)の話"`} {
+		d := parse(t, item(title, "null", ""))
+		Apply(d, Purge, now)
+		if d.String("title") == "X の投稿(読めない)" {
+			t.Errorf("%s: 人の題かもしれないものを書き換えた", title)
+		}
 	}
 }

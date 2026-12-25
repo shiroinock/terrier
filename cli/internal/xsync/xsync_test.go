@@ -175,7 +175,11 @@ func (f *fakeX) handle(w http.ResponseWriter, r *http.Request) {
 			f.pageTok[tok] = true
 			meta["next_token"] = tok
 		}
-		out, _ := json.Marshal(map[string]any{"data": data, "includes": map[string]any{"users": users, "tweets": quoted, "media": medias}, "meta": meta})
+		inc := map[string]any{"users": users, "tweets": quoted, "media": medias}
+		if r.URL.Query().Get("expansions") == "" { // X sends what was asked for: the rescan asks for the bare posts
+			inc = map[string]any{}
+		}
+		out, _ := json.Marshal(map[string]any{"data": data, "includes": inc, "meta": meta})
 		_, _ = w.Write(out)
 	default:
 		w.WriteHeader(404)

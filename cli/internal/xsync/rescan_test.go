@@ -19,6 +19,10 @@ func rescanFixture(t *testing.T, n int) *fixture {
 	t.Helper()
 	f := newFixture(t, n)
 	f.login()
+	if n > 100 { // a long list is taken in with a bigger budget of the sync
+		_ = os.MkdirAll(filepath.Join(f.root, "config"), 0o755)
+		_ = os.WriteFile(filepath.Join(f.root, "config", "x.yaml"), []byte("daily_budget: 2000\n"), 0o644)
+	}
 	if res := f.sync(nil); res.Created != n {
 		t.Fatalf("取り込みの下ごしらえ: %+v\n%s", res, f.out.String())
 	}
@@ -481,7 +485,7 @@ func TestRescanDoesNotCallEverythingUnbookmarkedWhenNoBookmarkCameBack(t *testin
 }
 
 func TestRescanDoesNotMarkAnItemThatWasMadeAfterItBegan(t *testing.T) {
-	f := rescanFixture(t, 60)
+	f := rescanFixture(t, 160)
 	_ = os.WriteFile(filepath.Join(f.root, "config", "x.yaml"), []byte("rescan_budget: 150\n"), 0o644)
 	if res := f.rescan(nil); res.Stopped != StopBudget || res.Phase != phaseWalk {
 		t.Fatalf("1 日目は途中で止まるはず: %+v", res)
@@ -501,13 +505,13 @@ func TestRescanDoesNotMarkAnItemThatWasMadeAfterItBegan(t *testing.T) {
 	if st := f.state2(); st.Rescan != nil || st.LastRescan == "" {
 		t.Fatalf("見回りが終わっていない: %+v", st.Rescan)
 	}
-	if got := f.read(61); !strings.Contains(got, "state: active") {
+	if got := f.read(161); !strings.Contains(got, "state: active") {
 		t.Errorf("見回りの途中で取り込んだ資料に、外した印が付いた:\n%s", got)
 	}
 }
 
 func TestAWalkThatTakesMoreThanTwoWeeksIsNotThrownAway(t *testing.T) {
-	f := rescanFixture(t, 60)
+	f := rescanFixture(t, 160)
 	_ = os.WriteFile(filepath.Join(f.root, "config", "x.yaml"), []byte("rescan_budget: 150\n"), 0o644)
 	f.rescan(nil)
 	started := f.state2().Rescan.Started
@@ -584,5 +588,81 @@ func TestTheWarningAboutFilesThatCannotBeReadComesOnce(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("警告が %d 回: %v", n, res.Warnings)
+	}
+}
+
+// A post asked about by id is not the user's own: it costs five of the rescan's budget.
+func TestALookupCostsFivePerPostOfTheRescansBudget(t *testing.T) {
+	f := rescanFixture(t, 40)
+	_ = os.WriteFile(filepath.Join(f.root, "config", "x.yaml"), []byte("rescan_budget: 150\n"), 0o644)
+	f.dropFromBookmarks(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+	f.rescan(nil) // the 30 left in the bookmarks cost 30; the 10 that are not are asked about
+	if st := f.state2(); st.Rescan != nil && st.Rescan.Phase != phaseWalk {
+		if got := len(f.x.lookups); got != 1 {
+			t.Fatalf("lookup %d 回", got)
+		}
+	}
+	n := 0
+	for _, ids := range f.x.lookups {
+		n += len(ids)
+	}
+	if n != 10 {
+		t.Fatalf("聞いた投稿 %d 件", n)
+	}
+	if got := len(f.state2().RescanKeys); got != 30+10*lookupCost {
+		t.Errorf("数えた resource %d(30 + 10 × %d のはず)", got, lookupCost)
+	}
+}
+
+func TestALookupNeverAsksForMoreThanTheBudgetAllows(t *testing.T) {
+	f := rescanFixture(t, 40)
+	_ = os.WriteFile(filepath.Join(f.root, "config", "x.yaml"), []byte("rescan_budget: 150\n"), 0o644)
+	f.dropFromBookmarks(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30)
+	res := f.rescan(nil) // 10 walked, 30 to ask about = 150: the budget is 150 so it asks about 24 at most the first day
+	if len(f.state2().RescanKeys) > 150 {
+		t.Fatalf("予算を超えた: %d %+v", len(f.state2().RescanKeys), res)
+	}
+	if res.Stopped != StopBudget {
+		t.Errorf("途中で止まるはず: %+v", res)
+	}
+}
+
+func TestAnItemWhosePostIDIsNotDigitsDoesNotStopTheRescan(t *testing.T) {
+	f := rescanFixture(t, 5)
+	p := f.itemOf(1).Path
+	b, _ := os.ReadFile(p)
+	_ = os.WriteFile(p, []byte(strings.Replace(string(b), "id: \""+postID(1)+"\"", "id: abc", 1)), 0o644)
+	f.dropFromBookmarks(2)
+	f.x.gone[postID(2)] = "Not Found Error"
+	res := f.rescan(nil)
+	if res.Stopped != "" || res.Removed != 1 || len(res.Warnings) == 0 {
+		t.Fatalf("%+v\n%s", res, f.out.String())
+	}
+	if st := f.state2(); st.LastRescan == "" {
+		t.Error("見回りが終わらなかった")
+	}
+}
+
+func TestALongBookmarkListDoesNotMakeAnythingRemoved(t *testing.T) {
+	old := bookmarkReach
+	bookmarkReach = 5
+	defer func() { bookmarkReach = old }()
+	f := rescanFixture(t, 8)
+	f.dropFromBookmarks(1, 2) // still bookmarked in fact, but beyond what X gave
+	res := f.rescan(nil)
+	if res.Marked != 0 || len(res.Warnings) == 0 || strings.Contains(f.read(1), "state: removed") {
+		t.Fatalf("外した印を付けた: %+v", res)
+	}
+}
+
+func TestACopyInConflictsCountsTowardsTheLimit(t *testing.T) {
+	f := rescanFixture(t, 10)
+	for n := 1; n <= 3; n++ {
+		f.x.gone[postID(n)] = "Not Found Error"
+	}
+	f.dropFromBookmarks(1, 2, 3)
+	res := f.rescan(func(ro *RescanOptions) { ro.MaxGone = 2 })
+	if !res.Held || res.Removed != 0 {
+		t.Fatalf("上限を超えたのに消した: %+v", res)
 	}
 }

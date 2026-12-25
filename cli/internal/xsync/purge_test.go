@@ -137,12 +137,20 @@ func TestPurgeAllClearsEverythingOfXAndTheLoginButKeepsWhatThePersonHas(t *testi
 	_ = os.MkdirAll(filepath.Dir(other), 0o755)
 	plain := "---\nid: 01jfa2n4w8k3m5q7r9s1t2v6zz\ntype: clip\ntitle: 普通の資料\nurl: https://example.com/\n---\n## 本文\n\nそのまま。\n"
 	_ = os.WriteFile(other, []byte(plain), 0o644)
+	paths := map[int]string{} // the x block goes, and with it the way to find an item by its post
+	for n := 1; n <= 4; n++ {
+		paths[n] = f.itemOf(n).Path
+	}
+	readAt := func(n int) string { b, _ := os.ReadFile(paths[n]); return string(b) }
 	res, err := f.purge(func(po *PurgeOptions) { po.All = true })
 	if err != nil || !res.Done || len(res.Items) != 4 || len(res.Cleared) < 4 {
 		t.Fatalf("%+v %v", res, err)
 	}
 	for n := 1; n <= 4; n++ {
-		got := f.read(n)
+		got := readAt(n)
+		if strings.Contains(got, "\nx:") || strings.Contains(got, "status_id") {
+			t.Errorf("投稿 %d: x の欄が残っている:\n%s", n, got)
+		}
 		for _, gone := range []string{"作り物の投稿", "要約", "someone" + string(rune('0'+n)) + "\n", "author_id: \"100"} {
 			if strings.Contains(got, gone) && gone != "someone"+string(rune('0'+n))+"\n" {
 				t.Errorf("投稿 %d: %q が残っている", n, gone)
@@ -152,7 +160,7 @@ func TestPurgeAllClearsEverythingOfXAndTheLoginButKeepsWhatThePersonHas(t *testi
 			t.Errorf("投稿 %d: URL が消えた", n)
 		}
 	}
-	if !strings.Contains(f.read(1), "自分のメモ") {
+	if !strings.Contains(readAt(1), "自分のメモ") {
 		t.Error("メモが消えた")
 	}
 	if b, _ := os.ReadFile(other); string(b) != plain {
@@ -178,6 +186,7 @@ func TestPurgeAllKeepsTheListAndTheLoginWhileAFileCannotBeRead(t *testing.T) {
 	broken := filepath.Join(f.root, "items", "2026", "broken.md")
 	_ = os.MkdirAll(filepath.Dir(broken), 0o755)
 	_ = os.WriteFile(broken, []byte("---\n: : :\n"), 0o644)
+	first := f.itemOf(1).Path
 	res, err := f.purge(func(po *PurgeOptions) { po.All = true })
 	if err != nil || res.Done || res.Unreadable != 1 || len(res.Cleared) != 0 {
 		t.Fatalf("%+v %v", res, err)
@@ -188,7 +197,7 @@ func TestPurgeAllKeepsTheListAndTheLoginWhileAFileCannotBeRead(t *testing.T) {
 	if _, err := f.store.Load("777"); err != nil {
 		t.Error("読めないファイルがあるのにトークンを消した")
 	}
-	if strings.Contains(f.read(1), "作り物の投稿") {
+	if b, _ := os.ReadFile(first); strings.Contains(string(b), "作り物の投稿") {
 		t.Error("読めた資料は消えているはず")
 	}
 }
@@ -323,6 +332,17 @@ func TestPurgeSaysSoWhenTheIndexCannotBeMadeAgainAndIsRunAgainEvenWithNothingToW
 	_ = os.Chmod(idx, 0o755)
 	res, err := f.purge(func(po *PurgeOptions) { po.PostID = postID(1) }) // nothing to write now: the index is still made
 	if err != nil || !res.Done || res.Items[0].Changed {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+func TestPurgeOfOnePostIsDoneEvenWhenAnUnrelatedFileCannotBeRead(t *testing.T) {
+	f := rescanFixture(t, 3)
+	broken := filepath.Join(f.root, "items", "2026", "broken.md")
+	_ = os.MkdirAll(filepath.Dir(broken), 0o755)
+	_ = os.WriteFile(broken, []byte("---\n: : :\n"), 0o644)
+	res, err := f.purge(func(po *PurgeOptions) { po.PostID = postID(1) })
+	if err != nil || !res.Done || res.Unreadable != 1 {
 		t.Fatalf("%+v %v", res, err)
 	}
 }

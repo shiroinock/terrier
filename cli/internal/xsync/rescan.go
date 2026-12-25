@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/shiroinock/terrier/cli/internal/index"
@@ -22,7 +23,11 @@ import (
 // that is a lot of posts at once.
 const (
 	rescanEvery = 28 * 24 * time.Hour // a rescan is started at most this often
-	rescanStale = 14 * 24 * time.Hour // what the lookups said is not used after this long: they are asked again
+	// a post asked about by id is not the user's own, and X counts it five times what one of the user's own costs
+	lookupCost = 5
+	// X gives only the newest few hundred bookmarks: a walk that came to this many is taken to have been cut short
+	bookmarkReachDefault = 700
+	rescanStale          = 14 * 24 * time.Hour // what the lookups said is not used after this long: they are asked again
 	// reading the bookmarks goes on over days (it has a budget of its own), so it is given longer: a walk
 	// that has not come to its end in a month is started again
 	rescanWalkStale = 30 * 24 * time.Hour
@@ -130,7 +135,6 @@ func (r *rescanner) persist() error {
 // Rescan goes on with the monthly rescan, or starts one when it is due.
 func Rescan(ctx context.Context, ro RescanOptions) (*RescanResult, error) {
 	o := ro.Options
-	ro.Options = o
 	if o.Client == nil || o.Store == nil {
 		return nil, errors.New("xsync: Client と Store が要る")
 	}
@@ -201,7 +205,7 @@ func Rescan(ctx context.Context, ro RescanOptions) (*RescanResult, error) {
 		}
 		rs = &RescanState{Started: stamp(now), Phase: phaseWalk}
 	}
-	r := &rescanner{o: &ro, cfg: cfg, st: &st, rs: rs, res: res, per: max(perPost, st.PerPost)}
+	r := &rescanner{o: &ro, cfg: cfg, st: &st, rs: rs, res: res, per: 1}
 	r.keys = o.rescanKeysToday(&st)
 	if rs.Phase == phaseWalk || rs.Phase == phaseLookup {
 		r.sess, err = openSession(o.Client, o.Store, st.UserID, o.now)
@@ -313,7 +317,7 @@ func (r *rescanner) walk(ctx context.Context) error {
 			r.res.Stopped = StopBudget
 			return nil
 		}
-		b, err := r.call(ctx, func(a string) ([]byte, error) { return r.sess.client.Bookmarks(ctx, a, uid, size, r.rs.WalkToken) })
+		b, err := r.call(ctx, func(a string) ([]byte, error) { return r.sess.client.BookmarkIDs(ctx, a, uid, size, r.rs.WalkToken) })
 		var xe *xapi.Error
 		if errors.As(err, &xe) && xe.BadPageToken() && r.rs.WalkToken != "" && r.walks < 1 {
 			r.walks++
@@ -376,6 +380,10 @@ func (r *rescanner) startLookup() error {
 		if it.PostID == "" || (it.State != "" && it.State != "active" && it.State != "removed") {
 			continue
 		}
+		if !validPostID(it.PostID) {
+			r.res.warn("x.id が数字でない資料がある。見回りの対象にしない")
+			continue
+		}
 		r.rs.Eligible++
 		if !seen[it.PostID] {
 			cand[it.PostID] = true
@@ -395,7 +403,7 @@ func (r *rescanner) startLookup() error {
 func (r *rescanner) lookup(ctx context.Context) error {
 	rs := r.rs
 	for rs.Cursor < len(rs.Cands) {
-		n := min(xapi.MaxLookup, len(rs.Cands)-rs.Cursor, r.remaining())
+		n := min(xapi.MaxLookup, len(rs.Cands)-rs.Cursor, r.remaining()/lookupCost)
 		if n < 1 {
 			r.res.Stopped = StopBudget
 			return nil
@@ -407,13 +415,16 @@ func (r *rescanner) lookup(ctx context.Context) error {
 		}
 		resp, err := xpost.Parse(b)
 		if err != nil {
-			for i := 0; i < n; i++ {
+			for i := 0; i < n*lookupCost; i++ {
 				r.keys[fmt.Sprintf("~%d/%d", len(r.keys), i)] = true
 			}
 			return r.stop(ctx, err)
 		}
-		for _, t := range resp.Data {
-			r.keys["post:"+t.ID] = true
+		// a post asked about by id is not the user's own: X counts it at lookupCost (what is gone is counted too, to be safe)
+		for _, id := range ids {
+			for i := 0; i < lookupCost; i++ {
+				r.keys[fmt.Sprintf("lookup:%s/%d", id, i)] = true
+			}
 		}
 		v := xpost.Verdicts(resp, ids)
 		for _, id := range ids {
@@ -433,6 +444,13 @@ func (r *rescanner) lookup(ctx context.Context) error {
 	rs.Phase = phaseReady
 	return r.persist()
 }
+
+func validPostID(id string) bool {
+	return id != "" && len(id) <= 20 && strings.Trim(id, "0123456789") == ""
+}
+
+// bookmarkReach is a variable for the tests.
+var bookmarkReach = bookmarkReachDefault
 
 // limit is how many posts that are gone may be removed in one run.
 func (r *rescanner) limit() int {
@@ -460,9 +478,13 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 	}
 	started, _ := time.Parse(time.RFC3339, rs.Started)
 	seen, exists, gone := set(rs.Seen), set(rs.Exists), set(rs.Gone)
+	// "not a bookmark any more" is said only when the walk can be trusted to have reached them all: X may answer with an empty
+	// list, and it gives only the newest bookmarks (a few hundred), so a long list is cut short and what is beyond is not "removed"
+	trust := len(rs.Seen) > 0 && len(rs.Seen) < bookmarkReach
 	if len(rs.Seen) == 0 && rs.Eligible > 0 {
-		// no bookmark was met at all: X may have answered with an empty list. "Not a bookmark any more" is not said of anything.
 		res.warn("ブックマークが 1 件も返らなかったので、「ブックマークから外れた」印は付けない")
+	} else if len(rs.Seen) >= bookmarkReach {
+		res.warn("ブックマークが多く、X が返す範囲(新しい方から数百件)で足りないかもしれないので、「ブックマークから外れた」印は付けない")
 	}
 	type act struct {
 		it      xgone.Item
@@ -480,7 +502,7 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 			acts = append(acts, act{it: it, kind: "gone"})
 		case st == "removed" && seen[it.PostID]:
 			acts = append(acts, act{it: it, kind: "active"})
-		case st == "active" && len(rs.Seen) > 0 && exists[it.PostID] && (it.Bookmarked || it.Source == "api") && !it.Created.IsZero() && it.Created.Before(started):
+		case st == "active" && trust && exists[it.PostID] && (it.Bookmarked || it.Source == "api") && !it.Created.IsZero() && it.Created.Before(started):
 			// an item made after the rescan began (the sync goes on meanwhile) was not among the bookmarks read at its start:
 			// that says nothing about it
 			acts = append(acts, act{it: it, kind: "removed"})
@@ -500,12 +522,16 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 			goneCopies = append(goneCopies, c)
 		}
 	}
-	nGone := 0
+	goneHere := map[string]bool{} // the posts that would go, the copies in conflicts/ among them
 	for _, a := range acts {
 		if a.kind == "gone" {
-			nGone++
+			goneHere[a.it.PostID] = true
 		}
 	}
+	for _, c := range goneCopies {
+		goneHere[c.PostID] = true
+	}
+	nGone := len(goneHere)
 	res.Limit = r.limit()
 	over := nGone > res.Limit
 	wasHeld := rs.Phase == phaseHeld // a held rescan is looked at every day: it tells the person once

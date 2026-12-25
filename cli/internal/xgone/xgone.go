@@ -34,8 +34,8 @@ const (
 	Unavailable Mode = iota
 	// Purge: X or the author asked. As Unavailable, and the edited summary goes too.
 	Purge
-	// Wipe: the end of the contract (`purge --all`). As Purge, and the author and the other posts named
-	// in the x block go too. The id of the post stays: the item still says which post it was.
+	// Wipe: the end of the contract (`purge --all`). As Purge, and the whole x block goes (the id, the author, the
+	// other posts named in it), and the date the post was written. The URL stays: it is the person's own link.
 	Wipe
 )
 
@@ -46,10 +46,10 @@ const stateUnavailable = "unavailable"
 type Effects struct {
 	Body          bool   // the text of "## 本文" is replaced by a short note
 	Thumbnail     bool   // the picture of X (a link) goes
-	Title         bool   // the title was made from the post: it becomes "@name の投稿(読めない)"
+	Title         bool   // the title was made from the post: it becomes "@name の投稿(読めない)" (X says it is gone) or "X の投稿(読めない)"
 	DraftSummary  bool   // a draft of a summary goes
 	EditedSummary string // "" (none), "keep" (stays, marked) or "remove"
-	Profile       bool   // the author and the related posts in the x block go (Wipe)
+	Profile       bool   // the x block goes, with the author and the related posts in it (Wipe)
 }
 
 // None says nothing would change.
@@ -126,7 +126,7 @@ func hasSection(d *doc.Doc, h string) bool { _, ok := doc.SectionText(d.Body, h)
 var profileKeys = []string{"author_id", "username", "name", "conversation_id", "quoted", "reply_to"}
 
 func profileLeft(d *doc.Doc) bool {
-	if d.String("published") != "" {
+	if d.Get("x") != nil || d.String("published") != "" {
 		return true
 	}
 	for _, k := range profileKeys {
@@ -184,7 +184,15 @@ func machineTitle(d *doc.Doc) bool {
 		case strings.HasPrefix(title, who+": "):
 			tail = strings.TrimPrefix(title, who+": ")
 		default:
-			return false
+			// the author changed the name or the username after the title was made: the form is still the one the CLI makes
+			if whoOnly.MatchString(title) {
+				return true
+			}
+			loc := whoPrefix.FindStringIndex(title)
+			if loc == nil {
+				return false
+			}
+			tail = title[loc[1]:]
 		}
 	}
 	tail = plainLine(tail)
@@ -207,6 +215,13 @@ func machineTitle(d *doc.Doc) bool {
 	return false
 }
 
+// whoPrefix is "<name> (@user): " and whoOnly is "<name> (@user)": how the CLI names an author in a title. What follows the prefix
+// is still checked against the body.
+var (
+	whoPrefix = regexp.MustCompile(`^(?:.+? \(@[A-Za-z0-9_]{1,15}\)|@[A-Za-z0-9_]{1,15}): `)
+	whoOnly   = regexp.MustCompile(`^.+ \(@[A-Za-z0-9_]{1,15}\)$`)
+)
+
 // plainLine is a line without the marks the body adds (a quotation mark, the escapes of Markdown).
 func plainLine(l string) string {
 	l = strings.TrimSpace(l)
@@ -221,7 +236,7 @@ func newTitle(d *doc.Doc, mode Mode) string {
 		return ""
 	}
 	t := "X" + unreadableSuffix
-	if u := d.Nested("x", "username"); u != "" && mode != Wipe {
+	if u := d.Nested("x", "username"); u != "" && mode == Unavailable { // what X said is gone is named; what was asked for is not
 		t = "@" + u + unreadableSuffix
 	}
 	if t == strings.TrimSpace(d.String("title")) {
@@ -278,14 +293,13 @@ func Apply(d *doc.Doc, mode Mode, now time.Time) bool {
 		xs = append(xs, "checked", doc.TS(doc.Stamp(now))) // a second run does not move the day it was checked
 	}
 	if mode == Wipe {
-		for _, k := range profileKeys {
-			xs = append(xs, k, doc.Null())
-		}
 		if d.Get("published") != nil {
 			d.Set("published", doc.Null())
 		}
+		d.Meta.Content = dropKey(d.Meta.Content, "x")
+	} else {
+		d.SetFields("x", xs...)
 	}
-	d.SetFields("x", xs...)
 	if first || d.Nested("capture", "state") != "skipped" {
 		d.SetFields("capture", "state", doc.Str("skipped"), "at", doc.TS(doc.Stamp(now)), "error", doc.Null())
 	}

@@ -194,6 +194,8 @@ func runXRescan(args []string) error {
 	}
 	fmt.Println()
 	switch {
+	case res.Held && *dry:
+		fmt.Printf("(--dry-run: 消してよい数(%d 件)を超えている。上の一覧を見て、よければ --max-gone を付けて流す)\n", res.Limit)
 	case res.Held:
 		return fmt.Errorf("何も消さずに止めた(%d 件を超えた)。上の一覧を見て、よければ --max-gone を付けて流し直す", res.Limit)
 	case res.Stopped == xsync.StopBudget:
@@ -217,8 +219,8 @@ func runXRescan(args []string) error {
 func runXPurge(args []string) error {
 	fs := flag.NewFlagSet("x purge", flag.ContinueOnError)
 	root := fs.String("root", "", "置き場")
-	all := fs.Bool("all", false, "X から取ったものを全部消す(契約を終えるとき)。--yes が要る")
-	yes := fs.Bool("yes", false, "--all を本当に流す")
+	all := fs.Bool("all", false, "X から取ったものを全部消す(契約を終えるとき)。件数を見せて確かめる")
+	yes := fs.Bool("yes", false, "--all の確かめを省く(端末でなければ、これが要る)")
 	dry := fs.Bool("dry-run", false, "何も消さずに、消える資料と中身の一覧を出す")
 	pos, err := parseN(fs, args, 0, 1)
 	if err != nil {
@@ -227,9 +229,6 @@ func runXPurge(args []string) error {
 	if *all == (len(pos) == 1) {
 		return errors.New("使い方: terrier x purge <投稿の id> [--dry-run] | terrier x purge --all [--dry-run | --yes]")
 	}
-	if *all && !*dry && !*yes {
-		return errors.New("--all は X から取ったものを全部消す。まず --dry-run で一覧を見て、よければ --yes を付ける")
-	}
 	r, err := config.Root(*root)
 	if err != nil {
 		return err
@@ -237,6 +236,21 @@ func runXPurge(args []string) error {
 	o, err := xOptions(r)
 	if err != nil {
 		return err
+	}
+	if *all && !*dry && !*yes {
+		// say how many items it would be, and ask: a terminal is asked, anything else must say --yes
+		o.DryRun = true
+		preview, perr := xsync.Purge(context.Background(), xsync.PurgeOptions{Options: o, All: true})
+		if perr != nil {
+			return perr
+		}
+		fmt.Printf("X から取ったものを全部消す: 資料 %d 件(うち衝突コピー %d 件)の中身・取り込み済みの控え・同期の状態・トークン・manifest の X の欄。URL・メモ・タグ・コレクションは残る\n", len(preview.Items), copyCount(preview.Items))
+		if preview.Unreadable > 0 {
+			fmt.Printf("読めないファイルが %d 件ある(その中の X の資料は消せない)\n", preview.Unreadable)
+		}
+		if !askYes(os.Stdin, "本当に消すなら yes と打つ: ") {
+			return errors.New("消さなかった。terrier x purge --all --dry-run で一覧を見て、よければ --yes を付けて(または端末で yes と答えて)流す")
+		}
 	}
 	o.DryRun = *dry
 	o.LockWait = xSyncLockWait
@@ -292,6 +306,27 @@ func runXPurge(args []string) error {
 		return errors.New("書けなかった資料がある(上を見て、もう一度流す)")
 	}
 	return nil
+}
+
+func copyCount(items []xsync.PurgeItem) int {
+	n := 0
+	for _, it := range items {
+		if it.Copy {
+			n++
+		}
+	}
+	return n
+}
+
+// askYes asks on a terminal and reads "yes". Anything else (a pipe, a file, no answer) is no.
+func askYes(in *os.File, prompt string) bool {
+	if fi, err := in.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	fmt.Print(prompt)
+	var ans string
+	_, _ = fmt.Fscanln(in, &ans)
+	return strings.TrimSpace(ans) == "yes"
 }
 
 func runXStatus(args []string) error {

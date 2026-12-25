@@ -116,7 +116,8 @@ func Purge(ctx context.Context, po PurgeOptions) (*PurgeResult, error) {
 		res.Items = append(res.Items, pi)
 	}
 	sort.Slice(res.Items, func(i, j int) bool { return res.Items[i].ItemID < res.Items[j].ItemID })
-	res.Done = unreadable == 0
+	// a file that cannot be read may hold any post when everything is to go; for one post it is only told
+	res.Done = !po.All || unreadable == 0
 	for _, pi := range res.Items {
 		if pi.Err != nil {
 			res.Done = false
