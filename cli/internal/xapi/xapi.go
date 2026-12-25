@@ -224,7 +224,7 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, form
 	if err != nil {
 		return nil, nil, &netError{err}
 	}
-	telemetry.Logger().DebugContext(ctx, "x api answered", "http.method", method, "http.path", path, "http.status", resp.StatusCode, "bytes", len(b))
+	telemetry.Logger().DebugContext(ctx, "x api answered", "http.method", method, "http.route", route(path), "http.status", resp.StatusCode, "bytes", len(b))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, resp, decodeError(resp, b)
 	}
@@ -337,4 +337,15 @@ func (c *Client) Bookmarks(ctx context.Context, access, userID string, max int, 
 func IsNetwork(err error) bool {
 	var ne *netError
 	return errors.As(err, &ne)
+}
+
+// route is the path without the account in it: the log keeps the kind of call, not whose it was.
+func route(path string) string {
+	parts := strings.Split(path, "/")
+	for i, p := range parts {
+		if p != "" && strings.Trim(p, "0123456789") == "" {
+			parts[i] = ":id"
+		}
+	}
+	return strings.Join(parts, "/")
 }

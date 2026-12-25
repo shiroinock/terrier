@@ -135,9 +135,10 @@ func TestXCommandsRefuseWhatTheyDoNotKnow(t *testing.T) {
 	if err := run([]string{"x", "fly"}); err == nil {
 		t.Error("知らないサブコマンドが通った")
 	}
-	if err := run([]string{"x", "sync", "--root", filepath.Join(t.TempDir(), "無い")}); err == nil {
+	missing := filepath.Join(t.TempDir(), "無い")
+	if err := run([]string{"x", "sync", "--root", missing}); err == nil {
 		t.Error("置き場が無いのに通った")
-	} else if _, serr := os.Stat(filepath.Join("無い")); serr == nil {
+	} else if _, serr := os.Stat(missing); serr == nil {
 		t.Error("置き場を作った")
 	}
 }
