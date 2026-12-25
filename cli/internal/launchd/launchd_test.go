@@ -74,3 +74,39 @@ func TestSummarizePlist(t *testing.T) {
 		t.Error("claude を指さないのに環境変数がある")
 	}
 }
+
+func TestXSyncPlist(t *testing.T) {
+	s, err := Plist(Options{Job: JobXSync, Binary: "/nix/store/x-terrier/bin/terrier", Root: "/r", LogFile: "/l/x-sync.log", Path: "/usr/bin:/bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := xml.NewDecoder(strings.NewReader(s))
+	dec.Strict = true
+	for {
+		if _, err := dec.Token(); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatalf("XML が壊れている: %v\n%s", err, s)
+		}
+	}
+	for _, want := range []string{"<string>dev.shiroinock.terrier.x-sync</string>", "<string>/nix/store/x-terrier/bin/terrier</string>\n    <string>x</string>\n    <string>sync</string>",
+		"<key>StartCalendarInterval</key>\n  <array>", "<integer>3</integer>", "<integer>9</integer>", "<integer>15</integer>", "<integer>21</integer>",
+		"<key>Minute</key>\n      <integer>20</integer>", "<key>TERRIER_ROOT</key>", "<key>PATH</key>", "x-sync.log</string>", "<string>Background</string>"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("%q が無い:\n%s", want, s)
+		}
+	}
+	if n := strings.Count(s, "<key>Hour</key>"); n != 4 {
+		t.Errorf("時刻が %d 個", n)
+	}
+	for _, not := range []string{"WatchPaths", "StartInterval", "TERRIER_CLAUDE", "<string>ingest</string>"} {
+		if strings.Contains(s, not) {
+			t.Errorf("%q がある:\n%s", not, s)
+		}
+	}
+	// ingest の plist は今までどおり(引数は 1 つ)
+	ing, _ := Plist(Options{Binary: "/b", Root: "/r", LogFile: "/l"})
+	if !strings.Contains(ing, "<string>/b</string>\n    <string>ingest</string>\n  </array>") {
+		t.Errorf("ingest の引数が変わった:\n%s", ing)
+	}
+}

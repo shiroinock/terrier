@@ -47,6 +47,67 @@
         default = terrier;
       });
 
+      # nix-darwin のモジュールを(読み込みはせず)評価して、出る launchd の設定が Go の plist と合うかを見る
+      checks = forAllSystems (
+        pkgs:
+        let
+          lib = pkgs.lib;
+          terrier = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+          evalWith =
+            terrierConfig:
+            (lib.evalModules {
+              specialArgs = { inherit pkgs; };
+              modules = [
+                self.darwinModules.default
+                {
+                  options.launchd.user.agents = lib.mkOption {
+                    type = lib.types.attrsOf lib.types.attrs;
+                    default = { };
+                  };
+                  config.services.terrier = {
+                    root = "/Users/me/Documents";
+                    logFile = "/Users/me/Library/Logs/terrier/ingest.log";
+                  }
+                  // terrierConfig;
+                }
+              ];
+            }).config.launchd.user.agents;
+          on = evalWith {
+            enable = true;
+            x = {
+              enable = true;
+              logFile = "/Users/me/Library/Logs/terrier/x-sync.log";
+            };
+          };
+          off = evalWith { enable = true; };
+          sc = on.terrier-x.serviceConfig;
+          hours = map (d: d.Hour) sc.StartCalendarInterval;
+        in
+        {
+          darwin-module =
+            assert on ? terrier-ingest;
+            assert !(off ? terrier-x);
+            assert sc.Label == "dev.shiroinock.terrier.x-sync";
+            assert
+              sc.ProgramArguments == [
+                "${terrier}/bin/terrier"
+                "x"
+                "sync"
+              ];
+            assert lib.all (d: d.Minute == 20) sc.StartCalendarInterval;
+            assert sc.StandardOutPath == "/Users/me/Library/Logs/terrier/x-sync.log";
+            pkgs.runCommand "terrier-darwin-module-check" { } ''
+              plist=$(${terrier}/bin/terrier launchd plist --job x-sync --bin ${terrier}/bin/terrier --log /l/x-sync.log --root /r)
+              echo "$plist" | grep -q '<string>${sc.Label}</string>'
+              for h in ${lib.concatMapStringsSep " " toString hours}; do
+                echo "$plist" | grep -q "<integer>$h</integer>"
+              done
+              [ "$(echo "$plist" | grep -c '<key>Hour</key>')" = ${toString (builtins.length hours)} ]
+              touch $out
+            '';
+        }
+      );
+
       apps = forAllSystems (pkgs: {
         default = {
           type = "app";
@@ -120,6 +181,14 @@
                 description = "claude の絶対パス($TERRIER_CLAUDE に入る)。null なら agent の PATH から探す。claude は Nix の依存にしない(認証が使う人のもの)。";
               };
             };
+            x = {
+              enable = lib.mkEnableOption "terrier x sync(X のブックマークを 6 時間ごと(3:20・9:20・15:20・21:20)に取る launchd の user agent。先に `terrier x login` を手で流しておく)";
+              logFile = lib.mkOption {
+                type = lib.types.str;
+                example = "/Users/me/Library/Logs/terrier/x-sync.log";
+                description = "x sync のログのファイル(iCloud の外)の絶対パス。";
+              };
+            };
           };
           config = lib.mkIf cfg.enable {
             launchd.user.agents.terrier-ingest.serviceConfig = {
@@ -152,6 +221,33 @@
                 ProcessType = "Background";
                 StandardOutPath = cfg.summarize.logFile;
                 StandardErrorPath = cfg.summarize.logFile;
+              };
+            };
+            launchd.user.agents.terrier-x = lib.mkIf cfg.x.enable {
+              serviceConfig = {
+                Label = "dev.shiroinock.terrier.x-sync";
+                ProgramArguments = [
+                  "${cfg.package}/bin/terrier"
+                  "x"
+                  "sync"
+                ];
+                EnvironmentVariables.TERRIER_ROOT = cfg.root;
+                StartCalendarInterval =
+                  map
+                    (hour: {
+                      Hour = hour;
+                      Minute = 20;
+                    })
+                    [
+                      3
+                      9
+                      15
+                      21
+                    ];
+                ThrottleInterval = 30;
+                ProcessType = "Background";
+                StandardOutPath = cfg.x.logFile;
+                StandardErrorPath = cfg.x.logFile;
               };
             };
           };

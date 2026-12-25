@@ -36,7 +36,7 @@ const usage = `terrier — 資料の置き場の CLI
   terrier x status | logout                     接続と今日の resource を見る / トークンを無効にして消す
   terrier check [--root DIR]                    衝突コピー・壊れた frontmatter・iCloud から落ちていないものを数える
   terrier inbox add URL [--note TEXT] [--title T] [--collection C]... [--tag T]... [--root DIR]
-  terrier launchd plist --bin PATH --log FILE [--root DIR] [--path PATH] [--job ingest|summarize] [--claude PATH]   launchd の plist を出す(読み込みはしない)
+  terrier launchd plist --bin PATH --log FILE [--root DIR] [--path PATH] [--job ingest|summarize|x-sync] [--claude PATH]   launchd の plist を出す(読み込みはしない)
   terrier nou import --db FILE [--attachments DIR] [--root DIR] [--dry-run]
   terrier nou attachments-script --db FILE --bucket NAME [--out DIR]
 
@@ -429,7 +429,7 @@ func runLaunchd(args []string) error {
 	bin := fs.String("bin", "", "terrier の絶対パス")
 	logf := fs.String("log", "", "ログのファイル(iCloud の外。例 ~/Library/Logs/terrier/ingest.log を絶対パスで)")
 	path := fs.String("path", "", "agent の PATH(yt-dlp のある場所)")
-	job := fs.String("job", "ingest", "ingest か summarize(毎時 40 分に要約の下書きを作る)")
+	job := fs.String("job", "ingest", "ingest・summarize(毎時 40 分に要約の下書きを作る)・x-sync(6 時間ごとに X のブックマークを取る)")
 	claude := fs.String("claude", "", "summarize: claude の絶対パス(TERRIER_CLAUDE に入れる。空なら PATH から探す)")
 	if _, err := parse(fs, args[1:], 0); err != nil {
 		return err

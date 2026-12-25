@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/shiroinock/terrier/cli/internal/config"
 	"github.com/shiroinock/terrier/cli/internal/xapi"
@@ -97,6 +98,7 @@ func runXSync(args []string) error {
 		return err
 	}
 	o.DryRun, o.BackfillOnly = *dry, *backfill
+	o.LockWait = 3 * time.Minute // ingest takes seconds; a scheduled run waits for it rather than lose its turn
 	res, err := xsync.Sync(context.Background(), o)
 	if err != nil {
 		return err

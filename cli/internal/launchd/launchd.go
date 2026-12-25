@@ -1,4 +1,4 @@
-// Package launchd renders the launchd plists for `terrier ingest` and `terrier summarize`.
+// Package launchd renders the launchd plists for `terrier ingest`, `terrier summarize` and `terrier x sync`.
 // It only makes text: nothing here loads anything into launchd.
 package launchd
 
@@ -15,15 +15,23 @@ const Label = "dev.shiroinock.terrier.ingest"
 // SummarizeLabel is the label of the summarize agent.
 const SummarizeLabel = "dev.shiroinock.terrier.summarize"
 
+// XSyncLabel is the label of the X sync agent.
+const XSyncLabel = "dev.shiroinock.terrier.x-sync"
+
 // Jobs of Options.Job.
 const (
 	JobIngest    = "ingest"
 	JobSummarize = "summarize"
+	JobXSync     = "x-sync" // `terrier x sync`, every six hours (3:20, 9:20, 15:20, 21:20)
 )
+
+// XSyncTimes are the hours (at minute 20) the X sync runs. 9:20 in Japan is just after the day of X's
+// count begins (00:00 UTC); a Mac that was asleep runs the missed turn once when it wakes.
+var XSyncTimes = []int{3, 9, 15, 21}
 
 // Options of Plist.
 type Options struct {
-	Job      string // JobIngest (default) or JobSummarize: once an hour, at minute 40
+	Job      string // JobIngest (default), JobSummarize (once an hour, at minute 40) or JobXSync (every six hours)
 	Claude   string // JobSummarize: absolute path of claude, passed as TERRIER_CLAUDE; "" leaves it to PATH
 	Binary   string // absolute path of terrier
 	Root     string // the library folder (the iCloud container's Documents)
@@ -53,6 +61,7 @@ func Plist(o Options) (string, error) {
 		if o.Claude != "" && !strings.HasPrefix(o.Claude, "/") {
 			return "", fmt.Errorf("Claude は絶対パスで指定する: %q", o.Claude)
 		}
+	case JobXSync:
 	default:
 		return "", fmt.Errorf("知らない仕事: %q", o.Job)
 	}
@@ -63,6 +72,11 @@ func Plist(o Options) (string, error) {
 		o.Throttle = 30
 	}
 	label, env := Label, ""
+	args := []string{o.Job}
+	if o.Job == JobXSync {
+		label = XSyncLabel
+		args = []string{"x", "sync"}
+	}
 	if o.Job == JobSummarize {
 		label = SummarizeLabel
 		if o.Claude != "" {
@@ -89,6 +103,20 @@ func Plist(o Options) (string, error) {
   </dict>
 `
 	}
+	if o.Job == JobXSync {
+		var sb strings.Builder
+		sb.WriteString("  <key>StartCalendarInterval</key>\n  <array>\n")
+		for _, h := range XSyncTimes {
+			fmt.Fprintf(&sb, "    <dict>\n      <key>Hour</key>\n      <integer>%d</integer>\n      <key>Minute</key>\n      <integer>20</integer>\n    </dict>\n", h)
+		}
+		sb.WriteString("  </array>\n")
+		schedule = sb.String()
+	}
+	var argXML strings.Builder
+	argXML.WriteString("    <string>" + esc(o.Binary) + "</string>\n")
+	for _, a := range args {
+		argXML.WriteString("    <string>" + a + "</string>\n")
+	}
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -98,9 +126,7 @@ func Plist(o Options) (string, error) {
   <string>` + label + `</string>
   <key>ProgramArguments</key>
   <array>
-    <string>` + esc(o.Binary) + `</string>
-    <string>` + o.Job + `</string>
-  </array>
+` + argXML.String() + `  </array>
   <key>EnvironmentVariables</key>
   <dict>
     <key>TERRIER_ROOT</key>
