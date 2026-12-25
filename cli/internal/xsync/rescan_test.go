@@ -694,3 +694,37 @@ func TestAHeldRescanTellsOnlyTheFirstTimeThatItIsHeld(t *testing.T) {
 		t.Fatalf("2 回目: %+v", res)
 	}
 }
+
+func TestForceWithDryRunIsRefusedAndKeepsWhatWasStored(t *testing.T) {
+	f := rescanFixture(t, 10)
+	f.dropFromBookmarks(1, 2, 3, 4)
+	for n := 1; n <= 4; n++ {
+		f.x.gone[postID(n)] = "Not Found Error"
+	}
+	if res := f.rescan(nil); !res.Held {
+		t.Fatalf("%+v", res)
+	}
+	before := f.state2().Rescan
+	_, err := Rescan(context.Background(), RescanOptions{Options: func() Options { o := f.opts(); o.DryRun = true; return o }(), Force: true})
+	if err == nil {
+		t.Fatal("--force と --dry-run が通った")
+	}
+	if after := f.state2().Rescan; after == nil || after.Phase != phaseHeld || len(after.Gone) != len(before.Gone) {
+		t.Errorf("止めた見回りが変わった: %+v", after)
+	}
+}
+
+func TestAnExpiredLoginDoesNotStopTheFinishOfWhatIsKnown(t *testing.T) {
+	f := rescanFixture(t, 10)
+	f.dropFromBookmarks(2)
+	f.x.gone[postID(2)] = "Not Found Error"
+	f.rescan(func(ro *RescanOptions) { ro.DryRun = true }) // asked: the answers are kept, ready to be applied
+	st := f.state2()
+	st.LoginRequired = true
+	if err := saveState(f.state, f.root, st); err != nil {
+		t.Fatal(err)
+	}
+	if res := f.rescan(nil); res.Stopped != "" || res.Removed != 1 {
+		t.Errorf("ログインが切れていても、聞き終えた答えは使えるはず: %+v", res)
+	}
+}

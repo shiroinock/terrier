@@ -201,7 +201,7 @@ func TestAddressesWrittenInAreNotRewrittenAgain(t *testing.T) {
 }
 
 func TestVerdictsSaysGoneOnlyWhenXSaysSoPlainly(t *testing.T) {
-	ids := []string{"1", "2", "3", "4", "5", "6", "7", "8"}
+	ids := []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}
 	nf := `"title":"Not Found Error","resource_type":"tweet","parameter":"ids","type":"https://api.twitter.com/2/problems/resource-not-found"`
 	au := `"title":"Authorization Error","resource_type":"tweet","parameter":"ids","type":"https://api.twitter.com/2/problems/not-authorized-for-resource"`
 	body := `{"data":[{"id":"1","text":"x"},{"id":"6","text":"x"}],"errors":[
@@ -210,21 +210,25 @@ func TestVerdictsSaysGoneOnlyWhenXSaysSoPlainly(t *testing.T) {
 	 {"value":"4","resource_id":"4","title":"Forbidden","resource_type":"tweet","parameter":"ids","type":"https://api.twitter.com/2/problems/client-forbidden"},
 	 {"value":"6","resource_id":"6",` + nf + `},
 	 {"value":"7","resource_id":"7","title":"Not Found Error","resource_type":"user","parameter":"ids","type":"https://api.twitter.com/2/problems/resource-not-found"},
-	 {"value":"8","resource_id":"8","title":"Not Found Error","resource_type":"tweet","parameter":"ids","type":"https://api.twitter.com/2/problems/not-authorized-for-resource"}]}`
+	 {"value":"8","resource_id":"8","title":"Not Found Error","resource_type":"tweet","parameter":"ids","type":"https://api.twitter.com/2/problems/not-authorized-for-resource"},
+	 {"value":"9","resource_id":"9","title":"Authorization Error","resource_type":"tweet","parameter":"id","type":"https://api.twitter.com/2/problems/not-authorized-for-resource"},
+	 {"value":"10","resource_id":"10","title":"Not Found Error","resource_type":"tweet","parameter":"other","type":"https://api.twitter.com/2/problems/resource-not-found"}]}`
 	r, err := Parse([]byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	v := Verdicts(r, ids)
 	want := map[string]Verdict{
-		"1": Exists,  // in data
-		"2": Gone,    // not found
-		"3": Gone,    // not readable
-		"4": Unknown, // another reason (forbidden)
-		"5": Unknown, // not mentioned at all
-		"6": Exists,  // in data AND in errors: not plain, nothing is taken away
-		"7": Unknown, // an error about a user, not a post
-		"8": Unknown, // the title and the type disagree
+		"1":  Exists,  // in data
+		"2":  Gone,    // not found
+		"3":  Gone,    // not readable
+		"4":  Unknown, // another reason (forbidden)
+		"5":  Unknown, // not mentioned at all
+		"6":  Exists,  // in data AND in errors: not plain, nothing is taken away
+		"7":  Unknown, // an error about a user, not a post
+		"8":  Unknown, // the title and the type disagree
+		"9":  Gone,    // not readable, with the parameter "id" that X sends for it
+		"10": Unknown, // another parameter
 	}
 	for id, w := range want {
 		if v[id] != w {

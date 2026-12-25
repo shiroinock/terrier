@@ -584,7 +584,7 @@ func goneError(e Error, id string) bool {
 	if e.ResourceID != "" && e.Value != "" && e.ResourceID != e.Value {
 		return false
 	}
-	if e.ResourceType != "tweet" || (e.Parameter != "" && e.Parameter != "ids") {
+	if e.ResourceType != "tweet" || (e.Parameter != "" && e.Parameter != "ids" && e.Parameter != "id") {
 		return false
 	}
 	kind := e.Type

@@ -136,6 +136,9 @@ func (r *rescanner) persist() error {
 // Rescan goes on with the monthly rescan, or starts one when it is due.
 func Rescan(ctx context.Context, ro RescanOptions) (*RescanResult, error) {
 	o := ro.Options
+	if ro.Force && o.DryRun {
+		return nil, errors.New("--force は前の見回りを捨てて始め直す。--dry-run と一緒には使えない")
+	}
 	if o.Client == nil || o.Store == nil {
 		return nil, errors.New("xsync: Client と Store が要る")
 	}
@@ -179,10 +182,6 @@ func Rescan(ctx context.Context, ro RescanOptions) (*RescanResult, error) {
 		res.NotDue, res.Next = true, at.Add(rescanEvery) // nothing is due: an expired login is not told every day for it
 		return res, nil
 	}
-	if st.LoginRequired {
-		res.Stopped = StopLoginRequired
-		return res, nil
-	}
 	rs := st.Rescan
 	if rs != nil {
 		switch {
@@ -202,6 +201,10 @@ func Rescan(ctx context.Context, ro RescanOptions) (*RescanResult, error) {
 				rs = nil
 			}
 		}
+	}
+	if st.LoginRequired && (rs == nil || rs.Phase == phaseWalk || rs.Phase == phaseLookup) { // what is known is finished without X
+		res.Stopped = StopLoginRequired
+		return res, nil
 	}
 	if rs == nil {
 		if at, perr := time.Parse(time.RFC3339, st.LastRescan); perr == nil && now.Sub(at) < rescanEvery && !ro.Force {

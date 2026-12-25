@@ -194,8 +194,9 @@ func clearAll(o Options) (cleared []string, err error) {
 	for _, f := range seenFiles {
 		if rerr := os.Remove(f); rerr != nil && !os.IsNotExist(rerr) {
 			return cleared, fmt.Errorf("取り込み済みの控えを消せない: %w", rerr)
+		} else if rerr == nil {
+			removed++
 		}
-		removed++
 	}
 	if removed > 0 {
 		cleared = append(cleared, "取り込み済みの控え(config/x-seen.tsv)")
