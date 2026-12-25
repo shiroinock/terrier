@@ -60,6 +60,9 @@ func (x *xSpec) node(now time.Time) *yaml.Node {
 	)
 }
 
+// isAPI reports whether the post comes from the API (the default source).
+func (x *xSpec) isAPI() bool { return x.source == "" || x.source == XSourceAPI }
+
 // sections are the sections the CLI owns for a post: "## 本文" only. The person's own "## メモ" (and
 // anything else) is never part of it.
 func (x *xSpec) sections() []doc.Section {
@@ -70,6 +73,27 @@ func (x *xSpec) sections() []doc.Section {
 // shared from a phone). The x block is added when missing. While the body of the item has not been
 // fetched (capture is not done), the text from X fills it. It reports whether d changed.
 func (x *xSpec) mergeInto(d *doc.Doc, now time.Time) bool {
+	if x.isAPI() && xSourceOf(d) == XSourceOEmbed && captureDone(d) && (d.Nested("x", "state") == "" || d.Nested("x", "state") == "active") {
+		// the body of this item came from oEmbed (text, author, a day): what the API gives is more (pictures,
+		// the quoted post, the reply, the time, the whole of a long post), so the item is raised to it. What a
+		// person wrote (title, notes, a summary, tags, collections) is not touched.
+		// the known keys are set one by one: a key somebody else put under x: stays
+		nd := x.node(now)
+		var kv []any
+		for i := 0; i+1 < len(nd.Content); i += 2 {
+			kv = append(kv, nd.Content[i].Value, nd.Content[i+1])
+		}
+		d.SetFields("x", kv...)
+		telemetry.Logger().Debug("an oembed item raised to the api result", "item.id", d.String("id"))
+		d.Body = doc.ReplaceManaged(d.Body, x.sections())
+		if d.String("published") == "" && !x.m.CreatedAt.IsZero() {
+			d.Set("published", doc.TS(doc.Stamp(x.m.CreatedAt)))
+		}
+		if d.String("thumbnail") == "" && x.m.Thumbnail() != "" {
+			d.Set("thumbnail", doc.Str(x.m.Thumbnail()))
+		}
+		return true
+	}
 	changed := false
 	if d.Get("x") == nil {
 		d.Set("x", x.node(now))
@@ -81,7 +105,7 @@ func (x *xSpec) mergeInto(d *doc.Doc, now time.Time) bool {
 	if d.String("title") == "" {
 		d.Set("title", doc.Str(x.m.Title()))
 	}
-	if d.String("published") == "" && !x.m.CreatedAt.IsZero() {
+	if d.String("published") == "" && !x.m.CreatedAt.IsZero() && !x.m.DateOnly {
 		d.Set("published", doc.TS(doc.Stamp(x.m.CreatedAt)))
 	}
 	if d.String("thumbnail") == "" && x.m.Thumbnail() != "" {
@@ -90,6 +114,20 @@ func (x *xSpec) mergeInto(d *doc.Doc, now time.Time) bool {
 	d.Body = doc.ReplaceManaged(d.Body, x.sections())
 	d.SetFields("capture", "state", doc.Str("done"), "at", doc.TS(doc.Stamp(now)), "error", doc.Null(), "attempts", doc.Int(captureAttempts(d)))
 	return true
+}
+
+// xSourceOf is the "x.source" of an item ("" when it has no x block).
+func xSourceOf(d *doc.Doc) string {
+	x := d.Get("x")
+	if x == nil || x.Kind != yaml.MappingNode {
+		return ""
+	}
+	for i := 0; i+1 < len(x.Content); i += 2 {
+		if x.Content[i].Value == "source" {
+			return x.Content[i+1].Value
+		}
+	}
+	return ""
 }
 
 func captureDone(d *doc.Doc) bool {

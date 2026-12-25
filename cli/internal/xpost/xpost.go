@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"html"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/shiroinock/terrier/cli/internal/doc"
 	"github.com/shiroinock/terrier/cli/internal/urlnorm"
@@ -150,6 +152,8 @@ type Material struct {
 	Name           string
 	Text           string // the full text: note_tweet when there is one, links written out
 	CreatedAt      time.Time
+	DateOnly       bool // CreatedAt is a day only (oEmbed says no time): the body shows the day, and there is no "published" time
+	Inert          bool // Text is plain text from an untrusted source: the body writes it so that it cannot become Markdown
 	ConversationID string
 	ReplyTo        string // id of the post this one replies to ("" when none)
 	Lang           string
@@ -414,7 +418,11 @@ func safeImageURL(raw string) bool {
 func (m *Material) Body() string {
 	var parts []string
 	if m.Text != "" {
-		parts = append(parts, doc.CloseFence(m.Text))
+		t := m.Text
+		if m.Inert {
+			t = InertMarkdown(t)
+		}
+		parts = append(parts, doc.CloseFence(t))
 	}
 	var imgs []string
 	for _, md := range m.Media {
@@ -438,7 +446,9 @@ func (m *Material) Body() string {
 	if m.ReplyTo != "" {
 		tail = append(tail, "返信先: https://x.com/i/web/status/"+m.ReplyTo)
 	}
-	if !m.CreatedAt.IsZero() {
+	if !m.CreatedAt.IsZero() && m.DateOnly {
+		tail = append(tail, "投稿: "+m.CreatedAt.Format("2006-01-02"))
+	} else if !m.CreatedAt.IsZero() {
 		tail = append(tail, "投稿: "+m.CreatedAt.In(jst).Format("2006-01-02 15:04")+"(JST)")
 	}
 	if len(tail) > 0 {
@@ -494,3 +504,49 @@ func escapeMD(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	return strings.NewReplacer("\\", "\\\\", "[", "\\[", "]", "\\]", "`", "\\`", "*", "\\*", "_", "\\_", "<", "\\<", ">", "\\>").Replace(s)
 }
+
+var (
+	lineStart = regexp.MustCompile(`^([#>+\-*=~|:])`)
+	numbered  = regexp.MustCompile(`^(\p{N}+)([.)])`)
+	entity    = regexp.MustCompile(`&([#A-Za-z])`)
+)
+
+// InertMarkdown writes plain text so that it stays text in Markdown: no HTML tag, link, image, entity,
+// emphasis or code, and no line that turns into a heading, a list, a quote, a table, a fence or an
+// indented code block. Each line loses its leading white space.
+func InertMarkdown(s string) string {
+	s = strings.NewReplacer("\\", "\\\\", "<", "\\<", "[", "\\[", "]", "\\]", "`", "\\`", "*", "\\*", "~", "\\~", "|", "\\|").Replace(s)
+	s = entity.ReplaceAllString(s, `\&$1`)
+	s = escapeUnderscores(s)
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		l = strings.TrimLeftFunc(l, unicode.IsSpace)
+		switch {
+		case lineStart.MatchString(l):
+			l = `\` + l
+		case numbered.MatchString(l):
+			l = numbered.ReplaceAllString(l, `$1\$2`)
+		}
+		lines[i] = l
+	}
+	return strings.Join(lines, "\n")
+}
+
+// escapeUnderscores escapes every "_" that is not between two letters or digits (inside a word it is
+// plain text: user_name stays as it is).
+func escapeUnderscores(s string) string {
+	rs := []rune(s)
+	var sb strings.Builder
+	for i, r := range rs {
+		if r == '_' {
+			inWord := i > 0 && i+1 < len(rs) && isWord(rs[i-1]) && isWord(rs[i+1])
+			if !inWord {
+				sb.WriteByte('\\')
+			}
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
+}
+
+func isWord(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }

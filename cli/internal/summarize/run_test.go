@@ -11,8 +11,11 @@ import (
 	"time"
 
 	"github.com/shiroinock/terrier/cli/internal/doc"
+	"github.com/shiroinock/terrier/cli/internal/index"
 	"github.com/shiroinock/terrier/cli/internal/ingest"
 	"github.com/shiroinock/terrier/cli/internal/testutil"
+	"github.com/shiroinock/terrier/cli/internal/xpost"
+	"github.com/shiroinock/terrier/cli/internal/xseen"
 )
 
 type fakeRunner struct {
@@ -489,5 +492,56 @@ func TestALimitStopsTheRunWithoutCountingFailures(t *testing.T) {
 	}
 	if st := o.loadState(); len(st.Failures) != 0 {
 		t.Errorf("上限を資料の失敗に数えた: %v", st.Failures)
+	}
+}
+
+// oEmbed で入った資料に、あとから API の同期が同じ投稿を持ってきて本文が書き直されても、要約の下書きは下書きのまま
+// (hash は要約の節だけのものなので、本文の書き換えでは変わらない)。
+func TestADraftSurvivesTheAPIRaisingAnOEmbedItem(t *testing.T) {
+	f := newFixture(t)
+	p := f.item(1, func(s string) string {
+		s = strings.Replace(s, "x:\n  id: \"1\"", "x:\n  id: \"1869000000000000001\"\n  source: oembed", 1)
+		return strings.Replace(s, "type: clip\n", "type: clip\nurl: https://x.com/someone/status/1869000000000000001\ntitle: 題\n", 1)
+	})
+	if res, err := Run(context.Background(), f.opts(&fakeRunner{})); err != nil || res.Written != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	before := f.read(p)
+	hash := before.Nested("summary", "hash")
+	b, err := os.ReadFile("../xpost/testdata/bookmarks.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := xpost.Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m *xpost.Material
+	for _, c := range xpost.Materials(r) {
+		if c.ID == "1869000000000000001" {
+			m = c
+		}
+	}
+	snap, err := index.Build(index.Options{Root: f.root, StateDir: f.state, SnapshotOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, _ := xseen.Load(f.root)
+	res, _, err := ingest.PutX(ingest.XOptions{Root: f.root, Now: f.now, Bookmarked: f.now}, ingest.NewLibrary(snap.Snapshot), seen, m)
+	if err != nil || res != ingest.XMerged {
+		t.Fatalf("%v %v", res, err)
+	}
+	d := f.read(p)
+	if d.Nested("x", "source") != "api" {
+		t.Fatalf("API に上がっていない: %v", d.Get("x"))
+	}
+	if txt, _ := doc.SectionText(d.Body, "本文"); txt == "X の本文" {
+		t.Error("本文が書き直されていない")
+	}
+	if !IsDraft(d) || Reconcile(d) || d.Nested("summary", "hash") != hash {
+		t.Errorf("要約の下書きが壊れた: %v", d.Get("summary"))
+	}
+	if res, err := Run(context.Background(), f.opts(&fakeRunner{})); err != nil || res.Written != 0 {
+		t.Errorf("もう一度流したら要約を書き直した: %+v %v", res, err)
 	}
 }

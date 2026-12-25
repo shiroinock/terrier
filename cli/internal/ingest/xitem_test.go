@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -332,5 +333,136 @@ func TestPutXRefusesAPostIDThatIsNotDigits(t *testing.T) {
 	m := &xpost.Material{ID: "abc", Text: "x"}
 	if _, _, err := PutX(e.xopts(), e.library(t), seen, m); err == nil || len(e.items(t)) != 0 {
 		t.Errorf("%v %d", err, len(e.items(t)))
+	}
+}
+
+// oEmbed で本文が入った資料に、あとから API の同期が同じ投稿を持ってきたら、API の結果に上げる。
+// 人のもの(題・メモ・タグ・要約・コレクション)は残る。
+func TestPutXRaisesAnOEmbedItemToTheAPIResult(t *testing.T) {
+	e := setup(t)
+	o := &Options{Root: e.root}
+	shared := "https://x.com/someone/status/" + postA
+	key, _ := urlnorm.Normalize(shared)
+	ref, err := o.create(&inbox.Entry{URL: shared, Title: "自分で付けた題", Tags: []string{"あとで"}, Note: "共有のメモ"}, key, nil, e.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(e.root, ref.Path)
+	oe := &xpost.Material{ID: postA, Username: "someone", Name: "誰か", Text: "oEmbed の短い本文", CreatedAt: time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC), DateOnly: true, Inert: true}
+	if ok, err := o.applyOEmbed(context.Background(), p, oe, shared, e.now, false); err != nil || !ok {
+		t.Fatalf("%v %v", ok, err)
+	}
+	// 要約の節と frontmatter の summary が付いている(hash の扱いは summarize の試験で見る)
+	d, _ := readItem(t, e.root, ref.Path)
+	d.Body = strings.Replace(d.Body, "## 本文", "## 要約\n\n- 下書きの点\n\n## 本文", 1)
+	d.Set("summary", doc.Map("state", doc.Str("draft"), "by", doc.Str("claude"), "model", doc.Str("m"), "at", doc.TS(doc.Stamp(e.now)), "hash", doc.Str("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+	out, _ := d.Render()
+	if err := os.WriteFile(p, out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := readItem(t, e.root, ref.Path)
+	if before.Nested("x", "source") != "oembed" || before.String("published") != "" {
+		t.Fatalf("前提: %s", before.Nested("x", "source"))
+	}
+	seen, _ := xseen.Load(e.root)
+	res, id, err := PutX(e.xopts(), e.library(t), seen, materials(t)[postA])
+	if err != nil || res != XMerged || id != ref.ID {
+		t.Fatalf("%v %v %v", res, id, err)
+	}
+	d, text2 := readItem(t, e.root, ref.Path)
+	if err := testutil.ValidateFrontmatter(testutil.Schemas(t), []byte(text2)); err != nil {
+		t.Fatalf("%v\n%s", err, text2)
+	}
+	if d.Nested("x", "source") != "api" || d.Nested("x", "author_id") == "" || d.Nested("x", "bookmarked") == "" || d.Nested("x", "state") != "active" {
+		t.Errorf("x が API の値になっていない:\n%s", text2)
+	}
+	if d.String("published") != "2026-12-19T22:03:00+09:00" || d.String("thumbnail") == "" {
+		t.Errorf("published・thumbnail: %q %q", d.String("published"), d.String("thumbnail"))
+	}
+	if strings.Contains(d.Body, "oEmbed の短い本文") || !strings.Contains(d.Body, materials(t)[postA].Text[:10]) || !strings.Contains(d.Body, "引用") {
+		t.Errorf("本文が API の本文になっていない:\n%s", d.Body)
+	}
+	if d.String("title") != "自分で付けた題" || !strings.Contains(d.Body, "共有のメモ") || !strings.Contains(text2, "あとで") || !strings.Contains(text2, "  - "+collX) {
+		t.Errorf("人のものが変わった:\n%s", text2)
+	}
+	if strings.Join(headings(d.Body), ",") != "メモ,要約,本文" || !strings.Contains(d.Body, "下書きの点") {
+		t.Errorf("節の順か要約: %v\n%s", headings(d.Body), d.Body)
+	}
+	if d.Nested("summary", "state") != "draft" || d.Nested("summary", "hash") != "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+		t.Errorf("要約の印が変わった")
+	}
+	// 2 回目は何も書かない
+	lib := e.library(t)
+	b1, _ := os.ReadFile(p)
+	if res, _, err := PutX(e.xopts(), lib, seen, materials(t)[postA]); err != nil || res != XSkipped {
+		t.Errorf("%v %v", res, err)
+	}
+	lost, _ := xseen.Load(t.TempDir())
+	if res, _, err := PutX(e.xopts(), lib, lost, materials(t)[postA]); err != nil || res != XSkipped {
+		t.Errorf("控えが無いとき: %v %v", res, err)
+	}
+	if b2, _ := os.ReadFile(p); string(b1) != string(b2) {
+		t.Error("2 回目で書き換えた")
+	}
+}
+
+// ページから取った本文(oEmbed でない)は、今までどおり触らない(TestPutXLeavesAFetchedBodyAlone)。
+// oEmbed の資料でも、同期が来る前に消した墓標の資料は触らない。
+func TestPutXLeavesAnOEmbedItemOfATombstoneAlone(t *testing.T) {
+	e := setup(t)
+	seen, _ := xseen.Load(e.root)
+	seen.Add(postA, e.now, "01jfa2n4w8k3m5q7r9s1t2v6xz")
+	seen.ForgetItem(postA)
+	o := &Options{Root: e.root}
+	shared := "https://x.com/someone/status/" + postA
+	key, _ := urlnorm.Normalize(shared)
+	ref, _ := o.create(&inbox.Entry{URL: shared}, key, nil, e.now)
+	oe := &xpost.Material{ID: postA, Username: "someone", Text: "oEmbed の短い本文", Inert: true}
+	if _, err := o.applyOEmbed(context.Background(), filepath.Join(e.root, ref.Path), oe, shared, e.now, false); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(filepath.Join(e.root, ref.Path))
+	res, _, err := PutX(e.xopts(), e.library(t), seen, materials(t)[postA])
+	after, _ := os.ReadFile(filepath.Join(e.root, ref.Path))
+	if err != nil || res != XSkipped || string(before) != string(after) {
+		t.Errorf("%v %v", res, err)
+	}
+}
+
+// x の中に人や別の道具が足した鍵は、API に上げても残る。x.state が active でない資料は、上げずに今までどおり。
+func TestRaisingKeepsOtherKeysAndSkipsAnItemThatIsNotActive(t *testing.T) {
+	e := setup(t)
+	o := &Options{Root: e.root}
+	shared := "https://x.com/someone/status/" + postA
+	key, _ := urlnorm.Normalize(shared)
+	ref, _ := o.create(&inbox.Entry{URL: shared}, key, nil, e.now)
+	p := filepath.Join(e.root, ref.Path)
+	oe := &xpost.Material{ID: postA, Username: "someone", Text: "oEmbed の短い本文", Inert: true}
+	if _, err := o.applyOEmbed(context.Background(), p, oe, shared, e.now, false); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := readItem(t, e.root, ref.Path)
+	d.SetFields("x", "custom", doc.Str("人が足した"), "state", doc.Str("unavailable"))
+	out, _ := d.Render()
+	_ = os.WriteFile(p, out, 0o644)
+	seen, _ := xseen.Load(e.root)
+	if _, _, err := PutX(e.xopts(), e.library(t), seen, materials(t)[postA]); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = readItem(t, e.root, ref.Path)
+	if d.Nested("x", "source") != "oembed" || d.Nested("x", "state") != "unavailable" || !strings.Contains(d.Body, "oEmbed の短い本文") {
+		t.Errorf("active でない資料を上げた: %v", d.Get("x"))
+	}
+	// active に戻すと上がり、足した鍵は残る
+	d.SetFields("x", "state", doc.Str("active"))
+	out, _ = d.Render()
+	_ = os.WriteFile(p, out, 0o644)
+	seen2, _ := xseen.Load(t.TempDir())
+	if _, _, err := PutX(e.xopts(), e.library(t), seen2, materials(t)[postA]); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = readItem(t, e.root, ref.Path)
+	if d.Nested("x", "source") != "api" || d.Nested("x", "custom") != "人が足した" {
+		t.Errorf("上がっていないか、足した鍵が消えた: %v", d.Get("x"))
 	}
 }

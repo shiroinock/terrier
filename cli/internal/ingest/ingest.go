@@ -23,6 +23,8 @@ import (
 	"github.com/shiroinock/terrier/cli/internal/telemetry"
 	"github.com/shiroinock/terrier/cli/internal/ulid"
 	"github.com/shiroinock/terrier/cli/internal/urlnorm"
+	"github.com/shiroinock/terrier/cli/internal/xoembed"
+	"github.com/shiroinock/terrier/cli/internal/xpost"
 	"golang.org/x/text/unicode/norm"
 	"gopkg.in/yaml.v3"
 )
@@ -666,6 +668,31 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 	}
 	var r *capture.Result
 	var ferr error
+	if key.Kind == urlnorm.X {
+		done, src := captureDone(d), xSourceOf(d)
+		switch {
+		case done && src == XSourceAPI:
+			// the sync owns this post (its pictures, its quote): the page is no better, and nothing is fetched
+			return false, errors.New("API の同期が持つ投稿なので、取り直さない(本文はそのまま)")
+		case done && src == XSourceOEmbed:
+			// asked for again by hand: oEmbed once more; when it cannot answer, the body stays as it is
+			m, oerr := xoembed.Fetch(ctx, o.Fetcher.HTTP, o.Fetcher.OEmbedBase, key.ID)
+			if oerr != nil {
+				return false, fmt.Errorf("oEmbed から取り直せなかった(本文はそのまま): %w", oerr)
+			}
+			return o.applyOEmbed(ctx, path, m, raw, now, true)
+		case !done && src != XSourceAPI:
+			// a post shared by hand that has no body yet: oEmbed gives its text, author and day. When it
+			// cannot (deleted, protected, X unreachable) the page is fetched as before, and the failure is
+			// recorded as before.
+			m, oerr := xoembed.Fetch(ctx, o.Fetcher.HTTP, o.Fetcher.OEmbedBase, key.ID)
+			if oerr == nil {
+				return o.applyOEmbed(ctx, path, m, raw, now, false)
+			}
+			telemetry.Logger().DebugContext(ctx, "oembed not used", "item.id", itemID, telemetry.Err(oerr))
+		}
+		// otherwise (a body from the page, or an item of the sync that has no body yet) the page is fetched, as before
+	}
 	if key.Kind == urlnorm.YouTube {
 		r, ferr = o.Fetcher.YouTube(ctx, raw, urlnorm.IsShortsURL(raw))
 	} else {
@@ -704,6 +731,40 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 	d.SetFields("capture", "state", doc.Str("done"), "at", doc.TS(stamp), "error", doc.Null(), "attempts", doc.Int(attempts))
 	d.Set("updated", doc.TS(stamp))
 	telemetry.Logger().InfoContext(ctx, "captured", "item.id", itemID, "item.type", itemType, "attempt", attempts+1)
+	return true, writeDoc(path, d)
+}
+
+// applyOEmbed writes what oEmbed said about a post into the item (the file is read again: the person
+// may have edited it while we were fetching). The "x:" block says source: oembed; a title the person
+// wrote stays.
+func (o *Options) applyOEmbed(ctx context.Context, path string, m *xpost.Material, raw string, now time.Time, refresh bool) (bool, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	d, err := doc.Parse(b)
+	if err != nil {
+		return false, err
+	}
+	if captureDone(d) && !refresh {
+		return true, nil // the body came in while we were fetching: the item has it, nothing to write
+	}
+	if t := d.String("title"); t == raw || strings.TrimSpace(t) == "" {
+		d.Set("title", doc.Str(m.Title()))
+	}
+	spec := &xSpec{m: m, source: XSourceOEmbed}
+	if refresh {
+		d.Body = doc.ReplaceManaged(d.Body, spec.sections())
+		d.SetFields("capture", "state", doc.Str("done"), "at", doc.TS(doc.Stamp(now)), "error", doc.Null(), "attempts", doc.Int(captureAttempts(d)))
+		d.SetFields("x", "checked", doc.TS(doc.Stamp(now)))
+	} else {
+		spec.mergeInto(d, now)
+		if xSourceOf(d) != XSourceOEmbed {
+			d.SetFields("x", "source", doc.Str(XSourceOEmbed)) // the body of this item came from oEmbed, whatever the block said
+		}
+	}
+	d.Set("updated", doc.TS(doc.Stamp(now)))
+	telemetry.Logger().InfoContext(ctx, "captured", "item.id", d.String("id"), "item.type", d.String("type"), "via", "oembed")
 	return true, writeDoc(path, d)
 }
 

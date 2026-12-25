@@ -49,7 +49,8 @@ type Fetcher struct {
 	YtDlp        string // command; "" means $TERRIER_YTDLP or "yt-dlp" from PATH
 	TempDir      string // where yt-dlp works; "" means os.TempDir()
 	MaxBody      int64
-	AllowPrivate bool // allow loopback / private addresses (tests only)
+	AllowPrivate bool   // allow loopback / private addresses (tests only)
+	OEmbedBase   string // the oEmbed endpoint for X posts; "" means the real one (tests only)
 }
 
 // New returns a Fetcher that refuses private addresses.
