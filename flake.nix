@@ -47,7 +47,9 @@
         default = terrier;
       });
 
-      # nix-darwin のモジュールを(読み込みはせず)評価して、出る launchd の設定が Go の plist と合うかを見る
+      # nix-darwin のモジュールを(読み込みはせず)評価して、出る launchd の設定が Go の plist と合うかを見る。
+      # 本物の nix-darwin ではなく、launchd.user.agents だけを持つ代わりの定義で評価するので、見るのはこのモジュールが
+      # 決める鍵(TERRIER_ROOT・XDG_*・時刻・引数など)だけ。nix-darwin が足す物(PATH など)は見ない
       checks = forAllSystems (
         pkgs:
         let

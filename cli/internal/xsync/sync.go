@@ -99,7 +99,11 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		return res, nil
 	}
 	if !o.DryRun {
-		unlock, err := lockWait(ctx, o.CacheDir, o.LockWait)
+		unlock, err := lockWait(ctx, o.CacheDir, o.LockWait, func() {
+			if o.LockWait > 0 {
+				o.logf("ingest か別の書き込みが動いている。終わるのを待つ(最長 %d 分)", int(o.LockWait.Minutes()))
+			}
+		})
 		if errors.Is(err, errLockBusy) {
 			res.Locked = true
 			return res, nil

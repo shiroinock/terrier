@@ -185,7 +185,9 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 		// the tokens are not kept: they are made useless at X, so that no valid login is left unused
 		rctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = o.Client.Revoke(rctx, tok.RefreshToken)
+		if rerr := o.Client.Revoke(rctx, tok.RefreshToken); rerr != nil {
+			return nil, fmt.Errorf("%w(許可は受け取ったが、保存できなかった。X でも無効にできなかったので、X のアプリの設定から許可を外してから、もう一度 terrier x login を流す)", err)
+		}
 		return nil, fmt.Errorf("%w(許可は受け取ったが、保存できなかった。もう一度 terrier x login を流す)", err)
 	}
 	defer unlock()
@@ -250,9 +252,11 @@ var errLockBusy = errors.New("terrier x sync か ingest が動いている。終
 // saveWait is how long login waits for the lock to write what it was given: the sync may be in the middle of a run.
 var saveWait = 5 * time.Minute
 
-// lockWait takes the library lock (the sync holds it for the whole run), waiting for it.
-func lockWait(ctx context.Context, cacheDir string, wait time.Duration) (func(), error) {
+// lockWait takes the library lock (the sync holds it for the whole run), waiting for it up to wait.
+// onWait, when given, is called once, when the lock is found taken.
+func lockWait(ctx context.Context, cacheDir string, wait time.Duration, onWait ...func()) (func(), error) {
 	deadline := time.Now().Add(wait)
+	told := false
 	for {
 		unlock, ok, err := ingest.TryLock(cacheDir)
 		if err != nil {
@@ -261,13 +265,23 @@ func lockWait(ctx context.Context, cacheDir string, wait time.Duration) (func(),
 		if ok {
 			return unlock, nil
 		}
-		if time.Now().After(deadline) {
+		left := time.Until(deadline)
+		if left <= 0 {
 			return nil, errLockBusy
+		}
+		if !told {
+			told = true
+			for _, f := range onWait {
+				f()
+			}
+		}
+		if left > 200*time.Millisecond {
+			left = 200 * time.Millisecond
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(left):
 		}
 	}
 }

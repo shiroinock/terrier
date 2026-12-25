@@ -430,8 +430,8 @@ func runLaunchd(args []string) error {
 	logf := fs.String("log", "", "ログのファイル(iCloud の外。例 ~/Library/Logs/terrier/ingest.log を絶対パスで)")
 	path := fs.String("path", "", "agent の PATH(yt-dlp のある場所)")
 	job := fs.String("job", "ingest", "ingest・summarize(毎時 40 分に要約の下書きを作る)・x-sync(6 時間ごとに X のブックマークを取る)")
-	stateHome := fs.String("state-home", os.Getenv("XDG_STATE_HOME"), "agent の XDG_STATE_HOME(既定は今の環境変数。ログインと状態の置き場を手で流すときと揃える)")
-	cacheHome := fs.String("cache-home", os.Getenv("XDG_CACHE_HOME"), "agent の XDG_CACHE_HOME(既定は今の環境変数。ロックの置き場を手で流すときと揃える)")
+	stateHome := fs.String("state-home", absEnv("XDG_STATE_HOME"), "agent の XDG_STATE_HOME(既定は今の環境変数。ログインと状態の置き場を手で流すときと揃える)")
+	cacheHome := fs.String("cache-home", absEnv("XDG_CACHE_HOME"), "agent の XDG_CACHE_HOME(既定は今の環境変数。ロックの置き場を手で流すときと揃える)")
 	claude := fs.String("claude", "", "summarize: claude の絶対パス(TERRIER_CLAUDE に入れる。空なら PATH から探す)")
 	if _, err := parse(fs, args[1:], 0); err != nil {
 		return err
@@ -449,4 +449,13 @@ func runLaunchd(args []string) error {
 	}
 	fmt.Print(out)
 	return nil
+}
+
+// absEnv is the value of an environment variable when it is an absolute path ("" otherwise: the XDG
+// rules ignore a relative one).
+func absEnv(name string) string {
+	if v := os.Getenv(name); strings.HasPrefix(v, "/") {
+		return v
+	}
+	return ""
 }
