@@ -111,6 +111,8 @@ func runXSync(args []string) error {
 	case res.Locked:
 		fmt.Println("ingest か別の書き込みが動いている。何もせず終わる(次の回に回す)")
 		return nil
+	case *dry && res.Stopped == xsync.StopLoginRequired:
+		return errors.New("X のログインが切れている。terrier x login をやり直す")
 	case *dry:
 		for _, l := range res.Plan {
 			fmt.Println(l)

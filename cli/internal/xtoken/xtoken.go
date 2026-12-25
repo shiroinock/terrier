@@ -32,6 +32,9 @@ type Record struct {
 // ErrNotFound is returned when nothing is stored for the account.
 var ErrNotFound = errors.New("トークンが無い")
 
+// ErrCorrupt is returned when what is stored cannot be read (a half-written file, a garbled value).
+var ErrCorrupt = errors.New("保存したトークンが読めない")
+
 // Store keeps the record of one account (the X user id).
 type Store interface {
 	Load(account string) (*Record, error)
@@ -73,7 +76,7 @@ func (s *FileStore) Load(a string) (*Record, error) {
 	}
 	var r Record
 	if err := json.Unmarshal(b, &r); err != nil || r.Refresh == "" {
-		return nil, errors.New("保存したトークンが読めない")
+		return nil, ErrCorrupt
 	}
 	return &r, nil
 }
@@ -154,11 +157,11 @@ func encode(r Record) (string, error) {
 func decode(s string) (*Record, error) {
 	b, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(s))
 	if err != nil {
-		return nil, errors.New("キーチェーンの値が読めない")
+		return nil, ErrCorrupt
 	}
 	var r Record
 	if err := json.Unmarshal(b, &r); err != nil || r.Refresh == "" {
-		return nil, errors.New("キーチェーンの値が読めない")
+		return nil, ErrCorrupt
 	}
 	return &r, nil
 }

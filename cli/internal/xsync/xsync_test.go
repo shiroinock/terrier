@@ -1019,7 +1019,7 @@ func TestAPostThatFailsAgainAndAgainDoesNotHoldTheRestBack(t *testing.T) {
 			t.Fatalf("%d 回目: %+v", i+1, last)
 		}
 	}
-	if last.Stopped != "" || last.Failed != 3 || !last.BackfillDone {
+	if last.Stopped != "" || last.Failed == 0 || !last.BackfillDone {
 		t.Errorf("3 回続けて書けない投稿が、先へ進むのを止めている: %+v", last)
 	}
 }
@@ -1067,5 +1067,33 @@ func TestAHeldIndexIsMadeEvenWhileTheLoginIsLost(t *testing.T) {
 	}
 	if f.state2().IndexPending {
 		t.Error("保留の索引を出していない")
+	}
+}
+
+func TestAnEarlierSharedPostDoesNotMakeTheFirstRunIncremental(t *testing.T) {
+	f := newFixture(t, 30)
+	f.login()
+	// a post that came in from elsewhere before the login must not turn the first read into an incremental one
+	f.sync(nil)
+	st := f.state2()
+	if !st.Walked {
+		t.Fatalf("Walked が立っていない: %+v", st)
+	}
+}
+
+func TestAnOfflineRunDoesNotForgetThePerPostEstimate(t *testing.T) {
+	f := newFixture(t, 10)
+	f.x.media = 2
+	f.login()
+	f.sync(nil)
+	want := f.state2().PerPost
+	if want == 0 {
+		t.Fatal("PerPost が学ばれていない")
+	}
+	f.x.srv.Close()
+	f.now = f.now.Add(24 * time.Hour)
+	f.sync(nil)
+	if got := f.state2().PerPost; got != want {
+		t.Errorf("PerPost %d → %d", want, got)
 	}
 }

@@ -164,7 +164,7 @@ terrier x logout                                     # トークンを無効に�
 ```yaml
 enabled: true               # false なら sync は何もしない
 collection: X ブックマーク   # id か題。無ければ作る
-daily_budget: 300           # resource / UTC の日(150〜10000)
+daily_budget: 300           # resource / UTC の日(150〜10000。150 に近いと新しいブックマークを探すだけで尽きて、古い方がほとんど進まない。300 以上を勧める)
 incremental_page: 20        # 新しいブックマークを探すときの 1 ページの件数(1〜100)
 backfill_page: 100          # 古い方を読むときの 1 ページの件数(1〜100)
 ```

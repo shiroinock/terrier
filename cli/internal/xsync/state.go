@@ -23,6 +23,9 @@ type State struct {
 	// LoginRequired is set when X refused the refresh token: nothing is asked of X until the person logs in again.
 	LoginRequired bool `json:"login_required,omitempty"`
 
+	// Walked: a page of bookmarks was read after this login. Until then the first read is the backfill alone,
+	// from the newest (the same bookmarks are not read twice).
+	Walked        bool   `json:"walked,omitempty"`
 	BackfillDone  bool   `json:"backfill_done,omitempty"`
 	BackfillToken string `json:"backfill_token,omitempty"` // where the next page of old bookmarks starts
 	// IncToken is where the look for new bookmarks goes on, when a run stopped (budget, an error) before

@@ -28,8 +28,8 @@ type session struct {
 
 func openSession(c *xapi.Client, store xtoken.Store, account string, now func() time.Time) (*session, error) {
 	rec, err := store.Load(account)
-	if errors.Is(err, xtoken.ErrNotFound) {
-		return nil, fmt.Errorf("%w(トークンが %s に無い)", errLoginRequired, store.Name())
+	if errors.Is(err, xtoken.ErrNotFound) || errors.Is(err, xtoken.ErrCorrupt) {
+		return nil, fmt.Errorf("%w(トークンが %s に無いか、読めない)", errLoginRequired, store.Name())
 	}
 	if err != nil {
 		return nil, err

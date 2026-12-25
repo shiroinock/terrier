@@ -147,7 +147,9 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 	}
 	// the state is written whatever happened: the day's keys and the place of the backfill must not be lost
 	res.Used = len(r.keys)
-	st.PerPost = r.obs // what this run saw: one odd page does not shrink the pages for good
+	if r.obs > 0 {
+		st.PerPost = r.obs // what this run saw: one odd page does not shrink the pages for good
+	}
 	st.LastRun, st.LastCreated, st.LastMerged = stamp(now), res.Created, res.Merged
 	if res.Stopped == "" || res.Stopped == StopBudget {
 		st.LastError, st.LastErrorAt = "", ""
@@ -237,11 +239,9 @@ func min3(a, b int) int {
 	return b
 }
 
-// firstRun: nothing was taken in and no backfill was started. The backfill alone reads from the newest, so the
+// firstRun: no page was read since the login. The backfill alone reads from the newest, so the
 // same bookmarks are not read twice.
-func (r *runner) firstRun() bool {
-	return !r.st.BackfillDone && r.st.BackfillToken == "" && r.seen.Len() == 0
-}
+func (r *runner) firstRun() bool { return !r.st.Walked }
 
 func (r *runner) plan() {
 	res := r.res
@@ -385,6 +385,7 @@ func (r *runner) page(ctx context.Context, size int, token string, fromBackfill 
 		return "", 0, 0, err
 	}
 	r.res.Pages++
+	r.st.Walked = true
 	ks := resourceKeys(resp)
 	if n := len(resp.Data); n > 0 {
 		if per := (len(ks) + n - 1) / n; per > r.per {

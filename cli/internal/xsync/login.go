@@ -180,11 +180,16 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 	if err != nil {
 		st = State{}
 	}
+	sameAccount := st.UserID == me.ID
 	if st.UserID != "" && st.UserID != me.ID {
 		_ = o.Store.Delete(st.UserID) // another account: the old login is not kept
-		st = State{}
+		// what belongs to the account goes; what X billed today stays (a day is billed once, whoever logs in)
+		st = State{Day: st.Day, Keys: st.Keys, PerPost: st.PerPost}
 	}
 	st.UserID, st.Username, st.ConnectedAt = me.ID, me.Username, stamp(o.Now())
+	if !sameAccount {
+		st.Walked, st.BackfillDone, st.BackfillToken, st.IncToken = false, false, "", ""
+	}
 	st.LoginRequired, st.LastError, st.LastErrorAt = false, "", ""
 	if err := saveState(o.StateDir, o.Root, st); err != nil {
 		return nil, err
@@ -248,7 +253,7 @@ func Logout(ctx context.Context, o Options) (revoked bool, err error) {
 		return false, errors.New("ログインしていない")
 	}
 	rec, lerr := o.Store.Load(st.UserID)
-	if lerr != nil && !errors.Is(lerr, xtoken.ErrNotFound) {
+	if lerr != nil && !errors.Is(lerr, xtoken.ErrNotFound) && !errors.Is(lerr, xtoken.ErrCorrupt) {
 		// the login is neither revoked nor forgotten: say so, and let the person try again
 		return false, fmt.Errorf("%s からトークンを読めない(ロックされている?): %w", o.Store.Name(), lerr)
 	}
@@ -263,7 +268,7 @@ func Logout(ctx context.Context, o Options) (revoked bool, err error) {
 		return revoked, fmt.Errorf("%s から消せない: %w", o.Store.Name(), derr)
 	}
 	st.UserID, st.Username, st.ConnectedAt, st.LoginRequired = "", "", "", false
-	st.BackfillDone, st.BackfillToken, st.IncToken = false, "", "" // the next login may be another account
+	st.Walked, st.BackfillDone, st.BackfillToken, st.IncToken = false, false, "", "" // the next login may be another account
 	if err := saveState(o.StateDir, o.Root, st); err != nil {
 		return revoked, err
 	}

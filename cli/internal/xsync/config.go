@@ -56,6 +56,9 @@ func LoadConfig(root string) (Config, []string, error) {
 	if c.BackfillPage == 0 {
 		c.BackfillPage = DefaultBackfillPage
 	}
+	if !c.On() { // a switched-off sync is not held to its numbers: status still works
+		return c, warn, nil
+	}
 	if c.DailyBudget < 150 || c.DailyBudget > 10000 {
 		return c, nil, fmt.Errorf("config/x.yaml の daily_budget は 150〜10000: %d", c.DailyBudget)
 	}
