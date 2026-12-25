@@ -749,4 +749,8 @@ func TestAnAPIItemWithoutABodyIsFetchedFromThePageAsBefore(t *testing.T) {
 	if e.hits.Load() == 0 {
 		t.Error("ページを取りに行っていない")
 	}
+	_, d = find(e.items(t), "type", "clip")
+	if captureStateOf(d) != "done" || xSourceOf(d) != XSourceAPI {
+		t.Errorf("ページの結果が書かれていない: state %q source %q", captureStateOf(d), xSourceOf(d))
+	}
 }

@@ -749,7 +749,7 @@ func (o *Options) applyOEmbed(ctx context.Context, path string, m *xpost.Materia
 	if captureDone(d) && !refresh {
 		return true, nil // the body came in while we were fetching: the item has it, nothing to write
 	}
-	if t := d.String("title"); !refresh && (t == raw || strings.TrimSpace(t) == "") {
+	if t := d.String("title"); t == raw || strings.TrimSpace(t) == "" {
 		d.Set("title", doc.Str(m.Title()))
 	}
 	spec := &xSpec{m: m, source: XSourceOEmbed}
