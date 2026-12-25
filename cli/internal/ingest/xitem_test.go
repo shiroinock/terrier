@@ -428,3 +428,41 @@ func TestPutXLeavesAnOEmbedItemOfATombstoneAlone(t *testing.T) {
 		t.Errorf("%v %v", res, err)
 	}
 }
+
+// x の中に人や別の道具が足した鍵は、API に上げても残る。x.state が active でない資料は、上げずに今までどおり。
+func TestRaisingKeepsOtherKeysAndSkipsAnItemThatIsNotActive(t *testing.T) {
+	e := setup(t)
+	o := &Options{Root: e.root}
+	shared := "https://x.com/someone/status/" + postA
+	key, _ := urlnorm.Normalize(shared)
+	ref, _ := o.create(&inbox.Entry{URL: shared}, key, nil, e.now)
+	p := filepath.Join(e.root, ref.Path)
+	oe := &xpost.Material{ID: postA, Username: "someone", Text: "oEmbed の短い本文", Inert: true}
+	if _, err := o.applyOEmbed(context.Background(), p, oe, shared, e.now, false); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := readItem(t, e.root, ref.Path)
+	d.SetFields("x", "custom", doc.Str("人が足した"), "state", doc.Str("unavailable"))
+	out, _ := d.Render()
+	_ = os.WriteFile(p, out, 0o644)
+	seen, _ := xseen.Load(e.root)
+	if _, _, err := PutX(e.xopts(), e.library(t), seen, materials(t)[postA]); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = readItem(t, e.root, ref.Path)
+	if d.Nested("x", "source") != "oembed" || d.Nested("x", "state") != "unavailable" || !strings.Contains(d.Body, "oEmbed の短い本文") {
+		t.Errorf("active でない資料を上げた: %v", d.Get("x"))
+	}
+	// active に戻すと上がり、足した鍵は残る
+	d.SetFields("x", "state", doc.Str("active"))
+	out, _ = d.Render()
+	_ = os.WriteFile(p, out, 0o644)
+	seen2, _ := xseen.Load(t.TempDir())
+	if _, _, err := PutX(e.xopts(), e.library(t), seen2, materials(t)[postA]); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = readItem(t, e.root, ref.Path)
+	if d.Nested("x", "source") != "api" || d.Nested("x", "custom") != "人が足した" {
+		t.Errorf("上がっていないか、足した鍵が消えた: %v", d.Get("x"))
+	}
+}

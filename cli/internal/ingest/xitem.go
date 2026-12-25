@@ -77,7 +77,14 @@ func (x *xSpec) mergeInto(d *doc.Doc, now time.Time) bool {
 		// the body of this item came from oEmbed (text, author, a day): what the API gives is more (pictures,
 		// the quoted post, the reply, the time, the whole of a long post), so the item is raised to it. What a
 		// person wrote (title, notes, a summary, tags, collections) is not touched.
-		d.Set("x", x.node(now))
+		// the known keys are set one by one: a key somebody else put under x: stays
+		nd := x.node(now)
+		var kv []any
+		for i := 0; i+1 < len(nd.Content); i += 2 {
+			kv = append(kv, nd.Content[i].Value, nd.Content[i+1])
+		}
+		d.SetFields("x", kv...)
+		telemetry.Logger().Debug("an oembed item raised to the api result", "item.id", d.String("id"))
 		d.Body = doc.ReplaceManaged(d.Body, x.sections())
 		if d.String("published") == "" && !x.m.CreatedAt.IsZero() {
 			d.Set("published", doc.TS(doc.Stamp(x.m.CreatedAt)))

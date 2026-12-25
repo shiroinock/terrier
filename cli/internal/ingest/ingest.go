@@ -759,6 +759,9 @@ func (o *Options) applyOEmbed(ctx context.Context, path string, m *xpost.Materia
 		d.SetFields("x", "checked", doc.TS(doc.Stamp(now)))
 	} else {
 		spec.mergeInto(d, now)
+		if xSourceOf(d) != XSourceOEmbed {
+			d.SetFields("x", "source", doc.Str(XSourceOEmbed)) // the body of this item came from oEmbed, whatever the block said
+		}
 	}
 	d.Set("updated", doc.TS(doc.Stamp(now)))
 	telemetry.Logger().InfoContext(ctx, "captured", "item.id", d.String("id"), "item.type", d.String("type"), "via", "oembed")
