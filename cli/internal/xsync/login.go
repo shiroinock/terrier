@@ -194,6 +194,14 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 	if err := saveState(o.StateDir, o.Root, st); err != nil {
 		return nil, err
 	}
+	budget := 0
+	if cfg, _, cerr := LoadConfig(o.Root); cerr == nil {
+		budget = cfg.DailyBudget
+	}
+	if merr := index.WriteXStatus(o.Root, ManifestStatus{Connected: true, LastRun: st.LastRun, Used: st.Used(), Budget: budget,
+		BackfillDone: st.BackfillDone}); merr != nil {
+		telemetry.Logger().WarnContext(ctx, "x manifest not written", telemetry.Err(merr))
+	}
 	telemetry.Logger().InfoContext(ctx, "x login done", "store", o.Store.Name())
 	return me, nil
 }
@@ -267,8 +275,7 @@ func Logout(ctx context.Context, o Options) (revoked bool, err error) {
 	if derr := o.Store.Delete(st.UserID); derr != nil {
 		return revoked, fmt.Errorf("%s から消せない: %w", o.Store.Name(), derr)
 	}
-	st.UserID, st.Username, st.ConnectedAt, st.LoginRequired = "", "", "", false
-	st.Walked, st.BackfillDone, st.BackfillToken, st.IncToken = false, false, "", "" // the next login may be another account
+	st = State{Day: st.Day, Keys: st.Keys, PerPost: st.PerPost} // the next login may be another account; what X billed today stays
 	if err := saveState(o.StateDir, o.Root, st); err != nil {
 		return revoked, err
 	}

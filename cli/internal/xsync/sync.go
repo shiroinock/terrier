@@ -385,7 +385,6 @@ func (r *runner) page(ctx context.Context, size int, token string, fromBackfill 
 		return "", 0, 0, err
 	}
 	r.res.Pages++
-	r.st.Walked = true
 	ks := resourceKeys(resp)
 	if n := len(resp.Data); n > 0 {
 		if per := (len(ks) + n - 1) / n; per > r.per {
@@ -434,6 +433,9 @@ func (r *runner) page(ctx context.Context, size int, token string, fromBackfill 
 	}
 	if serr := r.seen.Save(); serr != nil {
 		return "", fresh, known, fmt.Errorf("取り込み済みの控えを書けない: %w", serr)
+	}
+	if failed == 0 {
+		r.st.Walked = true // a whole page is taken in: from here on a run reads the newest first, then the backfill
 	}
 	if failed > 0 {
 		// the page is not done: the place is not moved on, the next run reads it again (what was written is known then)
