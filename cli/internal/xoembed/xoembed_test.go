@@ -178,14 +178,14 @@ func TestALongTextIsCut(t *testing.T) {
 }
 
 func TestMarkdownLookalikesStayText(t *testing.T) {
-	h := `<blockquote><p>前<br>~~~<br>後 **強調** と _斜め_ と fake_user と &amp;lt; と [a](b)<br>見出し<br>=====<br>1. 番号</p>&mdash; x <a href="https://x.com/fake_user/status/1869000000000000001">December 19, 2026</a></blockquote>`
+	h := `<blockquote><p>前<br>~~~<br>後 **強調** と _斜め_ と __太字__ と fake_user と &amp;lt; と [a](b)<br>見出し<br>=====<br>1. 番号<br>    字下げ</p>&mdash; x <a href="https://x.com/fake_user/status/1869000000000000001">December 19, 2026</a></blockquote>`
 	srv, _ := serve(t, 200, answerJSON(t, h))
 	m, err := Fetch(context.Background(), srv.Client(), srv.URL, "1869000000000000001")
 	if err != nil {
 		t.Fatal(err)
 	}
 	body := m.Body()
-	for _, want := range []string{`\~\~\~`, `\*\*強調\*\*`, `\_斜め\_`, "fake_user", `\&lt;`, `\[a\]`, `\=====`, `\1. 番号`} {
+	for _, want := range []string{`\~\~\~`, `\*\*強調\*\*`, `\_斜め\_`, "字下げ", "fake_user", `\&lt;`, `\[a\]`, `\=====`, `1\. 番号`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("%q が無い: %q", want, body)
 		}

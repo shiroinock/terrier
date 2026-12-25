@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/shiroinock/terrier/cli/internal/doc"
 	"github.com/shiroinock/terrier/cli/internal/urlnorm"
@@ -505,20 +506,47 @@ func escapeMD(s string) string {
 }
 
 var (
-	lineStart  = regexp.MustCompile(`^(\s*)([#>+\-*=~]|[0-9]+[.)]|\|)`)
-	entityLike = regexp.MustCompile(`&([#A-Za-z])`)
-	edgeUnder  = regexp.MustCompile(`(^|[^\p{L}\p{N}])_|_([^\p{L}\p{N}]|$)`)
+	lineStart = regexp.MustCompile(`^([#>+\-*=~|])`)
+	numbered  = regexp.MustCompile(`^([0-9]+)([.)])`)
+	entity    = regexp.MustCompile(`&([#A-Za-z])`)
 )
 
 // InertMarkdown writes plain text so that it stays text in Markdown: no HTML tag, link, image, entity,
-// emphasis or code, and no line that turns into a heading, a list, a quote, a table or a fence.
+// emphasis or code, and no line that turns into a heading, a list, a quote, a table, a fence or an
+// indented code block. Each line loses its leading white space.
 func InertMarkdown(s string) string {
 	s = strings.NewReplacer("\\", "\\\\", "<", "\\<", "[", "\\[", "]", "\\]", "`", "\\`", "*", "\\*", "~", "\\~").Replace(s)
-	s = entityLike.ReplaceAllString(s, `\&$1`)
-	s = edgeUnder.ReplaceAllStringFunc(s, func(m string) string { return strings.Replace(m, "_", `\_`, 1) })
+	s = entity.ReplaceAllString(s, `\&$1`)
+	s = escapeUnderscores(s)
 	lines := strings.Split(s, "\n")
 	for i, l := range lines {
-		lines[i] = lineStart.ReplaceAllString(l, `$1\$2`)
+		l = strings.TrimLeft(l, " \t")
+		switch {
+		case lineStart.MatchString(l):
+			l = `\` + l
+		case numbered.MatchString(l):
+			l = numbered.ReplaceAllString(l, `$1\$2`)
+		}
+		lines[i] = l
 	}
 	return strings.Join(lines, "\n")
 }
+
+// escapeUnderscores escapes every "_" that is not between two letters or digits (inside a word it is
+// plain text: user_name stays as it is).
+func escapeUnderscores(s string) string {
+	rs := []rune(s)
+	var sb strings.Builder
+	for i, r := range rs {
+		if r == '_' {
+			inWord := i > 0 && i+1 < len(rs) && isWord(rs[i-1]) && isWord(rs[i+1])
+			if !inWord {
+				sb.WriteByte('\\')
+			}
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
+}
+
+func isWord(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }

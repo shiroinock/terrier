@@ -92,6 +92,20 @@ func (x *xSpec) mergeInto(d *doc.Doc, now time.Time) bool {
 	return true
 }
 
+// xSourceOf is the "x.source" of an item ("" when it has no x block).
+func xSourceOf(d *doc.Doc) string {
+	x := d.Get("x")
+	if x == nil || x.Kind != yaml.MappingNode {
+		return ""
+	}
+	for i := 0; i+1 < len(x.Content); i += 2 {
+		if x.Content[i].Value == "source" {
+			return x.Content[i+1].Value
+		}
+	}
+	return ""
+}
+
 func captureDone(d *doc.Doc) bool {
 	c := d.Get("capture")
 	if c == nil || c.Kind != yaml.MappingNode {

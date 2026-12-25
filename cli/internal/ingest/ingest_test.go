@@ -647,18 +647,57 @@ func TestAPersonsTitleIsKeptWhenOEmbedFills(t *testing.T) {
 	}
 }
 
-func TestCaptureByIDOfAnItemWithABodyFetchesThePageAsBefore(t *testing.T) {
+func TestCaptureByIDOfAnOEmbedItemAsksOEmbedAgainAndKeepsTheBodyWhenItCannot(t *testing.T) {
 	e, hosts := xEnv(t)
 	e.add(t, inbox.Entry{URL: "https://x.com/fake_user/status/1869000000000000001"})
 	if _, err := Run(context.Background(), e.opts()); err != nil {
 		t.Fatal(err)
 	}
-	_, d := find(e.items(t), "type", "clip")
+	p, d := find(e.items(t), "type", "clip")
+	id := d.String("id")
 	n := len(*hosts)
+	if err := CaptureByID(context.Background(), e.opts(), id); err != nil {
+		t.Fatal(err)
+	}
+	if len(*hosts) != n+1 || !strings.HasPrefix((*hosts)[n], "publish.x.com/oembed") || e.hits.Load() != 0 {
+		t.Errorf("oEmbed をもう一度頼まない、またはページを取りに行った: %v hits %d", (*hosts)[n:], e.hits.Load())
+	}
+	// the post is gone now: the body stays, and the item is not marked as failed
+	b, _ := os.ReadFile(filepath.Join(e.root, p))
+	gone := strings.ReplaceAll(string(b), "1869000000000000001", "1869000000000000002")
+	if err := os.WriteFile(filepath.Join(e.root, p), []byte(gone), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CaptureByID(context.Background(), e.opts(), id); err == nil {
+		t.Error("oEmbed が読めないのに成功した")
+	}
+	_, d = find(e.items(t), "type", "clip")
+	if d.String("title") == "" || !strings.Contains(d.Body, "共有した投稿の本文") || captureStateOf(d) != "done" {
+		t.Errorf("本文か状態が変わった: %q %q", d.Body, captureStateOf(d))
+	}
+}
+
+func captureStateOf(d *doc.Doc) string {
+	c := d.Get("capture")
+	for i := 0; c != nil && i+1 < len(c.Content); i += 2 {
+		if c.Content[i].Value == "state" {
+			return c.Content[i+1].Value
+		}
+	}
+	return ""
+}
+
+func TestCaptureByIDOfAnItemWhoseBodyCameFromThePageFetchesThePageAgain(t *testing.T) {
+	e, _ := xEnv(t)
+	e.add(t, inbox.Entry{URL: "https://x.com/fake_user/status/1869000000000000003"}) // oEmbed breaks: the page is used
+	if _, err := Run(context.Background(), e.opts()); err != nil {
+		t.Fatal(err)
+	}
+	_, d := find(e.items(t), "type", "clip")
 	if err := CaptureByID(context.Background(), e.opts(), d.String("id")); err != nil {
 		t.Fatal(err)
 	}
-	if len(*hosts) != n+1 || strings.HasPrefix((*hosts)[n], "publish.x.com/oembed") {
-		t.Errorf("取り直しがページを取りに行かない: %v", (*hosts)[n:])
+	if e.hits.Load() < 2 {
+		t.Errorf("ページを取り直していない: %d", e.hits.Load())
 	}
 }
