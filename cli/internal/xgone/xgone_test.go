@@ -360,7 +360,7 @@ func TestScanCountsAPlaceholderAndReadsTheConflictCopies(t *testing.T) {
 
 // The author changed the name or the username after the title was made: the title is still the CLI's.
 func TestATitleMadeBeforeTheAuthorWasRenamedStillGoes(t *testing.T) {
-	for _, title := range []string{`"旧名さん (@oldname): 投稿の全文"`, `"某さん (@oldname): 投稿の全文"`, `"旧名さん (@someone): 投稿の全文"`, `"旧名さん (@oldname)"`} {
+	for _, title := range []string{`"旧名さん (@oldname): 投稿の全文"`, `"某さん (@oldname): 投稿の全文"`, `"旧名さん (@someone): 投稿の全文"`, `"某さん (@oldname)"`} {
 		d := parse(t, item(title, "null", ""))
 		Apply(d, Purge, now)
 		if d.String("title") != "X の投稿(読めない)" {
@@ -368,7 +368,7 @@ func TestATitleMadeBeforeTheAuthorWasRenamedStillGoes(t *testing.T) {
 		}
 	}
 	// what is not the CLI's form, or not from this post, stays: that cannot be told from the person's own
-	for _, title := range []string{`"旧名さん (@oldname): 別の話"`, `"旧名さん: 投稿の全文"`, `"メモ (@oldname)の話"`} {
+	for _, title := range []string{`"旧名さん (@oldname): 別の話"`, `"旧名さん: 投稿の全文"`, `"メモ (@oldname)の話"`, `"旧名さん (@oldname)"`, `"某さんのスレッド (@someone)"`} {
 		d := parse(t, item(title, "null", ""))
 		Apply(d, Purge, now)
 		if d.String("title") == "X の投稿(読めない)" {

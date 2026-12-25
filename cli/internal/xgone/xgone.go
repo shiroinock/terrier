@@ -121,6 +121,7 @@ func EffectsFromBytes(b []byte, mode Mode) Effects {
 	if err != nil {
 		return Effects{}
 	}
+	summarize.Reconcile(d) // as Apply does: a draft that a person edited is not told as a draft
 	return EffectsOf(d, mode)
 }
 
@@ -192,7 +193,8 @@ func machineTitle(d *doc.Doc) bool {
 			tail = strings.TrimPrefix(title, who+": ")
 		default:
 			// the author changed the name or the username after the title was made: the form is still the one the CLI makes
-			if whoOnly.MatchString(title) {
+			// (the name is the same: only a handle that was changed is told from a title a person wrote)
+			if m := whoOnly.FindStringSubmatch(title); m != nil && name != "" && m[1] == name {
 				return true
 			}
 			loc := whoPrefix.FindStringIndex(title)
@@ -231,7 +233,7 @@ func machineTitle(d *doc.Doc) bool {
 // is still checked against the body.
 var (
 	whoPrefix = regexp.MustCompile(`^(?:.+? \(@[A-Za-z0-9_]{1,15}\)|@[A-Za-z0-9_]{1,15}): `)
-	whoOnly   = regexp.MustCompile(`^.+ \(@[A-Za-z0-9_]{1,15}\)$`)
+	whoOnly   = regexp.MustCompile(`^(.+) \(@[A-Za-z0-9_]{1,15}\)$`)
 )
 
 // plainLine is a line without the marks the body adds (a quotation mark, the escapes of Markdown).

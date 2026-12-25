@@ -206,7 +206,7 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 	if st.UserID != "" && st.UserID != me.ID {
 		_ = o.Store.Delete(st.UserID) // another account: the old login is not kept
 		// what belongs to the account goes; what X billed today stays (a day is billed once, whoever logs in)
-		st = State{Day: st.Day, Keys: st.Keys, PerPost: st.PerPost}
+		st = State{Day: st.Day, Keys: st.Keys, PerPost: st.PerPost, RescanDay: st.RescanDay, RescanKeys: st.RescanKeys}
 	}
 	st.UserID, st.Username, st.ConnectedAt = me.ID, me.Username, stamp(o.Now())
 	if !sameAccount {
@@ -319,7 +319,7 @@ func Logout(ctx context.Context, o Options) (revoked bool, err error) {
 	if derr := o.Store.Delete(st.UserID); derr != nil {
 		return revoked, fmt.Errorf("%s から消せない: %w", o.Store.Name(), derr)
 	}
-	st = State{Day: st.Day, Keys: st.Keys, PerPost: st.PerPost} // the next login may be another account; what X billed today stays
+	st = State{Day: st.Day, Keys: st.Keys, PerPost: st.PerPost, RescanDay: st.RescanDay, RescanKeys: st.RescanKeys} // the next login may be another account; what X billed today stays
 	if err := saveState(o.StateDir, o.Root, st); err != nil {
 		return revoked, err
 	}
