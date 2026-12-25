@@ -60,6 +60,9 @@ func (x *xSpec) node(now time.Time) *yaml.Node {
 	)
 }
 
+// isAPI reports whether the post comes from the API (the default source).
+func (x *xSpec) isAPI() bool { return x.source == "" || x.source == XSourceAPI }
+
 // sections are the sections the CLI owns for a post: "## 本文" only. The person's own "## メモ" (and
 // anything else) is never part of it.
 func (x *xSpec) sections() []doc.Section {
@@ -70,6 +73,20 @@ func (x *xSpec) sections() []doc.Section {
 // shared from a phone). The x block is added when missing. While the body of the item has not been
 // fetched (capture is not done), the text from X fills it. It reports whether d changed.
 func (x *xSpec) mergeInto(d *doc.Doc, now time.Time) bool {
+	if x.isAPI() && xSourceOf(d) == XSourceOEmbed {
+		// the body of this item came from oEmbed (text, author, a day): what the API gives is more (pictures,
+		// the quoted post, the reply, the time, the whole of a long post), so the item is raised to it. What a
+		// person wrote (title, notes, a summary, tags, collections) is not touched.
+		d.Set("x", x.node(now))
+		d.Body = doc.ReplaceManaged(d.Body, x.sections())
+		if d.String("published") == "" && !x.m.CreatedAt.IsZero() {
+			d.Set("published", doc.TS(doc.Stamp(x.m.CreatedAt)))
+		}
+		if d.String("thumbnail") == "" && x.m.Thumbnail() != "" {
+			d.Set("thumbnail", doc.Str(x.m.Thumbnail()))
+		}
+		return true
+	}
 	changed := false
 	if d.Get("x") == nil {
 		d.Set("x", x.node(now))
