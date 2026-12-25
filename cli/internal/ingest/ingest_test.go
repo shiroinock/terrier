@@ -701,3 +701,25 @@ func TestCaptureByIDOfAnItemWhoseBodyCameFromThePageFetchesThePageAgain(t *testi
 		t.Errorf("ページを取り直していない: %d", e.hits.Load())
 	}
 }
+
+func TestCaptureByIDOfAnItemTheSyncOwnsSaysSoAndChangesNothing(t *testing.T) {
+	e, hosts := xEnv(t)
+	e.add(t, inbox.Entry{URL: "https://x.com/fake_user/status/1869000000000000001"})
+	if _, err := Run(context.Background(), e.opts()); err != nil {
+		t.Fatal(err)
+	}
+	p, d := find(e.items(t), "type", "clip")
+	b, _ := os.ReadFile(filepath.Join(e.root, p))
+	api := strings.Replace(string(b), "source: oembed", "source: api", 1)
+	if api == string(b) {
+		t.Fatal("source: oembed が無い")
+	}
+	if err := os.WriteFile(filepath.Join(e.root, p), []byte(api), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n := len(*hosts)
+	err := CaptureByID(context.Background(), e.opts(), d.String("id"))
+	if err == nil || len(*hosts) != n {
+		t.Errorf("言わずに成功したか、取りに行った: %v %v", err, (*hosts)[n:])
+	}
+}

@@ -206,3 +206,22 @@ func TestAScriptInsideALinkIsNotWords(t *testing.T) {
 		t.Errorf("%q", m.Text)
 	}
 }
+
+func TestUnicodeSpacesDoNotHideMarkdownMarks(t *testing.T) {
+	h := `<blockquote><p>前<br>　~~~<br>　# 見出し<br>　- 項目<br>` + "\u00a0" + `&gt; 引用<br>１. 全角<br>後</p>&mdash; x <a href="https://x.com/fake_user/status/1869000000000000001">December 19, 2026</a></blockquote>`
+	srv, _ := serve(t, 200, answerJSON(t, h))
+	m, err := Fetch(context.Background(), srv.Client(), srv.URL, "1869000000000000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(m.Body(), "\n") {
+		if l != "" && !strings.HasPrefix(l, "\\") && strings.ContainsAny(l[:1], "~#->=") {
+			t.Errorf("行の頭が記法になる: %q", l)
+		}
+	}
+	for _, want := range []string{`\~\~\~`, `\# 見出し`, `\- 項目`, `\> 引用`, `１\. 全角`} {
+		if !strings.Contains(m.Body(), want) {
+			t.Errorf("%q が無い: %q", want, m.Body())
+		}
+	}
+}

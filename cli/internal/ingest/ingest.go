@@ -672,7 +672,8 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 		done, src := captureDone(d), xSourceOf(d)
 		switch {
 		case done && src == XSourceAPI:
-			return true, nil // the sync wrote this body (with its pictures and quote): it is not replaced from here
+			// the sync owns this post (its pictures, its quote): the page is no better, and nothing is fetched
+			return false, errors.New("API の同期が持つ投稿なので、取り直さない(本文はそのまま)")
 		case done && src == XSourceOEmbed:
 			// asked for again by hand: oEmbed once more; when it cannot answer, the body stays as it is
 			m, oerr := xoembed.Fetch(ctx, o.Fetcher.HTTP, o.Fetcher.OEmbedBase, key.ID)
@@ -746,7 +747,7 @@ func (o *Options) applyOEmbed(ctx context.Context, path string, m *xpost.Materia
 		return false, err
 	}
 	if captureDone(d) && !refresh {
-		return true, nil // the body came in while we were fetching: nothing to write, nothing to count
+		return true, nil // the body came in while we were fetching: the item has it, nothing to write
 	}
 	if t := d.String("title"); t == raw || strings.TrimSpace(t) == "" {
 		d.Set("title", doc.Str(m.Title()))
@@ -755,6 +756,7 @@ func (o *Options) applyOEmbed(ctx context.Context, path string, m *xpost.Materia
 	if refresh {
 		d.Body = doc.ReplaceManaged(d.Body, spec.sections())
 		d.SetFields("capture", "state", doc.Str("done"), "at", doc.TS(doc.Stamp(now)), "error", doc.Null(), "attempts", doc.Int(captureAttempts(d)))
+		d.SetFields("x", "checked", doc.TS(doc.Stamp(now)))
 	} else {
 		spec.mergeInto(d, now)
 	}

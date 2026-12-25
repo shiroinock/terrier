@@ -507,7 +507,7 @@ func escapeMD(s string) string {
 
 var (
 	lineStart = regexp.MustCompile(`^([#>+\-*=~|])`)
-	numbered  = regexp.MustCompile(`^([0-9]+)([.)])`)
+	numbered  = regexp.MustCompile(`^(\p{N}+)([.)])`)
 	entity    = regexp.MustCompile(`&([#A-Za-z])`)
 )
 
@@ -520,7 +520,7 @@ func InertMarkdown(s string) string {
 	s = escapeUnderscores(s)
 	lines := strings.Split(s, "\n")
 	for i, l := range lines {
-		l = strings.TrimLeft(l, " \t")
+		l = strings.TrimLeftFunc(l, unicode.IsSpace)
 		switch {
 		case lineStart.MatchString(l):
 			l = `\` + l
