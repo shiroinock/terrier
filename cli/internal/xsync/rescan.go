@@ -486,6 +486,7 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 	res.Exists, res.Gone = len(rs.Exists), len(rs.Gone)
 	if at, perr := time.Parse(time.RFC3339, rs.LookupAt); rs.Phase == phaseHeld && (perr != nil || now.Sub(at) > rescanStale) {
 		res.Held, res.HeldAgain, res.StaleHeld = true, true, true
+		res.Limit = r.limit()
 		res.warn(fmt.Sprintf("止めた見回りの答えが古い(%d 日より前)ので、何も消さない。--force で最初から聞き直す", int(rescanStale.Hours()/24)))
 		return nil
 	}

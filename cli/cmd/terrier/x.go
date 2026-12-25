@@ -194,10 +194,10 @@ func runXRescan(args []string) error {
 	}
 	fmt.Println()
 	switch {
+	case res.Held && res.StaleHeld:
+		fmt.Println("止めた見回りの答えが古くなった。何も消さない。--force で最初から聞き直す")
 	case res.Held && *dry:
 		fmt.Printf("(--dry-run: 消してよい数(%d 件)を超えている。上の一覧を見て、よければ --max-gone を付けて流す)\n", res.Limit)
-	case res.Held && res.HeldAgain && res.StaleHeld:
-		fmt.Println("止めた見回りの答えが古くなった。何も消さない。--force で最初から聞き直す")
 	case res.Held && res.HeldAgain:
 		fmt.Printf("止めたままの見回りがある(消してよい数 %d 件を超えている)。--dry-run で対象を見て、よければ --max-gone を付けて流す。捨てるなら --force\n", res.Limit)
 	case res.Held:

@@ -221,7 +221,7 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 		budget = cfg.DailyBudget
 	}
 	if merr := index.WriteXStatus(o.Root, ManifestStatus{Connected: true, LastRun: st.LastRun, Used: st.Used(), Budget: budget,
-		BackfillDone: st.BackfillDone}); merr != nil {
+		BackfillDone: st.BackfillDone, LastRescan: st.LastRescan, RescanHeld: heldPosts(st)}); merr != nil {
 		telemetry.Logger().WarnContext(ctx, "x manifest not written", telemetry.Err(merr))
 	}
 	telemetry.Logger().InfoContext(ctx, "x login done", "store", o.Store.Name())

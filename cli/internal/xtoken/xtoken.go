@@ -136,6 +136,12 @@ func (s *FileStore) DeleteAll() error {
 	if err != nil {
 		return err
 	}
+	// what a Save that was cut short left behind holds a token too
+	left, err := filepath.Glob(filepath.Join(s.Dir, ".x-token-*"))
+	if err != nil {
+		return err
+	}
+	files = append(files, left...)
 	var errs []error
 	for _, f := range files {
 		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
