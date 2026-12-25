@@ -55,6 +55,13 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	// the library lock is taken before the browser is opened and kept to the end: a sync that is running
+	// is known before anything is asked of the person, and the code (30 seconds) is traded at once.
+	unlock, err := lockWait(o.CacheDir, lockTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	port := o.Port
 	// only the loopback address: nothing else on the network can reach the receiver
 	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
@@ -147,14 +154,7 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 	if cb.err != nil {
 		return nil, cb.err
 	}
-	// the state and the tokens change under the library lock, so that a sync that is running does not write
-	// its older picture over them. The code lives 30 seconds: the wait is short.
-	unlock, err := lockWait(o.CacheDir, lockTimeout)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	// the code lives 30 seconds
+	// the state and the tokens change under the library lock (taken above); the code lives 30 seconds
 	xctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	tok, err := o.Client.Exchange(xctx, cb.code, verifier, redirect)
@@ -281,6 +281,12 @@ func Logout(ctx context.Context, o Options) (revoked bool, err error) {
 	}
 	if merr := index.WriteXStatus(o.Root, ManifestStatus{Connected: false}); merr != nil {
 		o.logf("manifest に書けない: %v", merr)
+	}
+	var xe *xapi.Error
+	if errors.As(rerr, &xe) && (xe.Status == http.StatusBadRequest || xe.Status == http.StatusUnauthorized) {
+		// X no longer accepts this token (it ran out, or the app was removed): nothing is left to make useless
+		o.logf("X はトークンを受け付けなかった(%d)。無効にできたとは言えない", xe.Status)
+		return false, nil
 	}
 	if rerr != nil {
 		return false, fmt.Errorf("X でトークンを無効にできなかった(手元からは消した): %w", rerr)

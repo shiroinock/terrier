@@ -382,6 +382,12 @@ func (r *runner) page(ctx context.Context, size int, token string, fromBackfill 
 	}
 	resp, err := xpost.Parse(b)
 	if err != nil {
+		// X answered, so X has counted the page: what was asked for, at what a post cost so far, is counted here
+		for i := 0; i < size*r.per; i++ {
+			k := fmt.Sprintf("~%d/%d", len(r.keys), i)
+			r.keys[k] = true
+			r.res.Counted++
+		}
 		return "", 0, 0, err
 	}
 	r.res.Pages++

@@ -1097,3 +1097,87 @@ func TestAnOfflineRunDoesNotForgetThePerPostEstimate(t *testing.T) {
 		t.Errorf("PerPost %d → %d", want, got)
 	}
 }
+
+func TestLoginChecksForARunningSyncBeforeTheBrowserIsOpened(t *testing.T) {
+	old := lockTimeout
+	lockTimeout = 200 * time.Millisecond
+	defer func() { lockTimeout = old }()
+	f := newFixture(t, 1)
+	unlock, err := ingest.Lock(f.cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	opened := false
+	lo := LoginOptions{Root: f.root, StateDir: f.state, CacheDir: f.cache, Client: f.x.client(), Store: f.store, Wait: time.Second,
+		Open: func(string) error { opened = true; return nil }}
+	if _, err := Login(context.Background(), lo); err == nil || !strings.Contains(err.Error(), "動いている") {
+		t.Errorf("%v", err)
+	}
+	if opened {
+		t.Error("同期が動いているのに、承認の画面を開いた")
+	}
+}
+
+func TestLogoutAfterXRefusedTheTokenIsNotAnError(t *testing.T) {
+	f := newFixture(t, 1)
+	f.login()
+	f.x.fail = func(r *http.Request) (int, string) {
+		if r.URL.Path == "/2/oauth2/revoke" {
+			return 401, `{"error":"invalid_token"}`
+		}
+		return 0, ""
+	}
+	revoked, err := Logout(context.Background(), f.opts())
+	if err != nil || revoked {
+		t.Fatalf("revoked %v err %v", revoked, err)
+	}
+	if _, err := f.store.Load("777"); !errors.Is(err, xtoken.ErrNotFound) {
+		t.Errorf("手元のトークンが残っている: %v", err)
+	}
+	if !strings.Contains(f.out.String(), "無効にできたとは言えない") {
+		t.Errorf("表示が無い: %q", f.out.String())
+	}
+}
+
+func TestLogoutStaysAnErrorWhenXCannotBeReached(t *testing.T) {
+	f := newFixture(t, 1)
+	f.login()
+	f.x.fail = func(r *http.Request) (int, string) {
+		if r.URL.Path == "/2/oauth2/revoke" {
+			return 503, `{}`
+		}
+		return 0, ""
+	}
+	if _, err := Logout(context.Background(), f.opts()); err == nil {
+		t.Error("5xx がエラーにならない")
+	}
+	if _, err := f.store.Load("777"); !errors.Is(err, xtoken.ErrNotFound) {
+		t.Errorf("手元は消す: %v", err)
+	}
+}
+
+func TestAPageThatCannotBeReadIsStillCountedAgainstTheBudget(t *testing.T) {
+	f := newFixture(t, 500)
+	f.login()
+	f.x.fail = func(r *http.Request) (int, string) {
+		if strings.HasSuffix(r.URL.Path, "/bookmarks") {
+			return 200, `これは JSON ではない`
+		}
+		return 0, ""
+	}
+	res := f.sync(nil)
+	if res.Stopped != StopError {
+		t.Fatalf("%+v", res)
+	}
+	st := f.state2()
+	used := st.Used()
+	if used < 150 || used > 300 {
+		t.Errorf("読めなかったページが数えに入っていない(見積もりは頼んだ件数から): %d", used)
+	}
+	res = f.sync(nil)
+	st = f.state2()
+	if st.Used() > 300 {
+		t.Errorf("予算を超えた: %d %+v", st.Used(), res)
+	}
+}
