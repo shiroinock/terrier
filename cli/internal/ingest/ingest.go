@@ -671,7 +671,7 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 	if key.Kind == urlnorm.X {
 		done, src := captureDone(d), xSourceOf(d)
 		switch {
-		case src == XSourceAPI:
+		case done && src == XSourceAPI:
 			// the sync owns this post (its pictures, its quote): the page is no better, and nothing is fetched
 			return false, errors.New("API の同期が持つ投稿なので、取り直さない(本文はそのまま)")
 		case done && src == XSourceOEmbed:
@@ -681,7 +681,7 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 				return false, fmt.Errorf("oEmbed から取り直せなかった(本文はそのまま): %w", oerr)
 			}
 			return o.applyOEmbed(ctx, path, m, raw, now, true)
-		case !done:
+		case !done && src != XSourceAPI:
 			// a post shared by hand that has no body yet: oEmbed gives its text, author and day. When it
 			// cannot (deleted, protected, X unreachable) the page is fetched as before, and the failure is
 			// recorded as before.
@@ -691,7 +691,7 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 			}
 			telemetry.Logger().DebugContext(ctx, "oembed not used", "item.id", itemID, telemetry.Err(oerr))
 		}
-		// a body that came from the page is fetched from the page again, as before
+		// otherwise (a body from the page, or an item of the sync that has no body yet) the page is fetched, as before
 	}
 	if key.Kind == urlnorm.YouTube {
 		r, ferr = o.Fetcher.YouTube(ctx, raw, urlnorm.IsShortsURL(raw))
@@ -749,7 +749,7 @@ func (o *Options) applyOEmbed(ctx context.Context, path string, m *xpost.Materia
 	if captureDone(d) && !refresh {
 		return true, nil // the body came in while we were fetching: the item has it, nothing to write
 	}
-	if t := d.String("title"); t == raw || strings.TrimSpace(t) == "" {
+	if t := d.String("title"); !refresh && (t == raw || strings.TrimSpace(t) == "") {
 		d.Set("title", doc.Str(m.Title()))
 	}
 	spec := &xSpec{m: m, source: XSourceOEmbed}

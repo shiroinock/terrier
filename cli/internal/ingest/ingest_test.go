@@ -723,3 +723,30 @@ func TestCaptureByIDOfAnItemTheSyncOwnsSaysSoAndChangesNothing(t *testing.T) {
 		t.Errorf("言わずに成功したか、取りに行った: %v %v", err, (*hosts)[n:])
 	}
 }
+
+func TestAnAPIItemWithoutABodyIsFetchedFromThePageAsBefore(t *testing.T) {
+	e, hosts := xEnv(t)
+	e.add(t, inbox.Entry{URL: "https://x.com/fake_user/status/1869000000000000001"})
+	if _, err := Run(context.Background(), e.opts()); err != nil {
+		t.Fatal(err)
+	}
+	p, d := find(e.items(t), "type", "clip")
+	b, _ := os.ReadFile(filepath.Join(e.root, p))
+	s := strings.Replace(string(b), "source: oembed", "source: api", 1)
+	s = strings.Replace(s, "state: done", "state: pending", 1)
+	if err := os.WriteFile(filepath.Join(e.root, p), []byte(s), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n := len(*hosts)
+	if err := CaptureByID(context.Background(), e.opts(), d.String("id")); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range (*hosts)[n:] {
+		if strings.HasPrefix(h, "publish.x.com/oembed") {
+			t.Errorf("同期の資料に oEmbed を頼んだ: %v", (*hosts)[n:])
+		}
+	}
+	if e.hits.Load() == 0 {
+		t.Error("ページを取りに行っていない")
+	}
+}
