@@ -71,7 +71,7 @@ func runXLogin(args []string) error {
 		return err
 	}
 	o.Client = newXClient(strings.TrimSpace(os.Getenv("TERRIER_X_CLIENT_ID")))
-	me, err := xsync.Login(context.Background(), xsync.LoginOptions{Root: r, StateDir: o.StateDir, Client: o.Client, Store: o.Store,
+	me, err := xsync.Login(context.Background(), xsync.LoginOptions{Root: r, StateDir: o.StateDir, CacheDir: o.CacheDir, Client: o.Client, Store: o.Store,
 		Port: *port, Open: openBrowser, Out: os.Stderr})
 	if err != nil {
 		return err
@@ -122,7 +122,7 @@ func runXSync(args []string) error {
 	switch res.Stopped {
 	case "":
 	case xsync.StopBudget:
-		fmt.Println("今日の予算を使い切った。続きは次の UTC の日に")
+		fmt.Println("今日の予算は、古い方に回す分を除いて使い切った(新しいブックマークのために少し残す)。続きは次の UTC の日に")
 	case xsync.StopRateLimited:
 		fmt.Println("X の回数の上限に当たった。次の回に回す")
 	case xsync.StopCredits:
@@ -203,6 +203,8 @@ func runXLogout(args []string) error {
 	}
 	if revoked {
 		fmt.Println("X のトークンを無効にして、手元の分も消した。取り込んだ資料はそのまま")
+	} else {
+		fmt.Println("手元のログインを消した(X では無効にしていない: 保存したトークンが無かった)。取り込んだ資料はそのまま")
 	}
 	return nil
 }

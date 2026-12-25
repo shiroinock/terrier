@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/shiroinock/terrier/cli/internal/index"
+	"github.com/shiroinock/terrier/cli/internal/ingest"
 	"github.com/shiroinock/terrier/cli/internal/telemetry"
 	"github.com/shiroinock/terrier/cli/internal/xapi"
 	"github.com/shiroinock/terrier/cli/internal/xtoken"
@@ -26,6 +28,7 @@ const DefaultPort = 8765
 // LoginOptions of Login.
 type LoginOptions struct {
 	Root, StateDir string
+	CacheDir       string       // where the library lock is (the state is changed under it)
 	Client         *xapi.Client // ClientID is the id of the person's X app
 	Store          xtoken.Store
 	Port           int           // 0 picks a free one (tests only: X wants the address registered)
@@ -71,7 +74,25 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 
 	got := make(chan callback, 1)
 	var once sync.Once
-	deliver := func(c callback) { once.Do(func() { got <- c }) }
+	var srv *http.Server
+	delivered := false
+	var mu sync.Mutex
+	// deliver takes the first valid answer; the receiver is shut down at once, whatever happens next
+	deliver := func(c callback) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if delivered {
+			return false
+		}
+		delivered = true
+		once.Do(func() { got <- c })
+		go func() {
+			sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(sctx)
+		}()
+		return true
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -80,8 +101,11 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 			return // somebody else's request: the real answer may still come
 		}
 		if e := q.Get("error"); e != "" {
-			deliver(callback{err: fmt.Errorf("X が許可を返さなかった: %s", e)})
-			page(w, "許可されなかった。terrier に戻って、もう一度流す。")
+			if deliver(callback{err: fmt.Errorf("X が許可を返さなかった: %s", e)}) {
+				page(w, "許可されなかった。terrier に戻って、もう一度流す。")
+			} else {
+				http.Error(w, "もう受け取った", http.StatusGone)
+			}
 			return
 		}
 		code := q.Get("code")
@@ -89,10 +113,13 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 			http.Error(w, "code が無い", http.StatusBadRequest)
 			return
 		}
-		deliver(callback{code: code})
+		if !deliver(callback{code: code}) {
+			http.Error(w, "もう受け取った", http.StatusGone)
+			return
+		}
 		page(w, "許可を受け取った。このタブは閉じてよい。")
 	})
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 	defer func() {
 		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -120,6 +147,13 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 	if cb.err != nil {
 		return nil, cb.err
 	}
+	// the state and the tokens change under the library lock, so that a sync that is running does not write
+	// its older picture over them. The code lives 30 seconds: the wait is short.
+	unlock, err := lockWait(o.CacheDir, lockTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	// the code lives 30 seconds
 	xctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -178,8 +212,34 @@ func OpenBrowser(url string) error {
 	return exec.Command(bin, url).Start()
 }
 
+// lockTimeout is how long login and logout wait for the library lock.
+var lockTimeout = 15 * time.Second
+
+// lockWait takes the library lock (the sync holds it for the whole run), waiting a little.
+func lockWait(cacheDir string, wait time.Duration) (func(), error) {
+	deadline := time.Now().Add(wait)
+	for {
+		unlock, ok, err := ingest.TryLock(cacheDir)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return unlock, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("terrier x sync か ingest が動いている。終わってから流し直す")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 // Logout makes the login useless at X (when it can), and forgets it here. The items stay.
 func Logout(ctx context.Context, o Options) (revoked bool, err error) {
+	unlock, err := lockWait(o.CacheDir, lockTimeout)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	st, err := loadState(o.StateDir, o.Root)
 	if err != nil {
 		return false, err
@@ -188,6 +248,10 @@ func Logout(ctx context.Context, o Options) (revoked bool, err error) {
 		return false, errors.New("ログインしていない")
 	}
 	rec, lerr := o.Store.Load(st.UserID)
+	if lerr != nil && !errors.Is(lerr, xtoken.ErrNotFound) {
+		// the login is neither revoked nor forgotten: say so, and let the person try again
+		return false, fmt.Errorf("%s からトークンを読めない(ロックされている?): %w", o.Store.Name(), lerr)
+	}
 	var rerr error
 	if lerr == nil && o.Client != nil {
 		c := *o.Client
@@ -199,9 +263,12 @@ func Logout(ctx context.Context, o Options) (revoked bool, err error) {
 		return revoked, fmt.Errorf("%s から消せない: %w", o.Store.Name(), derr)
 	}
 	st.UserID, st.Username, st.ConnectedAt, st.LoginRequired = "", "", "", false
-	st.BackfillDone, st.BackfillToken = false, "" // the next login may be another account
+	st.BackfillDone, st.BackfillToken, st.IncToken = false, "", "" // the next login may be another account
 	if err := saveState(o.StateDir, o.Root, st); err != nil {
 		return revoked, err
+	}
+	if merr := index.WriteXStatus(o.Root, ManifestStatus{Connected: false}); merr != nil {
+		o.logf("manifest に書けない: %v", merr)
 	}
 	if rerr != nil {
 		return false, fmt.Errorf("X でトークンを無効にできなかった(手元からは消した): %w", rerr)

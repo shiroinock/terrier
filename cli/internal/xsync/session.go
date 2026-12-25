@@ -46,7 +46,7 @@ func (s *session) Access(ctx context.Context) (string, error) {
 	tok, err := s.client.Refresh(ctx, s.rec.Refresh)
 	if err != nil {
 		var xe *xapi.Error
-		if errors.As(err, &xe) && xe.Rejected() {
+		if errors.As(err, &xe) && (xe.Rejected() || xe.Status == 400 || xe.Status == 401) {
 			return "", fmt.Errorf("%w: %v", errLoginRequired, err)
 		}
 		return "", err

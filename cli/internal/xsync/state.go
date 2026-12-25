@@ -25,6 +25,13 @@ type State struct {
 
 	BackfillDone  bool   `json:"backfill_done,omitempty"`
 	BackfillToken string `json:"backfill_token,omitempty"` // where the next page of old bookmarks starts
+	// IncToken is where the look for new bookmarks goes on, when a run stopped (budget, an error) before
+	// it came to a page with nothing new.
+	IncToken string `json:"inc_token,omitempty"`
+	// IndexPending: posts were written but the index was not published (too soon after the last one).
+	IndexPending bool `json:"index_pending,omitempty"`
+	// PerPost is the most resources one post has cost so far (3 at least): pages are sized by it.
+	PerPost int `json:"per_post,omitempty"`
 
 	// Day is the UTC day the Keys were counted in; Keys are the resources already read that day (X counts
 	// one resource once a day).

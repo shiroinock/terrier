@@ -126,8 +126,8 @@ func decodeError(resp *http.Response, body []byte) *Error {
 			e.RateResetAt = time.Unix(n, 0).UTC()
 		}
 	}
-	if len(e.Detail) > 300 {
-		e.Detail = e.Detail[:300]
+	if r := []rune(e.Detail); len(r) > 300 {
+		e.Detail = string(r[:300])
 	}
 	return e
 }

@@ -76,8 +76,8 @@ func (r *Result) Hard() bool {
 }
 
 const (
-	reserve        = 40 // resources kept back from the backfill, for the incremental reads
-	perPost        = 3  // resources a bookmark costs: the post, its author, the quoted post or a picture
+	maxReserve     = 40 // resources kept back from the backfill, for the incremental reads
+	perPost        = 3  // resources a bookmark costs at first guess: the post, its author, the quoted post or a picture
 	maxIncremental = 10 // pages of one incremental read
 	maxBackfill    = 50 // pages of old bookmarks in one run
 )
@@ -131,7 +131,7 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &runner{o: &o, res: res, st: &st, seen: seen, cfg: cfg, now: now, keys: map[string]bool{}}
+	r := &runner{o: &o, res: res, st: &st, seen: seen, cfg: cfg, now: now, keys: map[string]bool{}, per: max(perPost, st.PerPost)}
 	for _, k := range st.Keys {
 		r.keys[k] = true
 	}
@@ -142,6 +142,7 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 	err = r.run(ctx)
 	// the state is written whatever happened: the day's keys and the place of the backfill must not be lost
 	res.Used = len(r.keys)
+	st.PerPost = r.per
 	st.LastRun, st.LastCreated, st.LastMerged = stamp(now), res.Created, res.Merged
 	if res.Stopped == "" || res.Stopped == StopBudget {
 		st.LastError, st.LastErrorAt = "", ""
@@ -149,18 +150,26 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		st.LastError, st.LastErrorAt = res.Stopped, stamp(now)
 	}
 	res.BackfillDone = st.BackfillDone
-	if serr := r.persist(); serr != nil && err == nil {
-		err = serr
-	}
-	if _, serr := os.Stat(filepath.Join(o.Root, "index", "manifest.json")); res.Created+res.Merged > 0 || serr != nil {
-		// a new index, or the first one: the manifest is where the app reads the state of the sync
+	// an index for what was written, or the first one (the manifest is where the app reads the state of
+	// the sync). An index held back for being too soon after the last one is made at the next run.
+	_, mserr := os.Stat(filepath.Join(o.Root, "index", "manifest.json"))
+	wrote := res.Created+res.Merged > 0
+	if wrote || st.IndexPending || mserr != nil {
 		io2 := index.Options{Root: o.Root, StateDir: o.StateDir}
-		if o.PublishInterval > 30*time.Second {
+		if wrote && o.PublishInterval > 30*time.Second {
 			io2.MinInterval = o.PublishInterval - 30*time.Second
 		}
-		if _, ierr := index.Build(io2); ierr != nil {
+		ir, ierr := index.Build(io2)
+		switch {
+		case ierr != nil:
 			o.logf("索引を作れない: %v", ierr)
+			st.IndexPending = true
+		default:
+			st.IndexPending = wrote && !ir.Published
 		}
+	}
+	if serr := r.persist(); serr != nil && err == nil {
+		err = serr
 	}
 	ms := ManifestStatus{Connected: true, LoginRequired: st.LoginRequired, LastRun: st.LastRun, Created: res.Created, Merged: res.Merged,
 		Used: res.Used, Budget: cfg.DailyBudget, BackfillDone: st.BackfillDone, Total: seen.Len(), LastError: st.LastError, LastErrorAt: st.LastErrorAt}
@@ -181,6 +190,7 @@ type runner struct {
 	cfg   Config
 	now   time.Time
 	keys  map[string]bool
+	per   int // resources a post costs (the most seen in this run, at least perPost): the page is sized by it
 	lib   *ingest.Library
 	colls []string
 	sess  *session
@@ -196,7 +206,23 @@ func (r *runner) persist() error {
 	return saveState(r.o.StateDir, r.o.Root, *r.st)
 }
 
+// checkDay starts a new count when the UTC day turned while the run was going. It is looked at before
+// a page is asked for, so a page is counted in the day it was asked in.
+func (r *runner) checkDay() {
+	if day := r.o.now().UTC().Format("2006-01-02"); day != r.st.Day {
+		r.st.Day, r.keys = day, map[string]bool{}
+	}
+}
+
 func (r *runner) remaining() int { return r.cfg.DailyBudget - len(r.keys) }
+
+// reserve is what the backfill leaves for the incremental reads: 40, or a sixth of a small budget.
+func (r *runner) reserve() int { return min3(maxReserve, r.cfg.DailyBudget/6) }
+
+// backfillSize is how many posts the backfill may ask for: the budget left, less the reserve, over what a post cost so far.
+func (r *runner) backfillSize() int {
+	return min3(r.cfg.BackfillPage, (r.remaining()-r.reserve())/r.per)
+}
 
 func min3(a, b int) int {
 	if a < b {
@@ -213,27 +239,30 @@ func (r *runner) firstRun() bool {
 
 func (r *runner) plan() {
 	res := r.res
-	res.Plan = append(res.Plan, fmt.Sprintf("今日(UTC)の resource: %d / %d", len(r.keys), r.cfg.DailyBudget))
+	add := func(f string, a ...any) { res.Plan = append(res.Plan, fmt.Sprintf(f, a...)) }
+	add("今日(UTC)の resource: %d / %d", len(r.keys), r.cfg.DailyBudget)
 	if r.remaining() <= 0 {
-		res.Plan = append(res.Plan, "予算を使い切っているので、今日はもう読まない")
+		add("予算を使い切っているので、今日はもう読まない")
 		return
 	}
-	switch {
-	case r.o.BackfillOnly || r.firstRun():
-		res.Plan = append(res.Plan, "新しい方から古い方へ(backfill)を続ける")
-	default:
-		res.Plan = append(res.Plan, fmt.Sprintf("新しいブックマークを 1 ページ %d 件ずつ読む", r.cfg.IncrementalPage))
-	}
-	if !r.st.BackfillDone && !r.firstRun() || (r.firstRun() && !r.o.BackfillOnly) {
-		n := min3(r.cfg.BackfillPage, (r.remaining()-reserve)/perPost)
-		if n < 1 {
-			res.Plan = append(res.Plan, "backfill に回せる予算が無い")
-		} else {
-			res.Plan = append(res.Plan, fmt.Sprintf("backfill は 1 ページ %d 件まで(1 件 %d resource の見込みで、今日はおよそ %d 件)", n, perPost, (r.remaining()-reserve)/perPost))
+	if !r.o.BackfillOnly && !r.firstRun() {
+		resume := ""
+		if r.st.IncToken != "" {
+			resume = "(前の回の続きから)"
 		}
+		add("新しいブックマークを 1 ページ %d 件ずつ読む%s", min3(r.cfg.IncrementalPage, r.remaining()/r.per), resume)
 	}
-	if r.st.BackfillDone {
-		res.Plan = append(res.Plan, "backfill は済んでいる")
+	switch {
+	case r.st.BackfillDone:
+		add("backfill は済んでいる")
+	case r.backfillSize() < 1:
+		add("backfill に回せる予算が無い")
+	default:
+		from := "新しい方から"
+		if r.st.BackfillToken != "" {
+			from = "前の回の続きから"
+		}
+		add("backfill は%s 1 ページ %d 件まで(1 件 %d resource の見込みで、今日はおよそ %d 件)", from, r.backfillSize(), r.per, (r.remaining()-r.reserve())/r.per)
 	}
 }
 
@@ -308,6 +337,9 @@ func (r *runner) stop(ctx context.Context, err error) error {
 	return nil
 }
 
+// errPartialPage: some posts of a page could not be written.
+var errPartialPage = errors.New("投稿を資料に書けなかった(次の回にやり直す)")
+
 // page reads one page of bookmarks and writes the new posts. It returns the paging token and how many
 // posts were new and how many were known.
 func (r *runner) page(ctx context.Context, size int, token string, fromBackfill bool) (next string, fresh, known int, err error) {
@@ -329,7 +361,13 @@ func (r *runner) page(ctx context.Context, size int, token string, fromBackfill 
 		return "", 0, 0, err
 	}
 	r.res.Pages++
-	for _, k := range resourceKeys(resp) {
+	ks := resourceKeys(resp)
+	if n := len(resp.Data); n > 0 {
+		if per := (len(ks) + n - 1) / n; per > r.per {
+			r.per = per // the next page is sized by what these posts cost
+		}
+	}
+	for _, k := range ks {
 		if !r.keys[k] {
 			r.keys[k] = true
 			r.res.Counted++
@@ -339,11 +377,13 @@ func (r *runner) page(ctx context.Context, size int, token string, fromBackfill 
 	if !fromBackfill {
 		at = r.now // when the bookmark was first seen; a bookmark read from the backfill has no known time
 	}
+	failed := 0
 	for _, m := range xpost.Materials(resp) {
 		out, _, perr := ingest.PutX(ingest.XOptions{Root: r.o.Root, Collections: r.colls, Source: ingest.XSourceAPI, Bookmarked: at, Now: r.now}, r.lib, r.seen, m)
 		switch {
 		case perr != nil:
 			r.res.Failed++
+			failed++
 			known++
 			telemetry.Logger().WarnContext(ctx, "x post not written", telemetry.Err(perr))
 		case out == ingest.XCreated:
@@ -360,43 +400,54 @@ func (r *runner) page(ctx context.Context, size int, token string, fromBackfill 
 	if serr := r.seen.Save(); serr != nil {
 		return "", fresh, known, fmt.Errorf("取り込み済みの控えを書けない: %w", serr)
 	}
+	if failed > 0 {
+		// the page is not done: the place is not moved on, the next run reads it again (what was written is known then)
+		return "", fresh, known, errPartialPage
+	}
 	return resp.Meta.NextToken, fresh, known, nil
 }
 
 // incremental reads from the newest bookmark until a page has nothing new. When the first page is
 // all known, one more page is read: bookmarks put back in order (an old post bookmarked again) can
-// hide new ones below.
+// hide new ones below. When a run stops on the way (budget, an error), the place is kept and the next
+// run goes on from there.
 func (r *runner) incremental(ctx context.Context) error {
-	token := ""
+	token := r.st.IncToken
 	for p := 0; p < maxIncremental; p++ {
-		size := min3(r.cfg.IncrementalPage, r.remaining()/perPost)
+		r.checkDay()
+		size := min3(r.cfg.IncrementalPage, r.remaining()/r.per)
 		if size < 1 {
 			r.res.Stopped = StopBudget
 			return nil
 		}
 		next, fresh, _, err := r.page(ctx, size, token, false)
+		var xe *xapi.Error
+		if errors.As(err, &xe) && xe.BadPageToken() && token != "" {
+			r.o.logf("続きの印が古い。新しい方から読み直す")
+			r.st.IncToken, token = "", ""
+			continue
+		}
 		if err != nil {
 			return r.stop(ctx, err)
 		}
+		if next == "" || (fresh == 0 && p > 0) {
+			r.st.IncToken = ""
+			return r.persist()
+		}
+		token, r.st.IncToken = next, next
 		if err := r.persist(); err != nil {
 			return err
 		}
-		if next == "" {
-			return nil
-		}
-		if fresh == 0 && p > 0 {
-			return nil
-		}
-		token = next
 	}
-	return nil
+	return nil // the cap of pages: the place is kept
 }
 
 // backfill goes on from where the last run stopped, to the old bookmarks.
 func (r *runner) backfill(ctx context.Context) error {
 	st := r.st
 	for p := 0; p < maxBackfill; p++ {
-		size := min3(r.cfg.BackfillPage, (r.remaining()-reserve)/perPost)
+		r.checkDay()
+		size := r.backfillSize()
 		if size < 1 {
 			r.res.Stopped = StopBudget
 			return nil
