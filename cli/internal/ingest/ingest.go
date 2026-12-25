@@ -671,7 +671,7 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 	if key.Kind == urlnorm.X {
 		done, src := captureDone(d), xSourceOf(d)
 		switch {
-		case done && src == XSourceAPI:
+		case src == XSourceAPI:
 			// the sync owns this post (its pictures, its quote): the page is no better, and nothing is fetched
 			return false, errors.New("API の同期が持つ投稿なので、取り直さない(本文はそのまま)")
 		case done && src == XSourceOEmbed:

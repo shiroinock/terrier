@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 )
 
 // serve answers every request with the status and body; the last request is kept.
@@ -215,8 +217,11 @@ func TestUnicodeSpacesDoNotHideMarkdownMarks(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, l := range strings.Split(m.Body(), "\n") {
-		if l != "" && !strings.HasPrefix(l, "\\") && strings.ContainsAny(l[:1], "~#->=") {
-			t.Errorf("行の頭が記法になる: %q", l)
+		if l == "" || strings.HasPrefix(l, "投稿:") {
+			continue
+		}
+		if r, _ := utf8.DecodeRuneInString(l); unicode.IsSpace(r) || strings.ContainsRune("~#->=|", r) {
+			t.Errorf("行の頭に空白か記法が残っている: %q", l)
 		}
 	}
 	for _, want := range []string{`\~\~\~`, `\# 見出し`, `\- 項目`, `\> 引用`, `１\. 全角`} {
