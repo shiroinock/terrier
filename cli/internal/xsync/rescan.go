@@ -27,7 +27,10 @@ const (
 	lookupCost = 5
 	// X gives only the newest few hundred bookmarks: a walk that came to this many is taken to have been cut short
 	bookmarkReachDefault = 700
-	rescanStale          = 14 * 24 * time.Hour // what the lookups said is not used after this long: they are asked again
+	rescanStale          = 14 * 24 * time.Hour // the lookups are asked again when none was made for this long
+	// a big library takes weeks to ask about at the budget of every day (a post asked about costs 5), so the lookups
+	// are stale by the day of the last one, and a lookup that has gone on this long altogether is started again
+	rescanLookupSpan = 60 * 24 * time.Hour
 	// reading the bookmarks goes on over days (it has a budget of its own), so it is given longer: a walk
 	// that has not come to its end in a month is started again
 	rescanWalkStale = 30 * 24 * time.Hour
@@ -50,16 +53,17 @@ const (
 
 // RescanState is where a rescan stands. It is kept in the state of the library on this Mac.
 type RescanState struct {
-	Started   string   `json:"started"`
-	LookupAt  string   `json:"lookup_at,omitempty"` // when the list of posts to ask about was made
-	Phase     string   `json:"phase"`
-	WalkToken string   `json:"walk_token,omitempty"`
-	Seen      []string `json:"seen,omitempty"`     // posts met while reading the bookmarks
-	Cands     []string `json:"cands,omitempty"`    // posts that were not met: they are asked for
-	Cursor    int      `json:"cursor,omitempty"`   // how many of Cands are answered
-	Exists    []string `json:"exists,omitempty"`   // answered: still on X
-	Gone      []string `json:"gone,omitempty"`     // answered: not found or not readable
-	Eligible  int      `json:"eligible,omitempty"` // items that were looked at (what the limit is a share of)
+	Started    string   `json:"started"`
+	LookupAt   string   `json:"lookup_at,omitempty"`   // when the last of the posts was asked about (when the list was made, before any)
+	LookupFrom string   `json:"lookup_from,omitempty"` // when the list of posts to ask about was made
+	Phase      string   `json:"phase"`
+	WalkToken  string   `json:"walk_token,omitempty"`
+	Seen       []string `json:"seen,omitempty"`     // posts met while reading the bookmarks
+	Cands      []string `json:"cands,omitempty"`    // posts that were not met: they are asked for
+	Cursor     int      `json:"cursor,omitempty"`   // how many of Cands are answered
+	Exists     []string `json:"exists,omitempty"`   // answered: still on X
+	Gone       []string `json:"gone,omitempty"`     // answered: not found or not readable
+	Eligible   int      `json:"eligible,omitempty"` // items that were looked at (what the limit is a share of)
 }
 
 // RescanOptions of Rescan.
@@ -197,8 +201,13 @@ func Rescan(ctx context.Context, ro RescanOptions) (*RescanResult, error) {
 				rs = nil
 			}
 		default:
-			if at, perr := time.Parse(time.RFC3339, rs.LookupAt); perr != nil || now.Sub(at) > rescanStale {
-				o.logf("前の見回りの答えは古すぎる(%d 日より前)ので、使わずに最初からやり直す", int(rescanStale.Hours()/24))
+			at, perr := time.Parse(time.RFC3339, rs.LookupAt)
+			from, ferr := time.Parse(time.RFC3339, rs.LookupFrom)
+			if ferr != nil {
+				from = at // a state from before the day of the start was kept
+			}
+			if perr != nil || now.Sub(at) > rescanStale || now.Sub(from) > rescanLookupSpan {
+				o.logf("前の見回りの答えは古すぎる(最後に聞いてから %d 日・聞き始めてから %d 日より前)ので、使わずに最初からやり直す", int(rescanStale.Hours()/24), int(rescanLookupSpan.Hours()/24))
 				rs = nil
 			}
 		}
@@ -405,6 +414,7 @@ func (r *rescanner) startLookup() error {
 	sort.Strings(r.rs.Cands)
 	r.rs.Cursor, r.rs.Exists, r.rs.Gone = 0, nil, nil
 	r.rs.LookupAt = stamp(r.o.now())
+	r.rs.LookupFrom = r.rs.LookupAt
 	r.rs.Phase = phaseLookup
 	return nil
 }
@@ -445,6 +455,7 @@ func (r *rescanner) lookup(ctx context.Context) error {
 			}
 		}
 		rs.Cursor += n
+		rs.LookupAt = stamp(r.o.now())
 		r.res.Looked += n
 		if err := r.persist(); err != nil {
 			return err

@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/shiroinock/terrier/cli/internal/doc"
 	"github.com/shiroinock/terrier/cli/internal/summarize"
@@ -210,7 +211,12 @@ func machineTitle(d *doc.Doc) bool {
 		if l = plainLine(l); l == "" {
 			continue
 		}
-		if strings.HasPrefix(l, tail) {
+		if who == "" {
+			// the CLI took the whole first line (80 letters at most) when the post had no author: a part of a line is a person's
+			if l == tail || (utf8.RuneCountInString(tail) >= 80 && strings.HasPrefix(l, tail)) {
+				return true
+			}
+		} else if strings.HasPrefix(l, tail) {
 			return true
 		}
 		if n++; n >= 40 {
@@ -448,6 +454,7 @@ func ApplyFile(path, postID string, mode Mode, now time.Time, onlyStates ...stri
 			return Result{}, nil
 		}
 	}
+	summarize.Reconcile(d) // a draft that a person edited is not told as a draft
 	res := Result{Effects: EffectsOf(d, mode)}
 	if !Apply(d, mode, now) {
 		return res, nil

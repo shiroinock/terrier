@@ -311,6 +311,8 @@ func runXPurge(args []string) error {
 		fmt.Println("X の側でも許可を外すなら、アプリの設定から外す(terrier x logout はトークンを無効にしたい人が、purge の前に流す)")
 	case !res.Done:
 		return errors.New("書けなかった資料がある(上を見て、もう一度流す)")
+	case res.Unreadable > 0:
+		fmt.Println("読めないファイルの中に、この投稿の資料が残っているかもしれない。読めるようにして(iCloud から落とす・壊れた資料を直す)、もう一度流す")
 	}
 	return nil
 }

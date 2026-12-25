@@ -294,7 +294,7 @@ func TestATitleMadeFromThePostWithoutAnAuthorGoesAndAPersonsDoesNot(t *testing.T
 		}
 		return parse(t, s)
 	}
-	d := noAuthor("投稿の全文")
+	d := noAuthor("投稿の全文。")
 	Apply(d, Wipe, now)
 	if d.String("title") != "X の投稿(読めない)" {
 		t.Errorf("投稿の文から作った題が残った: %q", d.String("title"))
@@ -384,5 +384,17 @@ func TestAnEmptyOrCutShortFileIsCountedAsUnreadableAndANoteIsNot(t *testing.T) {
 	_, unreadable, err := Scan(root)
 	if err != nil || unreadable != 2 {
 		t.Fatalf("unreadable %d err %v", unreadable, err)
+	}
+}
+
+func TestATitleThatIsOnlyAPartOfALineIsNotMadeFromAPostWithoutAnAuthor(t *testing.T) {
+	s := item(`"投稿"`, "null", "")
+	for _, k := range []string{"  author_id: \"123456\"\n", "  username: someone\n", "  name: 某さん\n"} {
+		s = strings.Replace(s, k, "", 1)
+	}
+	d := parse(t, s)
+	Apply(d, Wipe, now)
+	if d.String("title") != "投稿" {
+		t.Errorf("人の短い題を書き換えた: %q", d.String("title"))
 	}
 }

@@ -728,3 +728,39 @@ func TestAnExpiredLoginDoesNotStopTheFinishOfWhatIsKnown(t *testing.T) {
 		t.Errorf("ログインが切れていても、聞き終えた答えは使えるはず: %+v", res)
 	}
 }
+
+// A big library takes more than 14 days of lookups at the budget of a day: that is not stale, as long as each day goes on.
+func TestARescanOfABigLibraryThatTakesMoreThanTwoWeeksOfLookupsStillFinishes(t *testing.T) {
+	f := rescanFixture(t, 330)
+	_ = os.WriteFile(filepath.Join(f.root, "config", "x.yaml"), []byte("rescan_budget: 150\n"), 0o644)
+	var drop []int
+	for n := 11; n <= 330; n++ { // 320 posts to ask about, 30 a day: 11 days of them... and the walk's days before
+		drop = append(drop, n)
+	}
+	f.dropFromBookmarks(drop...)
+	f.rescan(nil)
+	started := f.state2().Rescan.Started
+	for day := 0; day < 40; day++ {
+		f.now = f.now.Add(24 * time.Hour)
+		f.rescan(nil)
+		if st := f.state2(); st.Rescan == nil {
+			break
+		} else if st.Rescan.Started != started {
+			t.Fatalf("day %d: 見回りを最初からやり直した", day)
+		}
+	}
+	if f.state2().LastRescan == "" {
+		t.Fatal("終わらなかった")
+	}
+	seen := map[string]int{}
+	for _, ids := range f.x.lookups {
+		for _, id := range ids {
+			seen[id]++
+		}
+	}
+	for id, n := range seen {
+		if n != 1 {
+			t.Errorf("投稿 %s を %d 回聞いた", id, n)
+		}
+	}
+}
