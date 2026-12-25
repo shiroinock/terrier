@@ -372,3 +372,17 @@ func TestATitleMadeBeforeTheAuthorWasRenamedStillGoes(t *testing.T) {
 		}
 	}
 }
+
+// A file that is empty or cut short may be an item that has not come down from iCloud yet: it is counted, not skipped.
+func TestAnEmptyOrCutShortFileIsCountedAsUnreadableAndANoteIsNot(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "items", "2026")
+	_ = os.MkdirAll(dir, 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "empty.md"), nil, 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "cut.md"), []byte("---"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "note.md"), []byte("# メモだけ\n"), 0o644)
+	_, unreadable, err := Scan(root)
+	if err != nil || unreadable != 2 {
+		t.Fatalf("unreadable %d err %v", unreadable, err)
+	}
+}

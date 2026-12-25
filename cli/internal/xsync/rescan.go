@@ -81,6 +81,7 @@ type RescanResult struct {
 	Failed                   int // items that could not be written this time (they are tried at the next run)
 	Held                     bool
 	HeldAgain                bool // it was held already: the person was told then
+	StaleHeld                bool // and its answers are too old to be used: only --force goes on
 	Limit                    int
 	Stopped                  string
 	Warnings                 []string
@@ -473,7 +474,7 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 	o, rs, res := &r.o.Options, r.rs, r.res
 	res.Exists, res.Gone = len(rs.Exists), len(rs.Gone)
 	if at, perr := time.Parse(time.RFC3339, rs.LookupAt); rs.Phase == phaseHeld && (perr != nil || now.Sub(at) > rescanStale) {
-		res.Held, res.HeldAgain = true, true
+		res.Held, res.HeldAgain, res.StaleHeld = true, true, true
 		res.warn(fmt.Sprintf("止めた見回りの答えが古い(%d 日より前)ので、何も消さない。--force で最初から聞き直す", int(rescanStale.Hours()/24)))
 		return nil
 	}

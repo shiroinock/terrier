@@ -356,7 +356,7 @@ const MaxLookup = 100
 
 // Lookup asks for posts by id (at most 100). Only the posts themselves are asked for (no authors, no
 // pictures), so that a lookup counts as little as it can. It returns the body as X sent it
-// (xpost.ParseLookup reads it). A post that is gone is not an error of the call: X answers 200 and
+// (xpost.Parse reads it). A post that is gone is not an error of the call: X answers 200 and
 // names it in "errors".
 func (c *Client) Lookup(ctx context.Context, access string, ids []string) ([]byte, error) {
 	if len(ids) < 1 || len(ids) > MaxLookup {

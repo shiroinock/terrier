@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,8 +82,17 @@ func ReadHead(path string) (*Doc, error) {
 	defer f.Close()
 	r := bufio.NewReaderSize(f, 64*1024)
 	first, err := r.ReadString('\n')
-	if err != nil || strings.TrimRight(first, "\r\n") != "---" {
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err // it could not be read: that is not "it is not an item"
+	}
+	if first == "" {
+		return nil, errors.New("空のファイル(まだ iCloud から落ちていないかもしれない)")
+	}
+	if strings.TrimRight(first, "\r\n") != "---" {
 		return nil, ErrNoFrontmatter
+	}
+	if err != nil { // "---" and then the end: cut short
+		return nil, errors.New("frontmatter が閉じていない")
 	}
 	var buf bytes.Buffer
 	for {

@@ -496,6 +496,7 @@ func Mark(path, postID string, from []string, to string, now time.Time) (bool, e
 		return false, nil
 	}
 	d.SetFields("x", "state", doc.Str(to), "checked", doc.TS(doc.Stamp(now)))
+	d.Set("updated", doc.TS(doc.Stamp(now)))
 	out, err := d.Render()
 	if err != nil {
 		return false, err
