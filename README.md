@@ -10,7 +10,7 @@
 - `terrier ingest` — 受付箱(`inbox/`)のファイルを資料にし、本文(Web は go-trafilatura で Markdown に、YouTube は yt-dlp で題・長さ・概要欄・字幕)を取り、索引を出す。launchd から流す
 - `terrier capture <id>`・`terrier check`・`terrier inbox add <URL>`・`terrier launchd plist`
 - `terrier summarize` — X の投稿の要約の下書きを `claude` で作る(下の「要約の下書き」)
-- `terrier x login|sync|status|logout` — X のブックマークを資料にする(下の「X のブックマークの取り込み」)
+- `terrier x login|sync|rescan|purge|status|logout` — X のブックマークを資料にする。月 1 回の見回りと、X から取った中身を消す道具もある(下の「X のブックマークの取り込み」)
 - 置き場の `AGENTS.md`(AI 向けの案内。`terrier init` か `nou import` が作る)
 
 ## 使い方
@@ -131,7 +131,7 @@ terrier summarize <id>            # 1 件を作る(失敗の数えに関わら�
 - `claude` は Nix の依存にしない(認証が使う人のもの)。`PATH` から探すか `$TERRIER_CLAUDE` で指す。見つからなければ飛ばす。使うのは、その人の Claude のログインの契約。
 - **失敗**: 起動できない・ログインが切れている・90 秒で終わらない・形が違う答え、のとき、その資料には何も書かず、`$XDG_STATE_HOME/terrier/summarize/` に数えて、5 分 → 1 時間 → 1 日の間隔で 3 回まで取り直す(3 回でだめなら飛ばす。`terrier summarize <id>` で手で流せる)。起動・ログインの失敗が 3 件続いたら、その回はやめる。取り込みも索引も止めない。結果は `index/manifest.json` の `summarize` に出る。
 - 書くときだけ ingest と同じロックを短く取る(`claude` を待つ間は持たない)。待っている間に本文が変わった・人が先に要約を書いた資料には書かない。
-- 要約は外に出さない(共有・公開・外のサービスへの送信はしない)。元の投稿が X で読めなくなったときは、下書きのままの要約は本文と一緒に消し、手直しした要約は残す(この処理は、X の見回りと一緒に入る)。
+- 要約は外に出さない(共有・公開・外のサービスへの送信はしない)。元の投稿が X で読めなくなったときは、下書きのままの要約は本文と一緒に消し、手直しした要約は残す(残すときは `summary.source_removed` に印を付ける)。X や投稿者に求められたときと、使うのをやめるときは、手直しした要約も消す(下の「見回りと、X から取った中身を消す道具」)。
 - launchd は毎時 40 分に流す(`terrier launchd plist --job summarize --claude <claude の絶対パス> …`。nix-darwin なら `services.terrier.summarize.enable = true; services.terrier.summarize.logFile = …;`)。ingest の launchd と同じく 1 台の Mac だけで有効にする。
 
 ### X のブックマークの取り込み(`terrier x`)
@@ -168,6 +168,7 @@ collection: X ブックマーク   # id か題。無ければ作る
 daily_budget: 300           # resource / UTC の日(150〜10000。150 に近いと新しいブックマークを探すだけで尽きて、古い方がほとんど進まない。300 以上を勧める)
 incremental_page: 20        # 新しいブックマークを探すときの 1 ページの件数(1〜100)
 backfill_page: 100          # 古い方を読むときの 1 ページの件数(1〜100)
+rescan_budget: 1000         # 月 1 回の見回りが 1 日(UTC)に読んでよい resource(150〜10000。同期の daily_budget とは別に数える)
 ```
 
 **止まり方**: リフレッシュトークンが 400・401 で拒まれたとき(約 6 か月で切れる、X のアプリの許可を外した、など)は、X に何も聞かずに止め、`index/manifest.json` の `x.login_required` に出し、macOS の通知を出す。`terrier x login` をやり直せば、止まっている間に増えた分も次の回で取る。クレジットが無い・使える額の上限に達した(402 など)・回数の上限(429)・X の不調では、その回をやめて次の回にやり直す。取り込みも索引も、ほかのコマンドは止めない。ロック(`$XDG_CACHE_HOME/terrier/ingest.lock`。ingest・索引の作り直し・要約と同じ)の持ち方は、長く待たせない形にしてある。`terrier x sync` は同期の 1 回のあいだ持つ(数分)ので、ingest などが持っていれば終わるのを最長 10 分待ち(待つあいだは何も持たない)、それでも取れなければ今回は何もせず終わる(定期なら 6 時間後の次の回。標準エラーに出る)。ingest は待たずに今回を飛ばし、5 分後の次の回か `inbox/` の変化で流れる。`terrier x login` は、ブラウザを開く前にロックを取ってすぐ放し(同期が動いていれば最長 15 秒待ち、取れなければ承認の画面を開かずに終わる)、許可の返事を待つあいだは持たない。返事を受けたら許可のコードをすぐトークンに交換し、そのあとでロックを取って(同期が動いていれば終わるまで最長 5 分待つ。トークンは手元にあるので、承認はやり直さずに済む)、トークンと状態を書く。`logout` は書き換えるあいだだけ取る(最長 15 秒待つ)。`logout` で X がトークンを受け付けなかったときは、手元だけ消して、無効にできたとは言えないと表示する。400 には設定の食い違いで受け付けられなかった場合も含むので、気になるときは X のアプリの設定からも許可を外す。書いた資料の索引は 5 分に 1 回までしか出し直さないので、間に合わなかった分は次の回に出す。
@@ -176,7 +177,13 @@ backfill_page: 100          # 古い方を読むときの 1 ページの件数(1
 
 **定期実行(launchd)**: 6 時間ごと(3:20・9:20・15:20・21:20。Mac の時刻が日本時間のとき、9:20 は X の数える日(UTC)の始まりの直後。ほかのタイムゾーンでは時刻がずれるだけで、数えは UTC の日のまま正しい)。眠っていた Mac は、起きたときに取りこぼした分を 1 回流す。先に `terrier x login` を手で流しておく(launchd からは `op` を使わず、キーチェーンのトークンだけを読む)。`terrier launchd plist --job x-sync --bin <terrier の絶対パス> --log <ログのファイル> > ~/Library/LaunchAgents/dev.shiroinock.terrier.x-sync.plist` で plist を作る(CLI は読み込みまではしない)。nix-darwin なら `services.terrier.enable = true; services.terrier.x.enable = true; services.terrier.x.logFile = "…/x-sync.log";`(`root` は ingest と共通)。手で流すときの `XDG_STATE_HOME`・`XDG_CACHE_HOME` が既定(`~/.local/state`・`~/.cache`)と違うときは、agent にも同じ場所を渡す(launchd はシェルの設定を読まない。渡さないと、agent はログインも状態もロックも別の場所を見る)。`terrier launchd plist` は今の環境変数を写し(`--state-home`・`--cache-home` で上書きできる)、nix-darwin なら `services.terrier.stateHome`・`services.terrier.cacheHome` で指す。手で `TERRIER_X_TOKEN_STORE=file terrier x login` のようにトークンの置き場を選んだときも、agent に同じ値を渡す(`--token-store`、nix-darwin なら `services.terrier.x.tokenStore`。渡さないと agent はキーチェーンを見て、ログインが無いと止まる)。agent の PATH は launchd の既定のままで、`security`・`osascript`(`/usr/bin`)をそこから呼ぶ。ingest と同じく **1 台の Mac だけ**で有効にする。ログインが切れたときは、手で流した場合と同じく通知と `index/manifest.json` の `x.login_required` に出る。
 
-消えた投稿の見回りは、このあとの変更で入る。
+**見回りと、X から取った中身を消す道具**: X で消された・非公開になった投稿の中身(本文・画像のリンク・要約の下書き)を、手元に残さない。**URL・メモ(`## メモ`)・タグ・コレクション、人が手直しした要約は残す**(消した資料は `x.state: unavailable`、`capture.state: skipped` にして、本文には消えた旨だけを書く。題は `@名前 の投稿(読めない)` にする。人が付けた題は変えない)。外に出さない(共有・公開・外のサービスへの送信はしない)。
+
+- `terrier x rescan` — 月 1 回の見回り。ブックマークを読み直して、まだブックマークされている投稿を確かめ、そうでない投稿は 100 件ずつ `GET /2/tweets?ids=` で聞く。**消すのは、X が「見つからない」(Not Found)か「読めない」(Authorization)と、その投稿の id を名指しではっきり答えたときだけ**。通信の失敗・401・402・429・5xx・読めない答え・答えに載っていないだけの投稿・ほかの理由のエラーでは、何も消さない。まだ在るがブックマークから外れている投稿は、本文を残して `x.state: removed` の印だけ付ける(またブックマークされたら `active` に戻す)。見回りは費用が多いので、`config/x.yaml` の `rescan_budget`(UTC の 1 日あたり。既定 1000 resource)の範囲で少しずつ読み、途中の場所を覚えて次の日に続ける(同期の日の予算は使わない)。何かを消すのは、全部聞き終えたあとの 1 回だけ。聞いた答えは 14 日より古くなったら使わず、最初からやり直す。launchd は毎日 5:20 に起動し、前の見回りから 4 週間たっているときだけ動く(`terrier launchd plist --job x-rescan …`。nix-darwin なら `services.terrier.x.rescan.enable = true; services.terrier.x.rescan.logFile = …;`)。`--force` で今すぐ始められる。
+- **一度に多くが「無い」になったとき**は、1 件も消さずに止めて、通知と `index/manifest.json` の `x.rescan_held` に出す。消してよい数の上限は、見回った資料の 10%(最低 3 件、最大 50 件)。`terrier x rescan --dry-run` で対象(資料の id・投稿の id・何が消えるか)を見て、よければ `--max-gone N` を付けて流し直す(その回だけ上限を N にする)。止めたあとの毎日の起動は、X に聞かず、同じ通知を繰り返さない。
+- `terrier x rescan --dry-run` — X には聞く(読んだ分は覚える)が、資料は 1 つも変えず、消える資料と印だけの資料の一覧を出す。そのあとの本番は、聞き直さずにその答えを使う。
+- `terrier x purge <投稿の id>` — X や投稿者に求められた投稿の中身を、X に聞かずに消す。本文・画像のリンク・要約の下書き・**手直しした要約**を消し、URL・メモ・タグ・コレクションは残す。その投稿は取り込み済みの控えに残るので、同期が取り込み直すことはない。この投稿を引用している資料(`x.quoted`・`x.reply_to` が指すもの)は、一覧に出すだけで書き換えない(引用の部分は残る)。`--dry-run` で、消える資料と中身を先に見られる。
+- `terrier x purge --all --yes` — 使うのをやめるときに、X から取ったものと要約をすべて消す。すべての X の資料に `purge` と同じことをして、投稿者の名前・`author_id`・`conversation_id`・`quoted`・`reply_to` も外す(`x.id` は資料と投稿を結ぶので残す)。そのあと、取り込み済みの控え(`config/x-seen.tsv`)・同期の状態・トークン・`manifest.json` の X の欄を消す。`--dry-run` で先に一覧を見る。読めないファイルがあるとき、書けなかった資料があるときは、控え・状態・トークンは消さずに止める(直して、もう一度流す)。X 側でトークンを無効にしたいときは、先に `terrier x logout` を流す。X のアプリの許可も、X の設定から外す。
 
 ## ログ(デバッグ用)
 

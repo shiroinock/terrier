@@ -164,3 +164,14 @@ func TestSummarizeCommandWithAFakeClaude(t *testing.T) {
 		t.Error("余計な引数が通った")
 	}
 }
+
+func TestLaunchdPlistXRescanAndClaudeIsRefused(t *testing.T) {
+	root := t.TempDir()
+	base := []string{"launchd", "plist", "--root", root, "--bin", "/bin/terrier", "--log", "/tmp/x.log", "--job", "x-rescan"}
+	if err := run(base); err != nil {
+		t.Errorf("x-rescan の plist: %v", err)
+	}
+	if err := run(append(append([]string{}, base...), "--claude", "/bin/claude")); err == nil {
+		t.Error("x-rescan に --claude が通った")
+	}
+}

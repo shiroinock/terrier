@@ -1,0 +1,418 @@
+// Package xgone takes what came from X out of an item: the text of the post, its picture, and the
+// summary that was made from it. It is the one part both `terrier x rescan` (a post that is gone from
+// X) and `terrier x purge` (X or the author asked for it) use.
+//
+// What the person put there is never touched: the URL, the notes ("## メモ"), tags, collections, and
+// a summary the person has edited (unless the person asked for that to go too: Purge). Nothing here
+// talks to X; deciding that something must go is the caller's job.
+package xgone
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/shiroinock/terrier/cli/internal/doc"
+	"github.com/shiroinock/terrier/cli/internal/summarize"
+	"gopkg.in/yaml.v3"
+)
+
+// Mode says how much goes.
+type Mode int
+
+const (
+	// Unavailable: X says the post is gone or not readable. The text and the picture go, and a draft of
+	// a summary with them. A summary the person edited stays (marked as written about a post that is
+	// not readable any more).
+	Unavailable Mode = iota
+	// Purge: X or the author asked. As Unavailable, and the edited summary goes too.
+	Purge
+	// Wipe: the end of the contract (`purge --all`). As Purge, and the author and the other posts named
+	// in the x block go too. The id of the post stays: the item still says which post it was.
+	Wipe
+)
+
+// The state of x.state that every mode leaves behind.
+const stateUnavailable = "unavailable"
+
+// Effects is what a mode would do to an item. It is what a dry run shows.
+type Effects struct {
+	Body          bool   // the text of "## 本文" is replaced by a short note
+	Thumbnail     bool   // the picture of X (a link) goes
+	Title         bool   // the title was made from the post: it becomes "@name の投稿(読めない)"
+	DraftSummary  bool   // a draft of a summary goes
+	EditedSummary string // "" (none), "keep" (stays, marked) or "remove"
+	Profile       bool   // the author and the related posts in the x block go (Wipe)
+}
+
+// None says nothing would change.
+func (e Effects) None() bool { return e == Effects{} }
+
+func (e Effects) String() string {
+	var p []string
+	if e.Body {
+		p = append(p, "本文を消す")
+	}
+	if e.Thumbnail {
+		p = append(p, "サムネイルを外す")
+	}
+	if e.Title {
+		p = append(p, "題を直す")
+	}
+	if e.DraftSummary {
+		p = append(p, "要約の下書きを消す")
+	}
+	switch e.EditedSummary {
+	case "keep":
+		p = append(p, "手直し済みの要約は残す")
+	case "remove":
+		p = append(p, "手直し済みの要約を消す")
+	}
+	if e.Profile {
+		p = append(p, "投稿者の名前と関連の投稿を外す")
+	}
+	if len(p) == 0 {
+		return "変えるものは無い"
+	}
+	return strings.Join(p, "・")
+}
+
+// EffectsOf says what Apply would do to d. d is not changed.
+func EffectsOf(d *doc.Doc, mode Mode) Effects {
+	var e Effects
+	if d.Get("x") == nil {
+		return e
+	}
+	body, _ := doc.SectionText(d.Body, "本文")
+	e.Body = strings.TrimSpace(body) != "" && !isNote(body)
+	e.Thumbnail = xThumbnail(d.String("thumbnail"))
+	e.Title = newTitle(d, mode) != ""
+	switch {
+	case summarize.IsDraft(d):
+		e.DraftSummary = true
+	case d.Get("summary") != nil || hasSection(d, summarize.Heading):
+		switch {
+		case mode != Unavailable:
+			e.EditedSummary = "remove"
+		case d.Get("summary") != nil:
+			e.EditedSummary = "keep"
+		}
+	}
+	if mode == Wipe {
+		e.Profile = profileLeft(d)
+	}
+	return e
+}
+
+// EffectsFromBytes is EffectsOf for the text of an item file (nothing when it cannot be read).
+func EffectsFromBytes(b []byte, mode Mode) Effects {
+	d, err := doc.Parse(b)
+	if err != nil {
+		return Effects{}
+	}
+	return EffectsOf(d, mode)
+}
+
+func hasSection(d *doc.Doc, h string) bool { _, ok := doc.SectionText(d.Body, h); return ok }
+
+// profileKeys are the parts of the x block that name the author and the other posts.
+var profileKeys = []string{"author_id", "username", "name", "conversation_id", "quoted", "reply_to"}
+
+func profileLeft(d *doc.Doc) bool {
+	for _, k := range profileKeys {
+		if d.Nested("x", k) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// xThumbnail reports whether a thumbnail is a picture served by X (a link to twimg.com).
+func xThumbnail(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "twimg.com" || strings.HasSuffix(h, ".twimg.com")
+}
+
+// unreadable is the end of every title this package writes.
+const unreadableSuffix = " の投稿(読めない)"
+
+// machineTitle reports whether the title is one the CLI made from the post: "<name> (@user): text",
+// "<name> (@user)", "@user", "X の投稿 <id>", or what this package wrote. A title a person wrote is
+// left alone.
+func machineTitle(d *doc.Doc) bool {
+	title := strings.TrimSpace(d.String("title"))
+	if title == "" {
+		return false
+	}
+	name, user, id := d.Nested("x", "name"), d.Nested("x", "username"), d.Nested("x", "id")
+	if title == "X の投稿 "+id || title == "X"+unreadableSuffix || (user != "" && title == "@"+user+unreadableSuffix) {
+		return true
+	}
+	who := ""
+	switch {
+	case name != "" && user != "":
+		who = name + " (@" + user + ")"
+	case user != "":
+		who = "@" + user
+	case name != "":
+		who = name
+	}
+	return who != "" && (title == who || strings.HasPrefix(title, who+": "))
+}
+
+// newTitle is the title an item gets, or "" when it keeps the one it has (a title a person wrote is
+// kept, and so is one that is already as it should be).
+func newTitle(d *doc.Doc, mode Mode) string {
+	if !machineTitle(d) {
+		return ""
+	}
+	t := "X" + unreadableSuffix
+	if u := d.Nested("x", "username"); u != "" && mode != Wipe {
+		t = "@" + u + unreadableSuffix
+	}
+	if t == strings.TrimSpace(d.String("title")) {
+		return ""
+	}
+	return t
+}
+
+// isNote reports whether the text is already the note this package leaves (so a second run is quiet).
+func isNote(text string) bool {
+	t := strings.TrimSpace(text)
+	return strings.HasPrefix(t, "X で消されたか非公開になった(") || strings.HasPrefix(t, "X から取った内容を消した(")
+}
+
+func note(mode Mode, now time.Time) string {
+	day := now.In(time.FixedZone("JST", 9*3600)).Format("2006-01-02")
+	if mode == Unavailable {
+		return "X で消されたか非公開になった(" + day + " に確かめた)。"
+	}
+	return "X から取った内容を消した(" + day + ")。"
+}
+
+// Apply takes the content of X out of d. It is safe to run twice. It reports whether d changed.
+func Apply(d *doc.Doc, mode Mode, now time.Time) bool {
+	if d.Get("x") == nil {
+		return false
+	}
+	before := renderOrEmpty(d)
+	summarize.Reconcile(d) // a draft that a person edited is the person's own from here on
+	e := EffectsOf(d, mode)
+	retitled := newTitle(d, mode) // before the profile goes
+	first := d.Nested("x", "state") != stateUnavailable
+	if e.Body || d.Nested("x", "state") != stateUnavailable || !hasSection(d, "本文") {
+		d.Body = doc.ReplaceManaged(d.Body, []doc.Section{{Heading: "本文", Text: noteIfWritten(d, mode, now)}})
+	}
+	if e.Thumbnail {
+		d.Set("thumbnail", doc.Null())
+	}
+	if retitled != "" {
+		d.Set("title", doc.Str(retitled))
+	}
+	switch {
+	case e.DraftSummary:
+		d.Body = doc.RemoveSection(d.Body, summarize.Heading)
+		d.Meta.Content = dropKey(d.Meta.Content, "summary")
+	case e.EditedSummary == "remove":
+		d.Body = doc.RemoveSection(d.Body, summarize.Heading)
+		d.Meta.Content = dropKey(d.Meta.Content, "summary")
+	case e.EditedSummary == "keep" && d.Nested("summary", "source_removed") == "":
+		d.SetFields("summary", "source_removed", doc.TS(doc.Stamp(now)))
+	}
+	xs := []any{"state", doc.Str(stateUnavailable)}
+	if first {
+		xs = append(xs, "checked", doc.TS(doc.Stamp(now))) // a second run does not move the day it was checked
+	}
+	if mode == Wipe {
+		for _, k := range profileKeys {
+			xs = append(xs, k, doc.Null())
+		}
+	}
+	d.SetFields("x", xs...)
+	if first || d.Nested("capture", "state") != "skipped" {
+		d.SetFields("capture", "state", doc.Str("skipped"), "at", doc.TS(doc.Stamp(now)), "error", doc.Null())
+	}
+	after := renderOrEmpty(d)
+	if bytes.Equal(before, after) {
+		return false
+	}
+	d.Set("updated", doc.TS(doc.Stamp(now)))
+	return true
+}
+
+// noteIfWritten keeps the date of the first note: a second run does not move it.
+func noteIfWritten(d *doc.Doc, mode Mode, now time.Time) string {
+	if t, ok := doc.SectionText(d.Body, "本文"); ok && isNote(t) {
+		return strings.TrimSpace(t)
+	}
+	return note(mode, now)
+}
+
+func renderOrEmpty(d *doc.Doc) []byte {
+	b, err := d.Render()
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+func dropKey(c []*yaml.Node, key string) []*yaml.Node {
+	var out []*yaml.Node
+	for i := 0; i+1 < len(c); i += 2 {
+		if c[i].Value != key {
+			out = append(out, c[i], c[i+1])
+		}
+	}
+	return out
+}
+
+// ---- finding and writing items ----
+
+// Item is an item that has an x block, as its head says.
+type Item struct {
+	ID, PostID, Path string
+	State, Source    string
+	Bookmarked       bool // x.bookmarked has a time: the post was seen as a bookmark by the sync
+}
+
+// Scan reads the head of every item file and returns the ones with an x block. unreadable counts the
+// files that could not be read (an iCloud file that is not downloaded, a broken frontmatter): an item
+// of X may be among them.
+func Scan(root string) (items []Item, unreadable int, err error) {
+	base := filepath.Join(root, "items")
+	if _, serr := os.Stat(base); errors.Is(serr, fs.ErrNotExist) {
+		return nil, 0, nil
+	}
+	err = filepath.WalkDir(base, func(p string, de fs.DirEntry, werr error) error {
+		if werr != nil {
+			unreadable++
+			return nil
+		}
+		if de.IsDir() || !strings.HasSuffix(p, ".md") || strings.HasPrefix(de.Name(), ".") {
+			return nil
+		}
+		d, herr := doc.ReadHead(p)
+		if herr != nil {
+			unreadable++
+			return nil
+		}
+		if d.Get("x") == nil {
+			return nil
+		}
+		items = append(items, Item{ID: d.String("id"), PostID: d.Nested("x", "id"), Path: p, State: d.Nested("x", "state"),
+			Source: d.Nested("x", "source"), Bookmarked: d.Nested("x", "bookmarked") != ""})
+		return nil
+	})
+	return items, unreadable, err
+}
+
+// ErrChanged: the file changed between reading and writing (the app or iCloud wrote it). Nothing was written.
+var ErrChanged = errors.New("読んでいるあいだに資料が変わったので、書かなかった")
+
+// Result of ApplyFile.
+type Result struct {
+	Effects Effects
+	Changed bool
+}
+
+// ApplyFile takes the content of X out of one item file. The caller holds the library lock. It reads
+// the file, checks that it is the post (x.id), applies, and writes only if the file is still what was
+// read. A file that is not that post is an error and is not touched. When only is not empty, the item
+// must be in one of those states (a post that is already unavailable is not asked about again).
+func ApplyFile(path, postID string, mode Mode, now time.Time, onlyStates ...string) (Result, error) {
+	was, err := os.ReadFile(path)
+	if err != nil {
+		return Result{}, err
+	}
+	d, err := doc.Parse(was)
+	if err != nil {
+		return Result{}, err
+	}
+	if d.Nested("x", "id") != postID {
+		return Result{}, fmt.Errorf("この資料は投稿 %s のものではない", postID)
+	}
+	if len(onlyStates) > 0 {
+		st, ok := d.Nested("x", "state"), false
+		if st == "" {
+			st = "active"
+		}
+		for _, s := range onlyStates {
+			ok = ok || s == st
+		}
+		if !ok {
+			return Result{}, nil
+		}
+	}
+	res := Result{Effects: EffectsOf(d, mode)}
+	if !Apply(d, mode, now) {
+		return res, nil
+	}
+	out, err := d.Render()
+	if err != nil {
+		return res, err
+	}
+	if cur, rerr := os.ReadFile(path); rerr != nil || !bytes.Equal(cur, was) {
+		if rerr != nil {
+			return res, rerr
+		}
+		return res, ErrChanged
+	}
+	if err := doc.WriteFileAtomic(path, out); err != nil {
+		return res, err
+	}
+	res.Changed = true
+	return res, nil
+}
+
+// Mark sets x.state of an item that is in one of the states from (and nothing else about it): a post
+// that is still on X but is not a bookmark any more is "removed", and "active" again when it is
+// bookmarked again. The text stays. The caller holds the library lock. It reports whether it wrote.
+func Mark(path, postID string, from []string, to string, now time.Time) (bool, error) {
+	was, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	d, err := doc.Parse(was)
+	if err != nil {
+		return false, err
+	}
+	if d.Nested("x", "id") != postID {
+		return false, fmt.Errorf("この資料は投稿 %s のものではない", postID)
+	}
+	st := d.Nested("x", "state")
+	if st == "" {
+		st = "active"
+	}
+	ok := false
+	for _, f := range from {
+		ok = ok || f == st
+	}
+	if !ok || st == to {
+		return false, nil
+	}
+	d.SetFields("x", "state", doc.Str(to), "checked", doc.TS(doc.Stamp(now)))
+	out, err := d.Render()
+	if err != nil {
+		return false, err
+	}
+	if cur, rerr := os.ReadFile(path); rerr != nil || !bytes.Equal(cur, was) {
+		if rerr != nil {
+			return false, rerr
+		}
+		return false, ErrChanged
+	}
+	return true, doc.WriteFileAtomic(path, out)
+}

@@ -43,6 +43,14 @@ type State struct {
 	Day  string   `json:"day,omitempty"`
 	Keys []string `json:"keys,omitempty"`
 
+	// Rescan is the monthly look at whether the posts are still on X (nil when none is going on).
+	Rescan *RescanState `json:"rescan,omitempty"`
+	// LastRescan is when the last rescan was done to the end.
+	LastRescan string `json:"last_rescan,omitempty"`
+	// RescanDay and RescanKeys count the resources the rescan read on a UTC day: it has a budget of its own.
+	RescanDay  string   `json:"rescan_day,omitempty"`
+	RescanKeys []string `json:"rescan_keys,omitempty"`
+
 	LastRun     string `json:"last_run,omitempty"`
 	LastCreated int    `json:"last_created,omitempty"`
 	LastMerged  int    `json:"last_merged,omitempty"`
@@ -140,6 +148,8 @@ type ManifestStatus struct {
 	Total         int    `json:"taken_in"`
 	LastError     string `json:"last_error,omitempty"`
 	LastErrorAt   string `json:"last_error_at,omitempty"`
+	LastRescan    string `json:"last_rescan,omitempty"`
+	RescanHeld    int    `json:"rescan_held,omitempty"` // posts a rescan found gone and did not remove (too many at once)
 }
 
 func stamp(t time.Time) string { return doc.Stamp(t) }

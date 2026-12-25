@@ -142,3 +142,74 @@ func TestXCommandsRefuseWhatTheyDoNotKnow(t *testing.T) {
 		t.Error("置き場を作った")
 	}
 }
+
+// rescan and purge as commands: purge --all is refused without --yes, a dry run changes nothing, purge takes
+// the text of one post and keeps the URL, and a rescan that has nothing to do is quiet and not repeated for a month.
+func TestXRescanAndPurgeCommands(t *testing.T) {
+	tmp, _ := telemetryEnv(t)
+	t.Setenv("TERRIER_X_TOKEN_STORE", "file")
+	t.Setenv("TERRIER_X_CLIENT_ID", "CLIENT-ID-VALUE")
+	srv := fakeX(t)
+	oldClient, oldOpen := newXClient, openBrowser
+	t.Cleanup(func() { newXClient, openBrowser = oldClient, oldOpen })
+	newXClient = func(id string) *xapi.Client {
+		return &xapi.Client{HTTP: srv.Client(), APIBase: srv.URL, AuthURL: srv.URL + "/authorize", ClientID: id}
+	}
+	openBrowser = func(u string) error {
+		p, _ := url.Parse(u)
+		cb := p.Query().Get("redirect_uri") + "?" + url.Values{"code": {"CODE"}, "state": {p.Query().Get("state")}}.Encode()
+		go func() {
+			if resp, err := http.Get(cb); err == nil {
+				resp.Body.Close()
+			}
+		}()
+		return nil
+	}
+	root := filepath.Join(tmp, "terrier")
+	for _, args := range [][]string{{"init", "--root", root}, {"x", "login", "--root", root, "--port", "0"}, {"x", "sync", "--root", root}} {
+		if code := realMain(args); code != 0 {
+			t.Fatalf("%v → %d", args, code)
+		}
+	}
+	files, _ := filepath.Glob(filepath.Join(root, "items", "clip", "*", "*", "*.md"))
+	if len(files) != 1 {
+		t.Fatalf("資料 %v", files)
+	}
+	before, _ := os.ReadFile(files[0])
+	const post = "1869000000000000001"
+	for _, args := range [][]string{
+		{"x", "purge", "--root", root},
+		{"x", "purge", post, "--all", "--root", root},
+		{"x", "purge", "--all", "--root", root},
+		{"x", "purge", "abc", "--root", root},
+		{"x", "rescan", "--max-gone", "-1", "--root", root},
+	} {
+		if err := run(args); err == nil {
+			t.Errorf("通った: %v", args)
+		}
+	}
+	if after, _ := os.ReadFile(files[0]); string(after) != string(before) {
+		t.Fatal("断ったのに資料が変わった")
+	}
+	for _, args := range [][]string{{"x", "purge", post, "--dry-run", "--root", root}, {"x", "purge", "--all", "--dry-run", "--root", root}} {
+		if err := run(args); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	if after, _ := os.ReadFile(files[0]); string(after) != string(before) {
+		t.Fatal("--dry-run で資料が変わった")
+	}
+	if err := run([]string{"x", "rescan", "--root", root}); err != nil {
+		t.Fatalf("rescan: %v", err)
+	}
+	if err := run([]string{"x", "rescan", "--root", root}); err != nil { // not due: quiet
+		t.Fatalf("2 回目の rescan: %v", err)
+	}
+	if err := run([]string{"x", "purge", post, "--root", root}); err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+	after, _ := os.ReadFile(files[0])
+	if strings.Contains(string(after), "SECRET-POST-TEXT") || !strings.Contains(string(after), "x.com/fake_author/status/"+post) || !strings.Contains(string(after), "state: unavailable") {
+		t.Errorf("purge のあとの資料:\n%s", after)
+	}
+}

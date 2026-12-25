@@ -75,7 +75,8 @@
         "by": { "enum": ["claude", null] },
         "model": { "type": ["string", "null"] },
         "at": { "$ref": "#/$defs/timestampOrNull" },
-        "hash": { "type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$" }
+        "hash": { "type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$" },
+        "source_removed": { "$ref": "#/$defs/timestampOrNull" }
       }
     },
     "nou_id": { "type": "string" },

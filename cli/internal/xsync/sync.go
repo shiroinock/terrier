@@ -184,7 +184,7 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		err = serr
 	}
 	ms := ManifestStatus{Connected: true, LoginRequired: st.LoginRequired, LastRun: st.LastRun, Created: res.Created, Merged: res.Merged,
-		Used: res.Used, Budget: cfg.DailyBudget, BackfillDone: st.BackfillDone, Total: seen.Len(), LastError: st.LastError, LastErrorAt: st.LastErrorAt}
+		Used: res.Used, Budget: cfg.DailyBudget, BackfillDone: st.BackfillDone, Total: seen.Len(), LastError: st.LastError, LastErrorAt: st.LastErrorAt, LastRescan: st.LastRescan, RescanHeld: heldPosts(st)}
 	if merr := index.WriteXStatus(o.Root, ms); merr != nil {
 		o.logf("manifest に書けない: %v", merr)
 	}

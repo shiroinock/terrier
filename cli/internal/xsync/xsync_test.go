@@ -44,6 +44,11 @@ type fakeX struct {
 	fail    func(r *http.Request) (int, string) // when set and returns status != 0, answer with it
 	pageTok map[string]bool
 	media   int // pictures of every post (each is a resource of its own)
+	// lookups: what the fake answers for /2/tweets?ids=. gone[id] is the title of the error ("Not Found Error",
+	// "Authorization Error", "Forbidden", "") ; a post that is neither in gone nor in hidden exists.
+	gone    map[string]string
+	hidden  map[string]bool // asked for, but the answer says nothing about them
+	lookups [][]string      // the ids of every lookup
 }
 
 func newFakeX(t *testing.T, n int) *fakeX {
@@ -95,6 +100,34 @@ func (f *fakeX) handle(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"data":{"id":"777","name":"作り物","username":"fake_user"}}`))
 	case r.URL.Path == "/2/oauth2/revoke":
 		_, _ = w.Write([]byte(`{"revoked":true}`))
+	case r.URL.Path == "/2/tweets":
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer AT") {
+			w.WriteHeader(401)
+			return
+		}
+		ids := strings.Split(r.URL.Query().Get("ids"), ",")
+		f.lookups = append(f.lookups, ids)
+		var data, errs []map[string]any
+		for _, id := range ids {
+			title, isGone := f.gone[id]
+			switch {
+			case f.hidden[id]:
+			case isGone:
+				typ := map[string]string{"Not Found Error": "resource-not-found", "Authorization Error": "not-authorized-for-resource", "Forbidden": "client-forbidden"}[title]
+				errs = append(errs, map[string]any{"value": id, "resource_id": id, "title": title, "resource_type": "tweet", "parameter": "ids", "type": "https://api.twitter.com/2/problems/" + typ, "detail": "x"})
+			default:
+				data = append(data, map[string]any{"id": id, "text": "まだ在る"})
+			}
+		}
+		body := map[string]any{}
+		if len(data) > 0 {
+			body["data"] = data
+		}
+		if len(errs) > 0 {
+			body["errors"] = errs
+		}
+		out, _ := json.Marshal(body)
+		_, _ = w.Write(out)
 	case r.URL.Path == "/2/users/777/bookmarks":
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer AT") {
 			w.WriteHeader(401)

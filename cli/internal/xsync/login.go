@@ -350,6 +350,8 @@ type Info struct {
 	LastMerged    int
 	LastError     string
 	LastErrorAt   string
+	LastRescan    string
+	RescanPhase   string // "" when no rescan is going on
 	Used, Budget  int
 	BackfillDone  bool
 	BackfillOpen  bool // a place to go on from is kept
@@ -375,6 +377,13 @@ func Status(o Options) (*Info, error) {
 	}
 	return &Info{Connected: st.UserID != "", Username: st.Username, ConnectedAt: st.ConnectedAt, LoginRequired: st.LoginRequired,
 		Store: o.Store.Name(), LastRun: st.LastRun, LastCreated: st.LastCreated, LastMerged: st.LastMerged, LastError: st.LastError,
-		LastErrorAt: st.LastErrorAt, Used: st.Used(), Budget: cfg.DailyBudget, BackfillDone: st.BackfillDone,
+		LastErrorAt: st.LastErrorAt, LastRescan: st.LastRescan, RescanPhase: rescanPhase(st), Used: st.Used(), Budget: cfg.DailyBudget, BackfillDone: st.BackfillDone,
 		BackfillOpen: st.BackfillToken != "", TakenIn: seen, Enabled: cfg.On()}, nil
+}
+
+func rescanPhase(st State) string {
+	if st.Rescan == nil {
+		return ""
+	}
+	return st.Rescan.Phase
 }

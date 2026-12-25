@@ -101,10 +101,13 @@ type Media struct {
 
 // Error is an entry of "errors" (a post that could not be returned).
 type Error struct {
-	Title      string `json:"title"`
-	Type       string `json:"type"`
-	Detail     string `json:"detail"`
-	ResourceID string `json:"resource_id"`
+	Title        string `json:"title"`
+	Type         string `json:"type"`
+	Detail       string `json:"detail"`
+	ResourceID   string `json:"resource_id"`
+	ResourceType string `json:"resource_type"`
+	Value        string `json:"value"`
+	Parameter    string `json:"parameter"`
 }
 
 // Meta is the paging information of a list.
@@ -550,3 +553,68 @@ func escapeUnderscores(s string) string {
 }
 
 func isWord(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+
+// ---- lookups by id ----
+
+// Verdict is what an answer to a lookup says about one post.
+type Verdict int
+
+// The three things an answer can say. Only Gone lets anything be taken away.
+const (
+	Unknown Verdict = iota // the answer does not say (it is not in "data" and not named in "errors", or named for another reason)
+	Exists                 // the post is in "data"
+	Gone                   // X names the post as not found or not readable
+)
+
+// goneTypes are the problem types X uses for a post that is not there or that may not be read:
+// "resource-not-found" (deleted) and "not-authorized-for-resource" (protected, or its owner is
+// suspended). The title is checked as well: both must agree.
+var goneTypes = map[string]string{
+	"resource-not-found":          "Not Found Error",
+	"not-authorized-for-resource": "Authorization Error",
+}
+
+// goneError reports whether an entry of "errors" says, for the post id, that the post is not there or
+// not readable. Anything less plain than that (another title, another parameter, an entry for
+// another kind of thing, an id that does not match) is not a yes.
+func goneError(e Error, id string) bool {
+	if e.ResourceID != id && e.Value != id {
+		return false
+	}
+	if e.ResourceID != "" && e.Value != "" && e.ResourceID != e.Value {
+		return false
+	}
+	if e.ResourceType != "tweet" || (e.Parameter != "" && e.Parameter != "ids") {
+		return false
+	}
+	kind := e.Type
+	if i := strings.LastIndex(kind, "/"); i >= 0 {
+		kind = kind[i+1:]
+	}
+	title, ok := goneTypes[kind]
+	return ok && e.Title == title
+}
+
+// Verdicts reads the answer of a lookup of ids. A post in "data" Exists (even when "errors" names it
+// too: the answer is not plain, so nothing is taken away). A post is Gone only when "errors" names
+// that very id as not found or not readable. A post that the answer does not mention at all stays
+// Unknown, whatever the reason.
+func Verdicts(r *Response, ids []string) map[string]Verdict {
+	out := make(map[string]Verdict, len(ids))
+	for _, id := range ids {
+		out[id] = Unknown
+	}
+	for _, t := range r.Data {
+		if _, asked := out[t.ID]; asked {
+			out[t.ID] = Exists
+		}
+	}
+	for _, e := range r.Errors {
+		for _, id := range ids {
+			if out[id] == Unknown && goneError(e, id) {
+				out[id] = Gone
+			}
+		}
+	}
+	return out
+}

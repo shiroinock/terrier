@@ -199,3 +199,43 @@ func TestAddressesWrittenInAreNotRewrittenAgain(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+func TestVerdictsSaysGoneOnlyWhenXSaysSoPlainly(t *testing.T) {
+	ids := []string{"1", "2", "3", "4", "5", "6", "7", "8"}
+	nf := `"title":"Not Found Error","resource_type":"tweet","parameter":"ids","type":"https://api.twitter.com/2/problems/resource-not-found"`
+	au := `"title":"Authorization Error","resource_type":"tweet","parameter":"ids","type":"https://api.twitter.com/2/problems/not-authorized-for-resource"`
+	body := `{"data":[{"id":"1","text":"x"},{"id":"6","text":"x"}],"errors":[
+	 {"value":"2","resource_id":"2",` + nf + `},
+	 {"value":"3","resource_id":"3",` + au + `},
+	 {"value":"4","resource_id":"4","title":"Forbidden","resource_type":"tweet","parameter":"ids","type":"https://api.twitter.com/2/problems/client-forbidden"},
+	 {"value":"6","resource_id":"6",` + nf + `},
+	 {"value":"7","resource_id":"7","title":"Not Found Error","resource_type":"user","parameter":"ids","type":"https://api.twitter.com/2/problems/resource-not-found"},
+	 {"value":"8","resource_id":"8","title":"Not Found Error","resource_type":"tweet","parameter":"ids","type":"https://api.twitter.com/2/problems/not-authorized-for-resource"}]}`
+	r, err := Parse([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := Verdicts(r, ids)
+	want := map[string]Verdict{
+		"1": Exists,  // in data
+		"2": Gone,    // not found
+		"3": Gone,    // not readable
+		"4": Unknown, // another reason (forbidden)
+		"5": Unknown, // not mentioned at all
+		"6": Exists,  // in data AND in errors: not plain, nothing is taken away
+		"7": Unknown, // an error about a user, not a post
+		"8": Unknown, // the title and the type disagree
+	}
+	for id, w := range want {
+		if v[id] != w {
+			t.Errorf("%s: %v のはずが %v", id, w, v[id])
+		}
+	}
+}
+
+func TestVerdictsIgnoresAnErrorForAnIdThatWasNotAsked(t *testing.T) {
+	r, _ := Parse([]byte(`{"errors":[{"value":"9","resource_id":"9","title":"Not Found Error","resource_type":"tweet","parameter":"ids","type":"https://api.twitter.com/2/problems/resource-not-found"}]}`))
+	if v := Verdicts(r, []string{"1"}); v["1"] != Unknown || len(v) != 1 {
+		t.Errorf("%v", v)
+	}
+}

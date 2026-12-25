@@ -81,10 +81,15 @@
             x = {
               enable = true;
               logFile = "/Users/me/Library/Logs/terrier/x-sync.log";
+              rescan = {
+                enable = true;
+                logFile = "/Users/me/Library/Logs/terrier/x-rescan.log";
+              };
             };
           };
           off = evalWith { enable = true; };
           sc = on.terrier-x.serviceConfig;
+          rc = on.terrier-x-rescan.serviceConfig;
           hours = map (d: d.Hour) sc.StartCalendarInterval;
         in
         {
@@ -108,6 +113,24 @@
               };
             assert !(off.terrier-ingest.serviceConfig.EnvironmentVariables ? XDG_STATE_HOME);
             assert sc.ThrottleInterval == 30 && sc.ProcessType == "Background";
+            assert !(off ? terrier-x-rescan);
+            assert rc.Label == "dev.shiroinock.terrier.x-rescan";
+            assert
+              rc.ProgramArguments == [
+                "${terrier}/bin/terrier"
+                "x"
+                "rescan"
+              ];
+            assert
+              rc.StartCalendarInterval == [
+                {
+                  Hour = 5;
+                  Minute = 20;
+                }
+              ];
+            assert rc.StandardOutPath == "/Users/me/Library/Logs/terrier/x-rescan.log";
+            assert rc.EnvironmentVariables == sc.EnvironmentVariables;
+            assert rc.ThrottleInterval == 30 && rc.ProcessType == "Background";
             pkgs.runCommand "terrier-darwin-module-check" { } ''
               plist=$(${terrier}/bin/terrier launchd plist --job x-sync --bin ${terrier}/bin/terrier --log /l/x-sync.log --root /r \
                 --state-home ${sc.EnvironmentVariables.XDG_STATE_HOME} --cache-home ${sc.EnvironmentVariables.XDG_CACHE_HOME})
@@ -120,6 +143,14 @@
                 echo "$plist" | grep -q "<integer>$h</integer>"
               done
               [ "$(echo "$plist" | grep -c '<key>Hour</key>')" = ${toString (builtins.length hours)} ]
+              rplist=$(${terrier}/bin/terrier launchd plist --job x-rescan --bin ${terrier}/bin/terrier --log /l/x-rescan.log --root /r \
+                --state-home ${rc.EnvironmentVariables.XDG_STATE_HOME} --cache-home ${rc.EnvironmentVariables.XDG_CACHE_HOME})
+              echo "$rplist" | grep -q '<string>${rc.Label}</string>'
+              echo "$rplist" | grep -q '<string>rescan</string>'
+              echo "$rplist" | grep -q '<integer>${toString (builtins.head rc.StartCalendarInterval).Hour}</integer>'
+              echo "$rplist" | grep -q '<integer>${toString (builtins.head rc.StartCalendarInterval).Minute}</integer>'
+              echo "$rplist" | grep -q '<integer>${toString rc.ThrottleInterval}</integer>'
+              echo "$rplist" | grep -q '<string>${rc.ProcessType}</string>'
               touch $out
             '';
         }
@@ -236,6 +267,14 @@
                 example = "/Users/me/Library/Logs/terrier/x-sync.log";
                 description = "x sync のログのファイル(iCloud の外)の絶対パス。";
               };
+              rescan = {
+                enable = lib.mkEnableOption "terrier x rescan(月 1 回の見回り。X で消えた・非公開になった投稿の取り込んだ中身を消す launchd の user agent。毎日 5:20 に起動し、前の見回りから 4 週間たっているときだけ動く)";
+                logFile = lib.mkOption {
+                  type = lib.types.str;
+                  example = "/Users/me/Library/Logs/terrier/x-rescan.log";
+                  description = "x rescan のログのファイル(iCloud の外)の絶対パス。";
+                };
+              };
             };
           };
           config = lib.mkIf cfg.enable {
@@ -268,6 +307,29 @@
                 ProcessType = "Background";
                 StandardOutPath = cfg.summarize.logFile;
                 StandardErrorPath = cfg.summarize.logFile;
+              };
+            };
+            launchd.user.agents.terrier-x-rescan = lib.mkIf cfg.x.rescan.enable {
+              serviceConfig = {
+                Label = "dev.shiroinock.terrier.x-rescan";
+                ProgramArguments = [
+                  "${cfg.package}/bin/terrier"
+                  "x"
+                  "rescan"
+                ];
+                EnvironmentVariables = envOf (
+                  lib.optionalAttrs (cfg.x.tokenStore != null) { TERRIER_X_TOKEN_STORE = cfg.x.tokenStore; }
+                );
+                StartCalendarInterval = [
+                  {
+                    Hour = 5;
+                    Minute = 20;
+                  }
+                ];
+                ThrottleInterval = 30;
+                ProcessType = "Background";
+                StandardOutPath = cfg.x.rescan.logFile;
+                StandardErrorPath = cfg.x.rescan.logFile;
               };
             };
             launchd.user.agents.terrier-x = lib.mkIf cfg.x.enable {

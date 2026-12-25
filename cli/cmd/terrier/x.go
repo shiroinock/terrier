@@ -32,19 +32,23 @@ var notifyUser = func(text string) {
 
 func runX(args []string) error {
 	if len(args) == 0 {
-		return errors.New("使い方: terrier x login | sync | status | logout")
+		return errors.New("使い方: terrier x login | sync | rescan | purge | status | logout")
 	}
 	switch args[0] {
 	case "login":
 		return runXLogin(args[1:])
 	case "sync":
 		return runXSync(args[1:])
+	case "rescan":
+		return runXRescan(args[1:])
+	case "purge":
+		return runXPurge(args[1:])
 	case "status":
 		return runXStatus(args[1:])
 	case "logout":
 		return runXLogout(args[1:])
 	}
-	return fmt.Errorf("知らないコマンド: terrier x %s(login | sync | status | logout)", args[0])
+	return fmt.Errorf("知らないコマンド: terrier x %s(login | sync | rescan | purge | status | logout)", args[0])
 }
 
 func xOptions(root string) (xsync.Options, error) {
@@ -142,6 +146,154 @@ func runXSync(args []string) error {
 	return nil
 }
 
+// runXRescan is the monthly look at whether the posts are still on X. It takes the content of a post
+// away only when X says the post is not found or not readable, and not at all when many are gone at once.
+func runXRescan(args []string) error {
+	fs := flag.NewFlagSet("x rescan", flag.ContinueOnError)
+	root := fs.String("root", "", "置き場")
+	dry := fs.Bool("dry-run", false, "何も消さずに、消える資料と印だけを付ける資料の一覧を出す(X には聞く。読んだ分は覚えるので、あとの本番では聞き直さない)")
+	force := fs.Bool("force", false, "前の見回りから 4 週間たっていなくても始める")
+	maxGone := fs.Int("max-gone", 0, "一度に消してよい投稿の数の上限を、この回だけこの数にする(--dry-run で対象を見たあとに)")
+	if _, err := parse(fs, args, 0); err != nil {
+		return err
+	}
+	r, err := config.Root(*root)
+	if err != nil {
+		return err
+	}
+	o, err := xOptions(r)
+	if err != nil {
+		return err
+	}
+	o.DryRun = *dry
+	o.LockWait = xSyncLockWait
+	res, err := xsync.Rescan(context.Background(), xsync.RescanOptions{Options: o, Force: *force, MaxGone: *maxGone})
+	if err != nil {
+		return err
+	}
+	for _, w := range res.Warnings {
+		fmt.Fprintln(os.Stderr, "警告:", w)
+	}
+	switch {
+	case res.Disabled:
+		fmt.Println("config/x.yaml で enabled: false になっているので、何もしない")
+		return nil
+	case res.Locked:
+		fmt.Fprintf(os.Stderr, "ingest か別の書き込みが %d 分たっても終わらなかったので、今回は何もしなかった\n", int(xSyncLockWait.Minutes()))
+		return nil
+	case res.NotDue:
+		fmt.Printf("前の見回りから 4 週間たっていない。次は %s 以降(今すぐなら --force)\n", res.Next.Local().Format("2006-01-02"))
+		return nil
+	}
+	for _, l := range res.Plan {
+		fmt.Println(l)
+	}
+	fmt.Printf("見回り: ブックマーク %d ページ・聞いた投稿 %d 件(在る %d・無い %d)・消した %d・印を付けた %d", res.Pages, res.Looked, res.Exists, res.Gone, res.Removed, res.Marked)
+	if res.Failed > 0 {
+		fmt.Printf("・書けなかった %d", res.Failed)
+	}
+	fmt.Println()
+	switch {
+	case res.Held:
+		return fmt.Errorf("何も消さずに止めた(%d 件を超えた)。上の一覧を見て、よければ --max-gone を付けて流し直す", res.Limit)
+	case res.Stopped == xsync.StopBudget:
+		fmt.Println("見回り用の今日の予算を使い切った。続きは次の UTC の日に(途中の状態は覚えている)")
+	case res.Stopped == xsync.StopRateLimited:
+		fmt.Println("X の回数の上限に当たった。続きは次の回に")
+	case res.Stopped == xsync.StopCredits:
+		return errors.New("X のクレジットが無いか、使える額の上限に達した(Developer Console を見る)")
+	case res.Stopped == xsync.StopLoginRequired:
+		return errors.New("X のログインが切れている。terrier x login をやり直す")
+	case res.Stopped != "":
+		return errors.New("X の読み込みが途中で止まった(次の回に続きから。細かくは標準エラーを見る)")
+	case *dry && res.Phase == "ready":
+		fmt.Println("(--dry-run: 資料は変えていない。本番は --dry-run を外して流す。X には聞き直さない)")
+	}
+	return nil
+}
+
+// runXPurge takes what came from X out of the items of one post (X or the author asked) or of all
+// posts (the end of the contract). It never talks to X.
+func runXPurge(args []string) error {
+	fs := flag.NewFlagSet("x purge", flag.ContinueOnError)
+	root := fs.String("root", "", "置き場")
+	all := fs.Bool("all", false, "X から取ったものを全部消す(契約を終えるとき)。--yes が要る")
+	yes := fs.Bool("yes", false, "--all を本当に流す")
+	dry := fs.Bool("dry-run", false, "何も消さずに、消える資料と中身の一覧を出す")
+	pos, err := parseN(fs, args, 0, 1)
+	if err != nil {
+		return err
+	}
+	if *all == (len(pos) == 1) {
+		return errors.New("使い方: terrier x purge <投稿の id> [--dry-run] | terrier x purge --all [--dry-run | --yes]")
+	}
+	if *all && !*dry && !*yes {
+		return errors.New("--all は X から取ったものを全部消す。まず --dry-run で一覧を見て、よければ --yes を付ける")
+	}
+	r, err := config.Root(*root)
+	if err != nil {
+		return err
+	}
+	o, err := xOptions(r)
+	if err != nil {
+		return err
+	}
+	o.DryRun = *dry
+	o.LockWait = xSyncLockWait
+	po := xsync.PurgeOptions{Options: o, All: *all}
+	if len(pos) == 1 {
+		po.PostID = pos[0]
+	}
+	res, err := xsync.Purge(context.Background(), po)
+	if err != nil {
+		return err
+	}
+	if res.Locked {
+		fmt.Fprintf(os.Stderr, "ingest か別の書き込みが %d 分たっても終わらなかったので、何も消さなかった\n", int(xSyncLockWait.Minutes()))
+		return errors.New("ロックが取れなかった")
+	}
+	changed := 0
+	for _, it := range res.Items {
+		verb := "消す"
+		if !*dry {
+			verb = "消した"
+			if !it.Changed {
+				verb = "変えるものは無かった"
+			}
+			if it.Err != nil {
+				verb = "書けなかった(" + it.Err.Error() + ")"
+			}
+		}
+		if it.Changed {
+			changed++
+		}
+		fmt.Printf("%s: 資料 %s(投稿 %s): %s\n", verb, it.ItemID, it.PostID, it.Effects)
+	}
+	for _, id := range res.Quoting {
+		fmt.Printf("引用か返信: 資料 %s はこの投稿を引用している(その本文の引用部分は消えない。その資料の投稿も消すなら、その投稿も purge する)\n", id)
+	}
+	fmt.Printf("%d 件の資料(消した %d)。URL・メモ・タグ・コレクションは残してある\n", len(res.Items), changed)
+	if res.Unreadable > 0 {
+		fmt.Fprintf(os.Stderr, "警告: 読めないファイルが %d 件ある(iCloud から落ちていない・壊れた frontmatter)。その中の X の資料は消えていない\n", res.Unreadable)
+	}
+	for _, c := range res.Cleared {
+		fmt.Println("消した:", c)
+	}
+	switch {
+	case *dry:
+		if *all {
+			fmt.Println("(--dry-run: 何も消していない。--all は、資料のあとに取り込み済みの控え・同期の状態・トークン・manifest の X の欄も消す)")
+		}
+	case *all && !res.Done:
+		return errors.New("全部は消せていない。取り込み済みの控え・同期の状態・トークンは消していない(上の警告を直して、もう一度流す)")
+	case *all:
+		fmt.Println("X の側でも許可を外すなら、アプリの設定から外す(terrier x logout はトークンを無効にしたい人が、purge の前に流す)")
+	case !res.Done:
+		return errors.New("書けなかった資料がある(上を見て、もう一度流す)")
+	}
+	return nil
+}
+
 func runXStatus(args []string) error {
 	fs := flag.NewFlagSet("x status", flag.ContinueOnError)
 	root := fs.String("root", "", "置き場")
@@ -183,6 +335,12 @@ func runXStatus(args []string) error {
 	}
 	if in.LastRun != "" {
 		fmt.Printf("最後の回: %s(作った %d・足した %d)\n", in.LastRun, in.LastCreated, in.LastMerged)
+	}
+	switch {
+	case in.RescanPhase != "":
+		fmt.Printf("見回り: 途中(%s)。terrier x rescan で続ける\n", in.RescanPhase)
+	case in.LastRescan != "":
+		fmt.Printf("見回り: %s に終えた\n", in.LastRescan)
 	}
 	if in.LastError != "" {
 		fmt.Printf("最後のエラー: %s(%s)\n", in.LastError, in.LastErrorAt)
