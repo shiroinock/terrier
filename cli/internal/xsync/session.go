@@ -22,6 +22,8 @@ type session struct {
 	account string
 	rec     xtoken.Record
 	now     func() time.Time
+	// refreshed: a refresh was made in this run, so an access token that X refuses is not an old one
+	refreshed bool
 }
 
 func openSession(c *xapi.Client, store xtoken.Store, account string, now func() time.Time) (*session, error) {
@@ -39,10 +41,15 @@ func openSession(c *xapi.Client, store xtoken.Store, account string, now func() 
 
 // Access returns an access token that works for at least another minute.
 func (s *session) Access(ctx context.Context) (string, error) {
-	now := s.now()
-	if s.rec.Access != "" && now.Add(time.Minute).Before(s.rec.ExpiresAt) {
+	if s.rec.Access != "" && s.now().Add(time.Minute).Before(s.rec.ExpiresAt) {
 		return s.rec.Access, nil
 	}
+	return s.refresh(ctx)
+}
+
+// refresh trades the refresh token for a new access token (and the next refresh token).
+func (s *session) refresh(ctx context.Context) (string, error) {
+	now := s.now()
 	tok, err := s.client.Refresh(ctx, s.rec.Refresh)
 	if err != nil {
 		var xe *xapi.Error
@@ -65,5 +72,6 @@ func (s *session) Access(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("%w(新しいトークンを保存できなかった: %v)", errLoginRequired, err)
 	}
 	s.rec = next
+	s.refreshed = true
 	return next.Access, nil
 }

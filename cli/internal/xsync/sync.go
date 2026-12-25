@@ -70,11 +70,6 @@ type Result struct {
 	Plan             []string // what a dry run would do
 }
 
-// Hard says the run ended on something the person should look at (not just a budget or a pause).
-func (r *Result) Hard() bool {
-	return r.Stopped == StopLoginRequired || r.Stopped == StopCredits || r.Stopped == StopError
-}
-
 const (
 	maxReserve     = 40 // resources kept back from the backfill, for the incremental reads
 	perPost        = 3  // resources a bookmark costs at first guess: the post, its author, the quoted post or a picture
@@ -125,6 +120,13 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 	}
 	if st.LoginRequired {
 		res.Stopped = StopLoginRequired
+		if st.IndexPending && !o.DryRun {
+			// posts written before the login ran out are still waiting for their index
+			if _, ierr := index.Build(index.Options{Root: o.Root, StateDir: o.StateDir}); ierr == nil {
+				st.IndexPending = false
+				_ = saveState(o.StateDir, o.Root, st)
+			}
+		}
 		return res, nil
 	}
 	seen, err := xseen.Load(o.Root)
@@ -140,9 +142,12 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		return res, nil
 	}
 	err = r.run(ctx)
+	if err != nil && res.Stopped == "" {
+		res.Stopped = StopError
+	}
 	// the state is written whatever happened: the day's keys and the place of the backfill must not be lost
 	res.Used = len(r.keys)
-	st.PerPost = r.per
+	st.PerPost = r.obs // what this run saw: one odd page does not shrink the pages for good
 	st.LastRun, st.LastCreated, st.LastMerged = stamp(now), res.Created, res.Merged
 	if res.Stopped == "" || res.Stopped == StopBudget {
 		st.LastError, st.LastErrorAt = "", ""
@@ -190,7 +195,8 @@ type runner struct {
 	cfg   Config
 	now   time.Time
 	keys  map[string]bool
-	per   int // resources a post costs (the most seen in this run, at least perPost): the page is sized by it
+	per   int // resources a post costs (the most seen so far, at least perPost): the page is sized by it
+	obs   int // the most seen in this run (kept for the next run)
 	lib   *ingest.Library
 	colls []string
 	sess  *session
@@ -337,6 +343,17 @@ func (r *runner) stop(ctx context.Context, err error) error {
 	return nil
 }
 
+// maxPostFails is how many runs a post may fail to be written before the page goes on without it.
+const maxPostFails = 3
+
+func bump(m map[string]int, id string, n int) map[string]int {
+	if m == nil {
+		m = map[string]int{}
+	}
+	m[id] = n
+	return m
+}
+
 // errPartialPage: some posts of a page could not be written.
 var errPartialPage = errors.New("投稿を資料に書けなかった(次の回にやり直す)")
 
@@ -348,8 +365,15 @@ func (r *runner) page(ctx context.Context, size int, token string, fromBackfill 
 		return "", 0, 0, err
 	}
 	b, err := r.sess.client.Bookmarks(ctx, access, r.st.UserID, size, token)
+	var xe *xapi.Error
+	if errors.As(err, &xe) && xe.Status == http.StatusUnauthorized && !r.sess.refreshed {
+		// the access token we held is refused (it may have been revoked on its own): one refresh, one more try
+		if access, err = r.sess.refresh(ctx); err != nil {
+			return "", 0, 0, err
+		}
+		b, err = r.sess.client.Bookmarks(ctx, access, r.st.UserID, size, token)
+	}
 	if err != nil {
-		var xe *xapi.Error
 		if errors.As(err, &xe) && xe.Status == http.StatusUnauthorized {
 			// the token was just refreshed: X no longer accepts this login
 			return "", 0, 0, fmt.Errorf("%w: %v", errLoginRequired, err)
@@ -365,6 +389,9 @@ func (r *runner) page(ctx context.Context, size int, token string, fromBackfill 
 	if n := len(resp.Data); n > 0 {
 		if per := (len(ks) + n - 1) / n; per > r.per {
 			r.per = per // the next page is sized by what these posts cost
+		}
+		if per := (len(ks) + n - 1) / n; per > r.obs {
+			r.obs = per
 		}
 	}
 	for _, k := range ks {
@@ -383,13 +410,20 @@ func (r *runner) page(ctx context.Context, size int, token string, fromBackfill 
 		switch {
 		case perr != nil:
 			r.res.Failed++
-			failed++
-			known++
+			if n := r.st.PostFails[m.ID] + 1; n < maxPostFails {
+				r.st.PostFails = bump(r.st.PostFails, m.ID, n)
+				failed++ // the page is read again next run
+			} else {
+				// it has failed again and again (a broken item it should be added to): it does not hold the others back
+				r.st.PostFails = bump(r.st.PostFails, m.ID, n)
+			}
 			telemetry.Logger().WarnContext(ctx, "x post not written", telemetry.Err(perr))
 		case out == ingest.XCreated:
+			delete(r.st.PostFails, m.ID)
 			r.res.Created++
 			fresh++
 		case out == ingest.XMerged:
+			delete(r.st.PostFails, m.ID)
 			r.res.Merged++
 			fresh++
 		default:

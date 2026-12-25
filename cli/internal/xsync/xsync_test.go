@@ -482,7 +482,7 @@ func TestARefusedRefreshStopsEverythingUntilLogin(t *testing.T) {
 	f.x.mu.Unlock()
 	f.now = f.now.Add(3 * time.Hour)
 	res := f.sync(nil)
-	if res.Stopped != StopLoginRequired || !res.Hard() || len(f.notes) != 1 {
+	if res.Stopped != StopLoginRequired || len(f.notes) != 1 {
 		t.Fatalf("%+v %v", res, f.notes)
 	}
 	// 止まっている間は X に何も聞かない
@@ -551,7 +551,7 @@ func TestAnExpiredPageTokenRestartsFromTheNewest(t *testing.T) {
 	f.x.mu.Unlock()
 	f.now = f.now.Add(24 * time.Hour)
 	res := f.sync(nil)
-	if res.Stopped == StopError || res.Hard() {
+	if res.Stopped == StopError {
 		t.Errorf("%+v\n%s", res, f.out.String())
 	}
 	if !strings.Contains(f.out.String(), "読み直す") {
@@ -966,5 +966,106 @@ func TestDryRunPlanSaysWhatARealRunDoes(t *testing.T) {
 	}
 	if p := plan(nil); !strings.Contains(p, "新しいブックマークを 1 ページ 20 件") {
 		t.Errorf("%s", p)
+	}
+}
+
+func TestARefusedAccessTokenIsRefreshedOnceAndTriedAgain(t *testing.T) {
+	f := newFixture(t, 3)
+	f.login() // AT1 is held, with two hours left
+	refused := 0
+	f.x.fail = func(r *http.Request) (int, string) {
+		if strings.HasSuffix(r.URL.Path, "/bookmarks") && r.Header.Get("Authorization") == "Bearer AT1" {
+			refused++
+			return 401, `{"title":"Unauthorized"}`
+		}
+		return 0, ""
+	}
+	res := f.sync(nil)
+	if refused != 1 || res.Stopped != "" || res.Created != 3 || len(f.notes) != 0 || f.state2().LoginRequired {
+		t.Fatalf("%+v refused %d notes %v", res, refused, f.notes)
+	}
+	if rec, _ := f.store.Load("777"); rec.Refresh != "R2" {
+		t.Errorf("取り直しが保存されていない: %+v", rec)
+	}
+	// 取り直した新しいトークンも拒まれるなら、ログインのやり直し
+	f2 := newFixture(t, 3)
+	f2.login()
+	f2.x.fail = func(r *http.Request) (int, string) {
+		if strings.HasSuffix(r.URL.Path, "/bookmarks") {
+			return 401, `{"title":"Unauthorized"}`
+		}
+		return 0, ""
+	}
+	if res := f2.sync(nil); res.Stopped != StopLoginRequired || len(f2.notes) != 1 {
+		t.Errorf("%+v", res)
+	}
+}
+
+func TestAPostThatFailsAgainAndAgainDoesNotHoldTheRestBack(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root は書き込み禁止を無視する")
+	}
+	f := newFixture(t, 3)
+	f.login()
+	dir := filepath.Join(f.root, "items", "clip", "2026", "12")
+	_ = os.MkdirAll(dir, 0o755)
+	_ = os.Chmod(dir, 0o555)
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	var last *Result
+	for i := 0; i < 3; i++ {
+		f.now = f.now.Add(24 * time.Hour)
+		last = f.sync(nil)
+		if i < 2 && last.Stopped != StopError {
+			t.Fatalf("%d 回目: %+v", i+1, last)
+		}
+	}
+	if last.Stopped != "" || last.Failed != 3 || !last.BackfillDone {
+		t.Errorf("3 回続けて書けない投稿が、先へ進むのを止めている: %+v", last)
+	}
+}
+
+func TestAFailureBeforeAnyPageIsRecordedAsAnError(t *testing.T) {
+	f := newFixture(t, 3)
+	f.login()
+	bad := filepath.Join(f.root, "items", "clip", "2026", "12", "01hx2kq8w3e5r7t9y1v3j5m7pa-壊れた.md")
+	_ = os.MkdirAll(filepath.Dir(bad), 0o755)
+	_ = os.WriteFile(bad, []byte("---\n: : not yaml\n"), 0o644)
+	o := f.opts()
+	res, err := Sync(context.Background(), o)
+	if err == nil || res.Stopped != StopError || f.state2().LastError != StopError {
+		t.Errorf("%+v %v last_error %q", res, err, f.state2().LastError)
+	}
+}
+
+func TestThePerPostEstimateFollowsTheLastRunNotTheWorstEver(t *testing.T) {
+	f := newFixture(t, 100)
+	f.x.media = 2
+	f.login()
+	f.sync(nil)
+	if got := f.state2().PerPost; got != 5 {
+		t.Fatalf("PerPost %d", got)
+	}
+	f.x.media = 0
+	f.now = f.now.Add(24 * time.Hour)
+	f.sync(nil)
+	if got := f.state2().PerPost; got != 3 {
+		t.Errorf("1 回の外れ値がいつまでも残る: %d", got)
+	}
+}
+
+func TestAHeldIndexIsMadeEvenWhileTheLoginIsLost(t *testing.T) {
+	f := newFixture(t, 2)
+	f.login()
+	f.sync(nil)
+	st := f.state2()
+	st.LoginRequired, st.IndexPending = true, true
+	if err := saveState(f.state, f.root, st); err != nil {
+		t.Fatal(err)
+	}
+	if res := f.sync(nil); res.Stopped != StopLoginRequired {
+		t.Fatalf("%+v", res)
+	}
+	if f.state2().IndexPending {
+		t.Error("保留の索引を出していない")
 	}
 }

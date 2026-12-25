@@ -32,6 +32,8 @@ type State struct {
 	IndexPending bool `json:"index_pending,omitempty"`
 	// PerPost is the most resources one post has cost so far (3 at least): pages are sized by it.
 	PerPost int `json:"per_post,omitempty"`
+	// PostFails counts the runs in which a post could not be written, by post id.
+	PostFails map[string]int `json:"post_fails,omitempty"`
 
 	// Day is the UTC day the Keys were counted in; Keys are the resources already read that day (X counts
 	// one resource once a day).
