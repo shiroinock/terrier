@@ -189,13 +189,13 @@
               description = "ログのファイル(iCloud の外)の絶対パス。";
             };
             stateHome = lib.mkOption {
-              type = lib.types.nullOr lib.types.str;
+              type = lib.types.nullOr (lib.types.strMatching "/.*");
               default = null;
               example = "/Users/me/.local/state";
               description = "agent の XDG_STATE_HOME(絶対パス)。手でコマンドを流すときの XDG_STATE_HOME と違う場所を使っているときだけ指す(ログインと状態の置き場を揃える)。null なら agent の既定(~/.local/state)。";
             };
             cacheHome = lib.mkOption {
-              type = lib.types.nullOr lib.types.str;
+              type = lib.types.nullOr (lib.types.strMatching "/.*");
               default = null;
               example = "/Users/me/.cache";
               description = "agent の XDG_CACHE_HOME(絶対パス)。ロックの置き場。手で流すときと違う場所を使っているときだけ指す。null なら agent の既定(~/.cache)。";
@@ -221,6 +221,16 @@
             };
             x = {
               enable = lib.mkEnableOption "terrier x sync(X のブックマークを 6 時間ごと(3:20・9:20・15:20・21:20)に取る launchd の user agent。先に `terrier x login` を手で流しておく)";
+              tokenStore = lib.mkOption {
+                type = lib.types.nullOr (
+                  lib.types.enum [
+                    "file"
+                    "keychain"
+                  ]
+                );
+                default = null;
+                description = "agent の TERRIER_X_TOKEN_STORE。手で `terrier x login` したときに環境変数で置き場を選んだ(file など)ときだけ、同じ値を指す。null なら既定(macOS はキーチェーン)。";
+              };
               logFile = lib.mkOption {
                 type = lib.types.str;
                 example = "/Users/me/Library/Logs/terrier/x-sync.log";
@@ -268,7 +278,9 @@
                   "x"
                   "sync"
                 ];
-                EnvironmentVariables = envOf { };
+                EnvironmentVariables = envOf (
+                  lib.optionalAttrs (cfg.x.tokenStore != null) { TERRIER_X_TOKEN_STORE = cfg.x.tokenStore; }
+                );
                 StartCalendarInterval =
                   map
                     (hour: {

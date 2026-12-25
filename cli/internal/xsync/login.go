@@ -180,7 +180,11 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 	if o.Out != nil {
 		fmt.Fprintln(o.Out, "許可を受け取った。ログインを書く")
 	}
-	unlock, err := lockWait(ctx, o.CacheDir, saveWait)
+	unlock, err := lockWait(ctx, o.CacheDir, saveWait, func() {
+		if o.Out != nil {
+			fmt.Fprintln(o.Out, "terrier x sync か ingest が動いている。終わるのを待つ(最長 5 分。トークンは手元にあり、承認はやり直さずに済む)")
+		}
+	})
 	if err != nil {
 		// the tokens are not kept: they are made useless at X, so that no valid login is left unused
 		rctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

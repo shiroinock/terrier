@@ -131,3 +131,16 @@ func TestXDGPlacesAreHandedToTheAgentOnlyWhenGiven(t *testing.T) {
 		t.Error("相対の StateHome が通った")
 	}
 }
+
+func TestTokenStoreIsHandedToTheAgentOnlyWhenGiven(t *testing.T) {
+	s, err := Plist(Options{Job: JobXSync, Binary: "/b", Root: "/r", LogFile: "/l", TokenStore: "file"})
+	if err != nil || !strings.Contains(s, "<key>TERRIER_X_TOKEN_STORE</key>\n    <string>file</string>") {
+		t.Fatalf("%v\n%s", err, s)
+	}
+	if plain, _ := Plist(Options{Job: JobXSync, Binary: "/b", Root: "/r", LogFile: "/l"}); strings.Contains(plain, "TOKEN_STORE") {
+		t.Error("指していないのにある")
+	}
+	if _, err := Plist(Options{Job: JobXSync, Binary: "/b", Root: "/r", LogFile: "/l", TokenStore: "disk"}); err == nil {
+		t.Error("知らない置き場が通った")
+	}
+}

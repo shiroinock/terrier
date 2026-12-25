@@ -36,7 +36,7 @@ const usage = `terrier — 資料の置き場の CLI
   terrier x status | logout                     接続と今日の resource を見る / トークンを無効にして消す
   terrier check [--root DIR]                    衝突コピー・壊れた frontmatter・iCloud から落ちていないものを数える
   terrier inbox add URL [--note TEXT] [--title T] [--collection C]... [--tag T]... [--root DIR]
-  terrier launchd plist --bin PATH --log FILE [--root DIR] [--path PATH] [--job ingest|summarize|x-sync] [--claude PATH]   launchd の plist を出す(読み込みはしない)
+  terrier launchd plist --bin PATH --log FILE [--root DIR] [--path PATH] [--job ingest|summarize|x-sync] [--state-home DIR] [--cache-home DIR] [--token-store file|keychain] [--claude PATH]   launchd の plist を出す(読み込みはしない)
   terrier nou import --db FILE [--attachments DIR] [--root DIR] [--dry-run]
   terrier nou attachments-script --db FILE --bucket NAME [--out DIR]
 
@@ -432,6 +432,7 @@ func runLaunchd(args []string) error {
 	job := fs.String("job", "ingest", "ingest・summarize(毎時 40 分に要約の下書きを作る)・x-sync(6 時間ごとに X のブックマークを取る)")
 	stateHome := fs.String("state-home", absEnv("XDG_STATE_HOME"), "agent の XDG_STATE_HOME(既定は今の環境変数。ログインと状態の置き場を手で流すときと揃える)")
 	cacheHome := fs.String("cache-home", absEnv("XDG_CACHE_HOME"), "agent の XDG_CACHE_HOME(既定は今の環境変数。ロックの置き場を手で流すときと揃える)")
+	tokenStore := fs.String("token-store", os.Getenv("TERRIER_X_TOKEN_STORE"), "agent の TERRIER_X_TOKEN_STORE(file か keychain。既定は今の環境変数。手で login したときの置き場と揃える)")
 	claude := fs.String("claude", "", "summarize: claude の絶対パス(TERRIER_CLAUDE に入れる。空なら PATH から探す)")
 	if _, err := parse(fs, args[1:], 0); err != nil {
 		return err
@@ -443,7 +444,7 @@ func runLaunchd(args []string) error {
 	if err != nil {
 		return err
 	}
-	out, err := launchd.Plist(launchd.Options{Job: *job, Claude: *claude, Binary: *bin, Root: r, LogFile: *logf, Path: *path, StateHome: *stateHome, CacheHome: *cacheHome})
+	out, err := launchd.Plist(launchd.Options{Job: *job, Claude: *claude, Binary: *bin, Root: r, LogFile: *logf, Path: *path, StateHome: *stateHome, CacheHome: *cacheHome, TokenStore: *tokenStore})
 	if err != nil {
 		return err
 	}

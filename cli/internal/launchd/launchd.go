@@ -41,8 +41,11 @@ type Options struct {
 	// the library lock are. A launchd agent does not read the shell's settings; when the commands run by hand use
 	// other places, the agent has to be told, or it works from its own and does not see the login or the lock.
 	StateHome, CacheHome string // absolute paths; "" leaves them out
-	Interval             int    // StartInterval seconds (300)
-	Throttle             int    // ThrottleInterval seconds (30)
+	// TokenStore is TERRIER_X_TOKEN_STORE (file or keychain): where `terrier x login` put the token, when the
+	// commands run by hand choose it; "" leaves the default (the keychain on macOS).
+	TokenStore string
+	Interval   int // StartInterval seconds (300)
+	Throttle   int // ThrottleInterval seconds (30)
 }
 
 func esc(s string) string {
@@ -53,9 +56,9 @@ func esc(s string) string {
 
 // Plist returns the launchd property list.
 func Plist(o Options) (string, error) {
-	for name, v := range map[string]string{"Binary": o.Binary, "Root": o.Root, "LogFile": o.LogFile} {
-		if !strings.HasPrefix(v, "/") {
-			return "", fmt.Errorf("%s は絶対パスで指定する: %q", name, v)
+	for _, p := range [][2]string{{"Binary", o.Binary}, {"Root", o.Root}, {"LogFile", o.LogFile}} {
+		if !strings.HasPrefix(p[1], "/") {
+			return "", fmt.Errorf("%s は絶対パスで指定する: %q", p[0], p[1])
 		}
 	}
 	switch o.Job {
@@ -87,10 +90,18 @@ func Plist(o Options) (string, error) {
 			env += "    <key>TERRIER_CLAUDE</key>\n    <string>" + esc(o.Claude) + "</string>\n"
 		}
 	}
-	for name, v := range map[string]string{"StateHome": o.StateHome, "CacheHome": o.CacheHome} {
-		if v != "" && !strings.HasPrefix(v, "/") {
-			return "", fmt.Errorf("%s は絶対パスで指定する: %q", name, v)
+	for _, p := range [][2]string{{"StateHome", o.StateHome}, {"CacheHome", o.CacheHome}} {
+		if p[1] != "" && !strings.HasPrefix(p[1], "/") {
+			return "", fmt.Errorf("%s は絶対パスで指定する: %q", p[0], p[1])
 		}
+	}
+	switch o.TokenStore {
+	case "", "file", "keychain":
+	default:
+		return "", fmt.Errorf("TokenStore は file か keychain: %q", o.TokenStore)
+	}
+	if o.TokenStore != "" {
+		env += "    <key>TERRIER_X_TOKEN_STORE</key>\n    <string>" + o.TokenStore + "</string>\n"
 	}
 	if o.StateHome != "" {
 		env += "    <key>XDG_STATE_HOME</key>\n    <string>" + esc(o.StateHome) + "</string>\n"
