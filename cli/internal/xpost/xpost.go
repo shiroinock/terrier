@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"html"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -150,7 +151,8 @@ type Material struct {
 	Name           string
 	Text           string // the full text: note_tweet when there is one, links written out
 	CreatedAt      time.Time
-	DateOnly       bool // CreatedAt is a day only (oEmbed says no time): the body shows the day
+	DateOnly       bool // CreatedAt is a day only (oEmbed says no time): the body shows the day, and there is no "published" time
+	Inert          bool // Text is plain text from an untrusted source: the body writes it so that it cannot become Markdown
 	ConversationID string
 	ReplyTo        string // id of the post this one replies to ("" when none)
 	Lang           string
@@ -415,7 +417,11 @@ func safeImageURL(raw string) bool {
 func (m *Material) Body() string {
 	var parts []string
 	if m.Text != "" {
-		parts = append(parts, doc.CloseFence(m.Text))
+		t := m.Text
+		if m.Inert {
+			t = InertMarkdown(t)
+		}
+		parts = append(parts, doc.CloseFence(t))
 	}
 	var imgs []string
 	for _, md := range m.Media {
@@ -496,4 +502,23 @@ func (q *Quoted) markdown() string {
 func escapeMD(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	return strings.NewReplacer("\\", "\\\\", "[", "\\[", "]", "\\]", "`", "\\`", "*", "\\*", "_", "\\_", "<", "\\<", ">", "\\>").Replace(s)
+}
+
+var (
+	lineStart  = regexp.MustCompile(`^(\s*)([#>+\-*=~]|[0-9]+[.)]|\|)`)
+	entityLike = regexp.MustCompile(`&([#A-Za-z])`)
+	edgeUnder  = regexp.MustCompile(`(^|[^\p{L}\p{N}])_|_([^\p{L}\p{N}]|$)`)
+)
+
+// InertMarkdown writes plain text so that it stays text in Markdown: no HTML tag, link, image, entity,
+// emphasis or code, and no line that turns into a heading, a list, a quote, a table or a fence.
+func InertMarkdown(s string) string {
+	s = strings.NewReplacer("\\", "\\\\", "<", "\\<", "[", "\\[", "]", "\\]", "`", "\\`", "*", "\\*", "~", "\\~").Replace(s)
+	s = entityLike.ReplaceAllString(s, `\&$1`)
+	s = edgeUnder.ReplaceAllStringFunc(s, func(m string) string { return strings.Replace(m, "_", `\_`, 1) })
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = lineStart.ReplaceAllString(l, `$1\$2`)
+	}
+	return strings.Join(lines, "\n")
 }

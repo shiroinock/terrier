@@ -81,7 +81,7 @@ func (x *xSpec) mergeInto(d *doc.Doc, now time.Time) bool {
 	if d.String("title") == "" {
 		d.Set("title", doc.Str(x.m.Title()))
 	}
-	if d.String("published") == "" && !x.m.CreatedAt.IsZero() {
+	if d.String("published") == "" && !x.m.CreatedAt.IsZero() && !x.m.DateOnly {
 		d.Set("published", doc.TS(doc.Stamp(x.m.CreatedAt)))
 	}
 	if d.String("thumbnail") == "" && x.m.Thumbnail() != "" {

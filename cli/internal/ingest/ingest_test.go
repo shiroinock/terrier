@@ -574,8 +574,8 @@ func TestASharedXPostIsReadThroughOEmbed(t *testing.T) {
 	if !strings.HasPrefix(d.String("title"), "作り物さん (@fake_user): 共有した投稿の本文") {
 		t.Errorf("title %q", d.String("title"))
 	}
-	if d.String("published") == "" {
-		t.Error("published が無い")
+	if d.String("published") != "" {
+		t.Errorf("時刻の無い日付を published に書いた: %q", d.String("published"))
 	}
 	for _, h := range *hosts {
 		if !strings.HasPrefix(h, "publish.x.com/oembed") {
@@ -644,5 +644,21 @@ func TestAPersonsTitleIsKeptWhenOEmbedFills(t *testing.T) {
 	_, d := find(e.items(t), "type", "clip")
 	if d == nil || d.String("title") != "自分でつけた題" {
 		t.Errorf("title %v", d)
+	}
+}
+
+func TestCaptureByIDOfAnItemWithABodyFetchesThePageAsBefore(t *testing.T) {
+	e, hosts := xEnv(t)
+	e.add(t, inbox.Entry{URL: "https://x.com/fake_user/status/1869000000000000001"})
+	if _, err := Run(context.Background(), e.opts()); err != nil {
+		t.Fatal(err)
+	}
+	_, d := find(e.items(t), "type", "clip")
+	n := len(*hosts)
+	if err := CaptureByID(context.Background(), e.opts(), d.String("id")); err != nil {
+		t.Fatal(err)
+	}
+	if len(*hosts) != n+1 || strings.HasPrefix((*hosts)[n], "publish.x.com/oembed") {
+		t.Errorf("取り直しがページを取りに行かない: %v", (*hosts)[n:])
 	}
 }

@@ -126,7 +126,7 @@ func parse(a answer, id string) (*xpost.Material, error) {
 	if !foundID {
 		return nil, errors.New("oEmbed の HTML の投稿が、頼んだ投稿と合わない")
 	}
-	m := &xpost.Material{ID: id, CreatedAt: when, DateOnly: !when.IsZero()}
+	m := &xpost.Material{ID: id, CreatedAt: when, DateOnly: !when.IsZero(), Inert: true}
 	if user := userOf(a.AuthorURL); user != "" {
 		m.Username = user
 	}
@@ -135,8 +135,9 @@ func parse(a answer, id string) (*xpost.Material, error) {
 	if p != nil {
 		m.Text = plain(p)
 	}
-	if m.Text == "" && m.Username == "" && m.Name == "" {
-		return nil, errors.New("oEmbed の答えから何も取れなかった")
+	if m.Text == "" {
+		// an answer without the words of the post is of no use: the page is tried instead
+		return nil, errors.New("oEmbed の答えに投稿の文字が無い")
 	}
 	return m, nil
 }
@@ -216,19 +217,28 @@ func attr(n *html.Node, key string) string {
 	return ""
 }
 
+// text is the words under n; what a browser does not show (script, style) is not words.
 func text(n *html.Node) string {
 	var sb strings.Builder
-	walk(n, func(c *html.Node) {
-		if c.Type == html.TextNode {
-			sb.WriteString(c.Data)
+	var rec func(n *html.Node)
+	rec = func(n *html.Node) {
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			switch {
+			case c.Type == html.TextNode:
+				sb.WriteString(c.Data)
+			case c.Type == html.ElementNode && (c.Data == "script" || c.Data == "style" || c.Data == "iframe"):
+			case c.Type == html.ElementNode:
+				rec(c)
+			}
 		}
-	})
+	}
+	rec(n)
 	return sb.String()
 }
 
 // plain is the text of the paragraph as plain text: <br> is a line break, a link is its address (the
-// shortened t.co link) or its words, and no tag, script or style is kept. The text is then made safe
-// for Markdown.
+// shortened t.co link) or its words, and no tag, script or style is kept. The text stays raw: the body
+// writes it as inert Markdown (xpost.Material.Inert), the title takes it as it is.
 func plain(p *html.Node) string {
 	var sb strings.Builder
 	var rec func(n *html.Node)
@@ -253,7 +263,7 @@ func plain(p *html.Node) string {
 		}
 	}
 	rec(p)
-	return markdownSafe(clean(sb.String(), maxText, false))
+	return clean(sb.String(), maxText, false)
 }
 
 // clean drops control characters and, when oneLine, folds white space.
@@ -278,17 +288,4 @@ func clean(s string, max int, oneLine bool) string {
 		rs = rs[:max]
 	}
 	return strings.TrimSpace(string(rs))
-}
-
-var lineStart = regexp.MustCompile(`^(\s*)([#>+\-*]|[0-9]+[.)]|\|)`)
-
-// markdownSafe keeps the text a text: no HTML tags, links or images, and no line that turns into a
-// heading, a list, a quote or a table.
-func markdownSafe(s string) string {
-	s = strings.NewReplacer("\\", "\\\\", "<", "\\<", "[", "\\[", "]", "\\]", "`", "\\`").Replace(s)
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		lines[i] = lineStart.ReplaceAllString(l, `$1\$2`)
-	}
-	return strings.Join(lines, "\n")
 }

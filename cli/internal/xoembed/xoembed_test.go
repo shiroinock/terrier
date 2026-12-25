@@ -76,24 +76,19 @@ func TestTheHTMLIsNotTrusted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"<script", "onerror", "<img", "<iframe", "evil.example/x.png", "javascript:"} {
-		if strings.Contains(m.Text, bad) {
-			t.Errorf("%q が残っている: %q", bad, m.Text)
+	body := m.Body()
+	for _, bad := range []string{"<script", "onerror", "<img", "<iframe", "evil.example/x.png", "javascript:", "alert(1)"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("%q が残っている: %q", bad, body)
 		}
 	}
-	if regexp.MustCompile(`(^|[^\\])[<\[]`).MatchString(m.Text) {
-		t.Errorf("エスケープされていない < か [ がある: %q", m.Text)
+	if regexp.MustCompile(`(^|[^\\])[<\[]`).MatchString(body) {
+		t.Errorf("エスケープされていない < か [ がある: %q", body)
 	}
-	for _, l := range strings.Split(m.Text, "\n") {
-		if strings.HasPrefix(l, "#") || strings.HasPrefix(l, "- ") || strings.HasPrefix(l, ">") || strings.Contains(l, "![") && !strings.Contains(l, `\[`) {
+	for _, l := range strings.Split(body, "\n") {
+		if strings.HasPrefix(l, "#") || strings.HasPrefix(l, "- ") || strings.HasPrefix(l, ">") || strings.HasPrefix(l, "=") || strings.HasPrefix(l, "~") {
 			t.Errorf("行が Markdown の記法になる: %q", l)
 		}
-		if strings.Contains(l, "](") && !strings.Contains(l, `\]`) {
-			t.Errorf("リンクになる: %q", l)
-		}
-	}
-	if strings.Contains(m.Body(), "<script") {
-		t.Errorf("本文に script: %q", m.Body())
 	}
 }
 
@@ -146,6 +141,7 @@ func TestOtherFailuresAreErrors(t *testing.T) {
 		"no post":     {200, `{"html":"<div>hi</div>"}`},
 		"empty":       {200, `{"html":"<blockquote></blockquote>"}`},
 		"too large":   {200, `{"html":"` + strings.Repeat("a", 2<<20) + `"}`},
+		"no words":    {200, answerJSON(t, `<blockquote><a href="https://x.com/fake_user/status/1869000000000000001">不明</a></blockquote>`)},
 		"wrong class": {200, answerJSON(t, `<p>x</p>`)},
 	} {
 		srv, _ := serve(t, tc.status, tc.body)
@@ -153,14 +149,17 @@ func TestOtherFailuresAreErrors(t *testing.T) {
 			t.Errorf("%s: 通った", name)
 		}
 	}
-	if _, err := Fetch(context.Background(), http.DefaultClient, "http://127.0.0.1:1/", "12ab"); err == nil {
+	if _, err := Fetch(context.Background(), http.DefaultClient, "http://localhost.invalid/", "12ab"); err == nil {
 		t.Error("数字でない id が通った")
 	}
 }
 
 func TestAnUnreachableEndpointDoesNotLeakItsAddressInTheError(t *testing.T) {
-	_, err := Fetch(context.Background(), http.DefaultClient, "http://127.0.0.1:1/oembed", "1869000000000000001")
-	if err == nil || strings.Contains(err.Error(), "127.0.0.1") {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	addr := srv.URL
+	srv.Close() // nothing listens here any more
+	_, err := Fetch(context.Background(), http.DefaultClient, addr+"/oembed", "1869000000000000001")
+	if err == nil || strings.Contains(err.Error(), strings.TrimPrefix(addr, "http://")) {
 		t.Errorf("%v", err)
 	}
 }
@@ -175,5 +174,35 @@ func TestALongTextIsCut(t *testing.T) {
 	}
 	if n := len([]rune(m.Text)); n > maxText {
 		t.Errorf("%d 文字", n)
+	}
+}
+
+func TestMarkdownLookalikesStayText(t *testing.T) {
+	h := `<blockquote><p>前<br>~~~<br>後 **強調** と _斜め_ と fake_user と &amp;lt; と [a](b)<br>見出し<br>=====<br>1. 番号</p>&mdash; x <a href="https://x.com/fake_user/status/1869000000000000001">December 19, 2026</a></blockquote>`
+	srv, _ := serve(t, 200, answerJSON(t, h))
+	m, err := Fetch(context.Background(), srv.Client(), srv.URL, "1869000000000000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := m.Body()
+	for _, want := range []string{`\~\~\~`, `\*\*強調\*\*`, `\_斜め\_`, "fake_user", `\&lt;`, `\[a\]`, `\=====`, `\1. 番号`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("%q が無い: %q", want, body)
+		}
+	}
+	if strings.Contains(m.Title(), `\`) {
+		t.Errorf("題にエスケープが入った: %q", m.Title())
+	}
+}
+
+func TestAScriptInsideALinkIsNotWords(t *testing.T) {
+	h := `<blockquote><p><a href="https://example.invalid/"><script>alert(1)</script>写真</a></p>&mdash; x <a href="https://x.com/fake_user/status/1869000000000000001">December 19, 2026</a></blockquote>`
+	srv, _ := serve(t, 200, answerJSON(t, h))
+	m, err := Fetch(context.Background(), srv.Client(), srv.URL, "1869000000000000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Text != "写真" {
+		t.Errorf("%q", m.Text)
 	}
 }

@@ -668,14 +668,15 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 	}
 	var r *capture.Result
 	var ferr error
-	if key.Kind == urlnorm.X {
-		// a post shared by hand: oEmbed gives its text, author and day. When it cannot (deleted, protected,
-		// X unreachable) the page is fetched as before, and the failure is recorded as before.
-		if m, oerr := xoembed.Fetch(ctx, o.Fetcher.HTTP, o.Fetcher.OEmbedBase, key.ID); oerr == nil {
+	if key.Kind == urlnorm.X && !captureDone(d) {
+		// a post shared by hand that has no body yet: oEmbed gives its text, author and day. When it
+		// cannot (deleted, protected, X unreachable) the page is fetched as before, and the failure is
+		// recorded as before. A body that is already there is fetched again from the page, as before.
+		m, oerr := xoembed.Fetch(ctx, o.Fetcher.HTTP, o.Fetcher.OEmbedBase, key.ID)
+		if oerr == nil {
 			return o.applyOEmbed(ctx, path, m, raw, now)
-		} else {
-			telemetry.Logger().DebugContext(ctx, "oembed not used", "item.id", itemID, telemetry.Err(oerr))
 		}
+		telemetry.Logger().DebugContext(ctx, "oembed not used", "item.id", itemID, telemetry.Err(oerr))
 	}
 	if key.Kind == urlnorm.YouTube {
 		r, ferr = o.Fetcher.YouTube(ctx, raw, urlnorm.IsShortsURL(raw))
