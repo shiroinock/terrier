@@ -31,6 +31,9 @@ const usage = `terrier — 資料の置き場の CLI
   terrier ingest [--root DIR]                   受付箱を資料にし、本文を取り、索引を出す
   terrier capture ID [--root DIR]               1 件の本文を取り直す
   terrier summarize [ID] [--root DIR] [--limit N] [--dry-run]   X の投稿の要約の下書きを claude で作る(1 回 10 件まで。--limit で変えられる)
+  terrier x login [--port N]                    X にログインする(TERRIER_X_CLIENT_ID に X のアプリの Client ID を入れて流す)
+  terrier x sync [--dry-run] [--backfill-only]  X のブックマークを資料にする(予算の範囲で)
+  terrier x status | logout                     接続と今日の resource を見る / トークンを無効にして消す
   terrier check [--root DIR]                    衝突コピー・壊れた frontmatter・iCloud から落ちていないものを数える
   terrier inbox add URL [--note TEXT] [--title T] [--collection C]... [--tag T]... [--root DIR]
   terrier launchd plist --bin PATH --log FILE [--root DIR] [--path PATH] [--job ingest|summarize] [--claude PATH]   launchd の plist を出す(読み込みはしない)
@@ -85,7 +88,7 @@ func commandName(args []string) string {
 	}
 	if len(args) > 1 {
 		switch name := args[0] + " " + args[1]; name {
-		case "index build", "nou import", "nou attachments-script", "inbox add", "launchd plist":
+		case "index build", "nou import", "nou attachments-script", "inbox add", "launchd plist", "x login", "x sync", "x status", "x logout":
 			return name
 		}
 	}
@@ -152,6 +155,8 @@ func run(args []string) error {
 		return runCheck(args[1:])
 	case "summarize":
 		return runSummarize(args[1:])
+	case "x":
+		return runX(args[1:])
 	case "inbox":
 		return runInbox(args[1:])
 	case "launchd":

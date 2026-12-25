@@ -389,6 +389,7 @@ func build(o Options) (*Result, error) {
 			"capture_failed": res.CaptureFailed},
 		Ingest:    prev.Ingest,
 		Summarize: prev.Summarize,
+		X:         prev.X,
 		Files: map[string]FileInfo{
 			"library.sqlite":  {SHA256: libSum, Bytes: libSize},
 			"fulltext.sqlite": {SHA256: ftSum, Bytes: ftSize},
@@ -420,6 +421,8 @@ type Manifest struct {
 	Ingest json.RawMessage `json:"ingest,omitempty"`
 	// Summarize is written by `terrier summarize` and carried over the same way.
 	Summarize json.RawMessage `json:"summarize,omitempty"`
+	// X is written by `terrier x sync` and carried over the same way.
+	X json.RawMessage `json:"x,omitempty"`
 }
 
 // FileInfo describes one published file.
@@ -675,6 +678,9 @@ func WriteIngestStatus(root string, v any) error { return writeBlock(root, "inge
 
 // WriteSummarizeStatus stores v as the "summarize" block of index/manifest.json (same rules).
 func WriteSummarizeStatus(root string, v any) error { return writeBlock(root, "summarize", v) }
+
+// WriteXStatus stores v as the "x" block of index/manifest.json (same rules).
+func WriteXStatus(root string, v any) error { return writeBlock(root, "x", v) }
 
 func writeBlock(root, key string, v any) error {
 	p := filepath.Join(root, "index", "manifest.json")

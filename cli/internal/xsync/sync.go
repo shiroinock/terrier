@@ -1,0 +1,445 @@
+package xsync
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/shiroinock/terrier/cli/internal/index"
+	"github.com/shiroinock/terrier/cli/internal/ingest"
+	"github.com/shiroinock/terrier/cli/internal/telemetry"
+	"github.com/shiroinock/terrier/cli/internal/xapi"
+	"github.com/shiroinock/terrier/cli/internal/xpost"
+	"github.com/shiroinock/terrier/cli/internal/xseen"
+	"github.com/shiroinock/terrier/cli/internal/xtoken"
+)
+
+// Options of Sync, Status and Logout.
+type Options struct {
+	Root, StateDir, CacheDir string
+	Client                   *xapi.Client // the addresses; the client id comes from the stored login
+	Store                    xtoken.Store
+	Now                      func() time.Time
+	Log                      io.Writer
+	// Notify is told (once) when the login has run out. It gets a fixed text.
+	Notify          func(text string)
+	DryRun          bool
+	BackfillOnly    bool
+	PublishInterval time.Duration // an index is not published more often than this (5 minutes)
+}
+
+func (o *Options) now() time.Time {
+	if o.Now != nil {
+		return o.Now()
+	}
+	return time.Now()
+}
+
+func (o *Options) logf(format string, a ...any) {
+	if o.Log != nil {
+		fmt.Fprintf(o.Log, format+"\n", a...)
+	}
+}
+
+// Why a run stopped before it was done.
+const (
+	StopBudget        = "budget"         // the day's resources are used up
+	StopRateLimited   = "rate_limited"   // X says too many requests
+	StopCredits       = "credits"        // no credit left, or the spending limit is reached
+	StopLoginRequired = "login_required" // the login ran out
+	StopError         = "error"          // anything else (no network, a failure of X)
+)
+
+// Result of Sync.
+type Result struct {
+	Locked, Disabled bool
+	Created, Merged  int
+	Known            int // posts already taken in
+	Failed           int // posts that could not be written
+	Pages            int
+	Counted          int // resources counted by this run
+	Used, Budget     int // resources of today so far, and the limit
+	BackfillDone     bool
+	Stopped          string
+	Warnings         []string
+	Plan             []string // what a dry run would do
+}
+
+// Hard says the run ended on something the person should look at (not just a budget or a pause).
+func (r *Result) Hard() bool {
+	return r.Stopped == StopLoginRequired || r.Stopped == StopCredits || r.Stopped == StopError
+}
+
+const (
+	reserve        = 40 // resources kept back from the backfill, for the incremental reads
+	perPost        = 3  // resources a bookmark costs: the post, its author, the quoted post or a picture
+	maxIncremental = 10 // pages of one incremental read
+	maxBackfill    = 50 // pages of old bookmarks in one run
+)
+
+// Sync reads the new bookmarks, then goes on with the old ones while the day's budget lasts.
+func Sync(ctx context.Context, o Options) (*Result, error) {
+	if o.PublishInterval <= 0 {
+		o.PublishInterval = 5 * time.Minute
+	}
+	if o.Client == nil || o.Store == nil {
+		return nil, errors.New("xsync: Client と Store が要る")
+	}
+	if st, err := os.Stat(o.Root); err != nil || !st.IsDir() {
+		return nil, fmt.Errorf("置き場 %s が開けない(iCloud がまだ無い・パスの打ち間違い?)。作らずに止める", o.Root)
+	}
+	cfg, warn, err := LoadConfig(o.Root)
+	if err != nil {
+		return nil, err
+	}
+	res := &Result{Warnings: warn, Budget: cfg.DailyBudget}
+	if !cfg.On() {
+		res.Disabled = true
+		return res, nil
+	}
+	if !o.DryRun {
+		unlock, ok, err := ingest.TryLock(o.CacheDir)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			res.Locked = true
+			return res, nil
+		}
+		defer unlock()
+	}
+	now := o.now()
+	st, err := loadState(o.StateDir, o.Root)
+	if err != nil {
+		return nil, err
+	}
+	st.rollover(now)
+	res.Used, res.BackfillDone = st.Used(), st.BackfillDone
+	if st.UserID == "" {
+		return nil, errors.New("X にログインしていない。terrier x login を流す")
+	}
+	if st.LoginRequired {
+		res.Stopped = StopLoginRequired
+		return res, nil
+	}
+	seen, err := xseen.Load(o.Root)
+	if err != nil {
+		return nil, err
+	}
+	r := &runner{o: &o, res: res, st: &st, seen: seen, cfg: cfg, now: now, keys: map[string]bool{}}
+	for _, k := range st.Keys {
+		r.keys[k] = true
+	}
+	if o.DryRun {
+		r.plan()
+		return res, nil
+	}
+	err = r.run(ctx)
+	// the state is written whatever happened: the day's keys and the place of the backfill must not be lost
+	res.Used = len(r.keys)
+	st.LastRun, st.LastCreated, st.LastMerged = stamp(now), res.Created, res.Merged
+	if res.Stopped == "" || res.Stopped == StopBudget {
+		st.LastError, st.LastErrorAt = "", ""
+	} else {
+		st.LastError, st.LastErrorAt = res.Stopped, stamp(now)
+	}
+	res.BackfillDone = st.BackfillDone
+	if serr := r.persist(); serr != nil && err == nil {
+		err = serr
+	}
+	if _, serr := os.Stat(filepath.Join(o.Root, "index", "manifest.json")); res.Created+res.Merged > 0 || serr != nil {
+		// a new index, or the first one: the manifest is where the app reads the state of the sync
+		io2 := index.Options{Root: o.Root, StateDir: o.StateDir}
+		if o.PublishInterval > 30*time.Second {
+			io2.MinInterval = o.PublishInterval - 30*time.Second
+		}
+		if _, ierr := index.Build(io2); ierr != nil {
+			o.logf("索引を作れない: %v", ierr)
+		}
+	}
+	ms := ManifestStatus{Connected: true, LoginRequired: st.LoginRequired, LastRun: st.LastRun, Created: res.Created, Merged: res.Merged,
+		Used: res.Used, Budget: cfg.DailyBudget, BackfillDone: st.BackfillDone, Total: seen.Len(), LastError: st.LastError, LastErrorAt: st.LastErrorAt}
+	if merr := index.WriteXStatus(o.Root, ms); merr != nil {
+		o.logf("manifest に書けない: %v", merr)
+	}
+	telemetry.Logger().InfoContext(ctx, "x sync finished", "created", res.Created, "merged", res.Merged, "known", res.Known,
+		"failed", res.Failed, "pages", res.Pages, "resources.counted", res.Counted, "resources.today", res.Used, "stopped", res.Stopped)
+	return res, err
+}
+
+// runner is one run of Sync.
+type runner struct {
+	o     *Options
+	res   *Result
+	st    *State
+	seen  *xseen.Set
+	cfg   Config
+	now   time.Time
+	keys  map[string]bool
+	lib   *ingest.Library
+	colls []string
+	sess  *session
+}
+
+// persist writes the state: the resources counted today, and where the backfill stands. It is done after
+// every page, so a run that is killed (a laptop closed, a timeout) does not lose its place.
+func (r *runner) persist() error {
+	r.st.Keys = r.st.Keys[:0]
+	for k := range r.keys {
+		r.st.Keys = append(r.st.Keys, k)
+	}
+	return saveState(r.o.StateDir, r.o.Root, *r.st)
+}
+
+func (r *runner) remaining() int { return r.cfg.DailyBudget - len(r.keys) }
+
+func min3(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// firstRun: nothing was taken in and no backfill was started. The backfill alone reads from the newest, so the
+// same bookmarks are not read twice.
+func (r *runner) firstRun() bool {
+	return !r.st.BackfillDone && r.st.BackfillToken == "" && r.seen.Len() == 0
+}
+
+func (r *runner) plan() {
+	res := r.res
+	res.Plan = append(res.Plan, fmt.Sprintf("今日(UTC)の resource: %d / %d", len(r.keys), r.cfg.DailyBudget))
+	if r.remaining() <= 0 {
+		res.Plan = append(res.Plan, "予算を使い切っているので、今日はもう読まない")
+		return
+	}
+	switch {
+	case r.o.BackfillOnly || r.firstRun():
+		res.Plan = append(res.Plan, "新しい方から古い方へ(backfill)を続ける")
+	default:
+		res.Plan = append(res.Plan, fmt.Sprintf("新しいブックマークを 1 ページ %d 件ずつ読む", r.cfg.IncrementalPage))
+	}
+	if !r.st.BackfillDone && !r.firstRun() || (r.firstRun() && !r.o.BackfillOnly) {
+		n := min3(r.cfg.BackfillPage, (r.remaining()-reserve)/perPost)
+		if n < 1 {
+			res.Plan = append(res.Plan, "backfill に回せる予算が無い")
+		} else {
+			res.Plan = append(res.Plan, fmt.Sprintf("backfill は 1 ページ %d 件まで(1 件 %d resource の見込みで、今日はおよそ %d 件)", n, perPost, (r.remaining()-reserve)/perPost))
+		}
+	}
+	if r.st.BackfillDone {
+		res.Plan = append(res.Plan, "backfill は済んでいる")
+	}
+}
+
+func (r *runner) run(ctx context.Context) error {
+	o, res, st := r.o, r.res, r.st
+	if r.remaining() <= 0 {
+		res.Stopped = StopBudget
+		return nil
+	}
+	so := index.Options{Root: o.Root, StateDir: o.StateDir, SnapshotOnly: true}
+	sr, err := index.Build(so)
+	if err != nil {
+		return err
+	}
+	r.lib = ingest.NewLibrary(sr.Snapshot)
+	if sr.Snapshot != nil && sr.Snapshot.Unreadable > 0 {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("読めないファイルが %d 件ある(iCloud から落ちていない・壊れた frontmatter)。同じ投稿の資料が重複して作られることがある", sr.Snapshot.Unreadable))
+	}
+	if n := ingest.ReconcileSeen(r.lib, r.seen); n > 0 {
+		o.logf("消された資料 %d 件の控えを「取り込み済み・資料なし」にした", n)
+	}
+	id, created, err := ingest.EnsureCollection(o.Root, r.lib, r.cfg.Collection, r.now)
+	if err != nil {
+		return err
+	}
+	if created {
+		o.logf("コレクション「%s」を作った", r.cfg.Collection)
+	}
+	r.colls = []string{id}
+	r.sess, err = openSession(o.Client, o.Store, st.UserID, o.now)
+	if err != nil {
+		return r.stop(ctx, err)
+	}
+	if !o.BackfillOnly && !r.firstRun() {
+		if err := r.incremental(ctx); err != nil || res.Stopped != "" {
+			return err
+		}
+	}
+	if !st.BackfillDone {
+		return r.backfill(ctx)
+	}
+	return nil
+}
+
+// stop records why the run ends, and returns the error that should be reported (nil for a pause).
+func (r *runner) stop(ctx context.Context, err error) error {
+	res := r.res
+	var xe *xapi.Error
+	switch {
+	case ctx.Err() != nil:
+		res.Stopped = StopError
+		return ctx.Err()
+	case errors.Is(err, errLoginRequired) || (errors.As(err, &xe) && xe.Rejected()):
+		res.Stopped = StopLoginRequired
+		r.st.LoginRequired = true
+		if r.o.Notify != nil {
+			r.o.Notify("X のログインが切れた。terrier x login をやり直してください")
+		}
+		return nil
+	case errors.As(err, &xe) && xe.Billing():
+		res.Stopped = StopCredits
+		return nil
+	case errors.As(err, &xe) && xe.RateLimited():
+		res.Stopped = StopRateLimited
+		if !xe.RateResetAt.IsZero() {
+			r.o.logf("X の回数の上限。%s まで待つ", xe.RateResetAt.Local().Format("15:04"))
+		}
+		return nil
+	}
+	res.Stopped = StopError
+	r.o.logf("X の読み込みを止めた: %v", err)
+	return nil
+}
+
+// page reads one page of bookmarks and writes the new posts. It returns the paging token and how many
+// posts were new and how many were known.
+func (r *runner) page(ctx context.Context, size int, token string, fromBackfill bool) (next string, fresh, known int, err error) {
+	access, err := r.sess.Access(ctx)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	b, err := r.sess.client.Bookmarks(ctx, access, r.st.UserID, size, token)
+	if err != nil {
+		var xe *xapi.Error
+		if errors.As(err, &xe) && xe.Status == http.StatusUnauthorized {
+			// the token was just refreshed: X no longer accepts this login
+			return "", 0, 0, fmt.Errorf("%w: %v", errLoginRequired, err)
+		}
+		return "", 0, 0, err
+	}
+	resp, err := xpost.Parse(b)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	r.res.Pages++
+	for _, k := range resourceKeys(resp) {
+		if !r.keys[k] {
+			r.keys[k] = true
+			r.res.Counted++
+		}
+	}
+	var at time.Time
+	if !fromBackfill {
+		at = r.now // when the bookmark was first seen; a bookmark read from the backfill has no known time
+	}
+	for _, m := range xpost.Materials(resp) {
+		out, _, perr := ingest.PutX(ingest.XOptions{Root: r.o.Root, Collections: r.colls, Source: ingest.XSourceAPI, Bookmarked: at, Now: r.now}, r.lib, r.seen, m)
+		switch {
+		case perr != nil:
+			r.res.Failed++
+			known++
+			telemetry.Logger().WarnContext(ctx, "x post not written", telemetry.Err(perr))
+		case out == ingest.XCreated:
+			r.res.Created++
+			fresh++
+		case out == ingest.XMerged:
+			r.res.Merged++
+			fresh++
+		default:
+			r.res.Known++
+			known++
+		}
+	}
+	if serr := r.seen.Save(); serr != nil {
+		return "", fresh, known, fmt.Errorf("取り込み済みの控えを書けない: %w", serr)
+	}
+	return resp.Meta.NextToken, fresh, known, nil
+}
+
+// incremental reads from the newest bookmark until a page has nothing new. When the first page is
+// all known, one more page is read: bookmarks put back in order (an old post bookmarked again) can
+// hide new ones below.
+func (r *runner) incremental(ctx context.Context) error {
+	token := ""
+	for p := 0; p < maxIncremental; p++ {
+		size := min3(r.cfg.IncrementalPage, r.remaining()/perPost)
+		if size < 1 {
+			r.res.Stopped = StopBudget
+			return nil
+		}
+		next, fresh, _, err := r.page(ctx, size, token, false)
+		if err != nil {
+			return r.stop(ctx, err)
+		}
+		if err := r.persist(); err != nil {
+			return err
+		}
+		if next == "" {
+			return nil
+		}
+		if fresh == 0 && p > 0 {
+			return nil
+		}
+		token = next
+	}
+	return nil
+}
+
+// backfill goes on from where the last run stopped, to the old bookmarks.
+func (r *runner) backfill(ctx context.Context) error {
+	st := r.st
+	for p := 0; p < maxBackfill; p++ {
+		size := min3(r.cfg.BackfillPage, (r.remaining()-reserve)/perPost)
+		if size < 1 {
+			r.res.Stopped = StopBudget
+			return nil
+		}
+		next, _, _, err := r.page(ctx, size, st.BackfillToken, true)
+		var xe *xapi.Error
+		if errors.As(err, &xe) && xe.BadPageToken() && st.BackfillToken != "" {
+			// the token ran out of time: start again from the newest; what is known is skipped
+			r.o.logf("続きの印が古い。新しい方から読み直す")
+			st.BackfillToken = ""
+			continue
+		}
+		if err != nil {
+			return r.stop(ctx, err)
+		}
+		st.BackfillToken = next
+		if next == "" {
+			st.BackfillDone = true
+		}
+		if err := r.persist(); err != nil {
+			return err
+		}
+		if next == "" {
+			return nil
+		}
+	}
+	return nil
+}
+
+// resourceKeys are the things X counts in a page: posts (the bookmarks and the ones they quote), authors, media.
+func resourceKeys(r *xpost.Response) []string {
+	var out []string
+	for _, t := range r.Data {
+		out = append(out, "post:"+t.ID)
+	}
+	for _, t := range r.Includes.Tweets {
+		out = append(out, "post:"+t.ID)
+	}
+	for _, u := range r.Includes.Users {
+		out = append(out, "user:"+u.ID)
+	}
+	for _, m := range r.Includes.Media {
+		out = append(out, "media:"+m.MediaKey)
+	}
+	return out
+}

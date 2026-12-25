@@ -1,0 +1,693 @@
+package xsync
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/shiroinock/terrier/cli/internal/doc"
+	"github.com/shiroinock/terrier/cli/internal/ingest"
+	"github.com/shiroinock/terrier/cli/internal/initroot"
+	"github.com/shiroinock/terrier/cli/internal/testutil"
+	"github.com/shiroinock/terrier/cli/internal/xapi"
+	"github.com/shiroinock/terrier/cli/internal/xseen"
+	"github.com/shiroinock/terrier/cli/internal/xtoken"
+)
+
+const baseID = 1869000000000000000
+
+func postID(i int) string { return strconv.FormatInt(int64(baseID+i), 10) } // i が大きいほど新しい
+
+// fakeX is a small X: a list of bookmarks (newest first) with paging, single-use refresh tokens,
+// and the counters the tests look at.
+type fakeX struct {
+	t       *testing.T
+	srv     *httptest.Server
+	mu      sync.Mutex
+	posts   []int // post numbers, newest first
+	refresh string
+	seq     int
+	reqs    []string // "path?query" of the bookmark requests
+	tokens  int
+	fail    func(r *http.Request) (int, string) // when set and returns status != 0, answer with it
+	pageTok map[string]bool
+}
+
+func newFakeX(t *testing.T, n int) *fakeX {
+	f := &fakeX{t: t, refresh: "R0", pageTok: map[string]bool{}}
+	for i := n; i >= 1; i-- {
+		f.posts = append(f.posts, i)
+	}
+	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *fakeX) client() *xapi.Client {
+	return &xapi.Client{HTTP: f.srv.Client(), APIBase: f.srv.URL, AuthURL: f.srv.URL + "/authorize", ClientID: "CID"}
+}
+
+func (f *fakeX) handle(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail != nil {
+		if st, body := f.fail(r); st != 0 {
+			w.WriteHeader(st)
+			_, _ = w.Write([]byte(body))
+			return
+		}
+	}
+	switch {
+	case r.URL.Path == "/2/oauth2/token":
+		_ = r.ParseForm()
+		f.tokens++
+		switch r.PostForm.Get("grant_type") {
+		case "authorization_code":
+			if r.PostForm.Get("code") != "GOODCODE" || r.PostForm.Get("code_verifier") == "" {
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+				return
+			}
+		case "refresh_token":
+			if r.PostForm.Get("refresh_token") != f.refresh { // single-use: an old one is refused
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"Value passed for the token was invalid."}`))
+				return
+			}
+		}
+		f.seq++
+		f.refresh = "R" + strconv.Itoa(f.seq)
+		_, _ = fmt.Fprintf(w, `{"access_token":"AT%d","refresh_token":%q,"expires_in":7200,"token_type":"bearer"}`, f.seq, f.refresh)
+	case r.URL.Path == "/2/users/me":
+		_, _ = w.Write([]byte(`{"data":{"id":"777","name":"作り物","username":"fake_user"}}`))
+	case r.URL.Path == "/2/oauth2/revoke":
+		_, _ = w.Write([]byte(`{"revoked":true}`))
+	case r.URL.Path == "/2/users/777/bookmarks":
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer AT") {
+			w.WriteHeader(401)
+			return
+		}
+		q := r.URL.Query()
+		f.reqs = append(f.reqs, q.Get("max_results")+":"+q.Get("pagination_token"))
+		max, _ := strconv.Atoi(q.Get("max_results"))
+		start := 0
+		if tok := q.Get("pagination_token"); tok != "" {
+			if !f.pageTok[tok] {
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(`{"title":"Invalid Request","detail":"Invalid 'pagination_token' value"}`))
+				return
+			}
+			start, _ = strconv.Atoi(strings.TrimPrefix(tok, "T"))
+		}
+		end := start + max
+		if end > len(f.posts) {
+			end = len(f.posts)
+		}
+		var data []map[string]any
+		var users []map[string]string
+		var quoted []map[string]any
+		for _, n := range f.posts[start:end] {
+			qid := strconv.FormatInt(int64(1868000000000000000+n), 10)
+			data = append(data, map[string]any{"id": postID(n), "text": fmt.Sprintf("作り物の投稿 %d", n), "author_id": strconv.Itoa(1000 + n),
+				"created_at": "2026-12-19T13:03:00.000Z", "conversation_id": postID(n),
+				"referenced_tweets": []map[string]string{{"type": "quoted", "id": qid}}})
+			users = append(users, map[string]string{"id": strconv.Itoa(1000 + n), "name": "某さん", "username": fmt.Sprintf("someone%d", n)})
+			quoted = append(quoted, map[string]any{"id": qid, "text": "引用された投稿", "author_id": strconv.Itoa(1000 + n), "created_at": "2026-12-18T13:03:00.000Z"})
+		}
+		meta := map[string]any{"result_count": len(data)}
+		if end < len(f.posts) {
+			tok := "T" + strconv.Itoa(end)
+			f.pageTok[tok] = true
+			meta["next_token"] = tok
+		}
+		out, _ := json.Marshal(map[string]any{"data": data, "includes": map[string]any{"users": users, "tweets": quoted}, "meta": meta})
+		_, _ = w.Write(out)
+	default:
+		w.WriteHeader(404)
+	}
+}
+
+func (f *fakeX) addNewest(k int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	top := f.posts[0]
+	var np []int
+	for i := 1; i <= k; i++ {
+		np = append(np, top+k-i+1)
+	}
+	f.posts = append(np, f.posts...)
+	f.pageTok = map[string]bool{} // offsets moved: the old tokens would point elsewhere
+}
+
+type fixture struct {
+	t     *testing.T
+	root  string
+	state string
+	cache string
+	x     *fakeX
+	store xtoken.Store
+	now   time.Time
+	out   bytes.Buffer
+	notes []string
+}
+
+func newFixture(t *testing.T, n int) *fixture {
+	t.Helper()
+	root := t.TempDir()
+	if err := initroot.Ensure(root); err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{t: t, root: root, state: t.TempDir(), cache: t.TempDir(), x: newFakeX(t, n),
+		now: time.Date(2026, 12, 21, 3, 20, 0, 0, time.UTC)}
+	f.store = &xtoken.FileStore{Dir: f.state}
+	return f
+}
+
+func (f *fixture) opts() Options {
+	return Options{Root: f.root, StateDir: f.state, CacheDir: f.cache, Client: f.x.client(), Store: f.store,
+		Now: func() time.Time { return f.now }, Log: &f.out, Notify: func(s string) { f.notes = append(f.notes, s) }}
+}
+
+func (f *fixture) login() {
+	f.t.Helper()
+	lo := LoginOptions{Root: f.root, StateDir: f.state, Client: f.x.client(), Store: f.store, Wait: 5 * time.Second, Now: func() time.Time { return f.now }}
+	lo.Open = func(u string) error { return approve(u, "GOODCODE") }
+	if _, err := Login(context.Background(), lo); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// approve is the person's click: it calls back the redirect address with the state of the page.
+func approve(authURL, code string) error {
+	u, err := url.Parse(authURL)
+	if err != nil {
+		return err
+	}
+	q := u.Query()
+	cb := q.Get("redirect_uri") + "?" + url.Values{"code": {code}, "state": {q.Get("state")}}.Encode()
+	go func() {
+		resp, err := http.Get(cb)
+		if err == nil {
+			resp.Body.Close()
+		}
+	}()
+	return nil
+}
+
+func (f *fixture) items() []string {
+	var out []string
+	_ = filepath.WalkDir(filepath.Join(f.root, "items"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".md") {
+			out = append(out, p)
+		}
+		return nil
+	})
+	return out
+}
+
+func (f *fixture) sync(mod func(*Options)) *Result {
+	f.t.Helper()
+	o := f.opts()
+	if mod != nil {
+		mod(&o)
+	}
+	res, err := Sync(context.Background(), o)
+	if err != nil {
+		f.t.Fatalf("sync: %v\n%s", err, f.out.String())
+	}
+	return res
+}
+
+func TestLoginKeepsTheTokensAndTheUser(t *testing.T) {
+	f := newFixture(t, 3)
+	f.login()
+	rec, err := f.store.Load("777")
+	if err != nil || rec.ClientID != "CID" || rec.Refresh != "R1" || rec.Access != "AT1" || !rec.ExpiresAt.Equal(f.now.Add(2*time.Hour)) {
+		t.Fatalf("%+v %v", rec, err)
+	}
+	info, err := Status(f.opts())
+	if err != nil || !info.Connected || info.Username != "fake_user" || info.LoginRequired {
+		t.Errorf("%+v %v", info, err)
+	}
+	// 状態のファイルは自分だけが読める
+	files, _ := filepath.Glob(filepath.Join(f.state, "x", "*.json"))
+	if len(files) != 1 {
+		t.Fatalf("%v", files)
+	}
+	if st, _ := os.Stat(files[0]); st.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v", st.Mode())
+	}
+}
+
+func TestLoginRefusesAWrongStateAndGivesUpWaiting(t *testing.T) {
+	f := newFixture(t, 1)
+	lo := LoginOptions{Root: f.root, StateDir: f.state, Client: f.x.client(), Store: f.store, Wait: 700 * time.Millisecond}
+	lo.Open = func(u string) error { // somebody else calls the address: the state is wrong
+		p, _ := url.Parse(u)
+		go func() {
+			resp, err := http.Get(p.Query().Get("redirect_uri") + "?code=GOODCODE&state=WRONG")
+			if err == nil {
+				if resp.StatusCode == 200 {
+					t.Error("state が違うのに受けた")
+				}
+				resp.Body.Close()
+			}
+		}()
+		return nil
+	}
+	if _, err := Login(context.Background(), lo); err == nil || !strings.Contains(err.Error(), "時間が過ぎた") {
+		t.Errorf("%v", err)
+	}
+	if _, err := f.store.Load("777"); !errors.Is(err, xtoken.ErrNotFound) {
+		t.Error("失敗したログインでトークンが残った")
+	}
+	// 許可されなかった(X が error を付けて戻す)
+	lo.Wait = 5 * time.Second
+	lo.Open = func(u string) error {
+		p, _ := url.Parse(u)
+		go func() {
+			resp, err := http.Get(p.Query().Get("redirect_uri") + "?error=access_denied&state=" + p.Query().Get("state"))
+			if err == nil {
+				resp.Body.Close()
+			}
+		}()
+		return nil
+	}
+	if _, err := Login(context.Background(), lo); err == nil || !strings.Contains(err.Error(), "access_denied") {
+		t.Errorf("%v", err)
+	}
+	// client id が無い
+	lo.Client = &xapi.Client{}
+	if _, err := Login(context.Background(), lo); err == nil || !strings.Contains(err.Error(), "TERRIER_X_CLIENT_ID") {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestLoginOnlyListensOnTheLoopback(t *testing.T) {
+	f := newFixture(t, 1)
+	lo := LoginOptions{Root: f.root, StateDir: f.state, Client: f.x.client(), Store: f.store, Wait: 5 * time.Second}
+	lo.Open = func(u string) error {
+		p, _ := url.Parse(u)
+		ru, _ := url.Parse(p.Query().Get("redirect_uri"))
+		if !strings.HasPrefix(ru.Host, "127.0.0.1:") || ru.Path != "/callback" {
+			t.Errorf("redirect: %s", ru)
+		}
+		return approve(u, "GOODCODE")
+	}
+	if _, err := Login(context.Background(), lo); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFirstSyncReadsFromTheNewestWithTheBudget(t *testing.T) {
+	f := newFixture(t, 120)
+	f.login()
+	res := f.sync(nil)
+	// 予算 300 / 予備 40 → 1 回目は (300-40)/3 = 86 件、続けて 2 ページ目は予算に応じて縮む
+	if res.Created < 86 || res.Created > 100 || res.Stopped != StopBudget || res.BackfillDone {
+		t.Fatalf("%+v\n%s", res, f.out.String())
+	}
+	if got := f.x.reqs[0]; got != "86:" {
+		t.Errorf("1 ページ目 = %q(予算から 86 件に絞るはず)", got)
+	}
+	if len(f.items()) != res.Created {
+		t.Errorf("資料 %d 件 / %d", len(f.items()), res.Created)
+	}
+	if res.Used > res.Budget {
+		t.Errorf("予算 %d を超えて %d", res.Budget, res.Used)
+	}
+	// 同じ UTC の日の 2 回目は、もう読まない
+	n := len(f.x.reqs)
+	res = f.sync(nil)
+	if res.Stopped != StopBudget || len(f.x.reqs) != n && res.Created > 0 && res.Used > res.Budget {
+		t.Errorf("%+v", res)
+	}
+}
+
+func TestBackfillContinuesNextDayAndThenOnlyTheNewOnesAreRead(t *testing.T) {
+	f := newFixture(t, 150)
+	f.login()
+	f.sync(nil)
+	f.now = f.now.Add(24 * time.Hour) // 次の UTC の日
+	res := f.sync(nil)
+	if res.Created == 0 {
+		t.Fatalf("%+v", res)
+	}
+	var total int
+	for i := 0; i < 3 && !res.BackfillDone; i++ {
+		f.now = f.now.Add(24 * time.Hour)
+		res = f.sync(nil)
+	}
+	total = len(f.items())
+	if !res.BackfillDone || total != 150 {
+		t.Fatalf("backfill が終わらない: %+v 資料 %d", res, total)
+	}
+	// 済んだあとは、新しいブックマークの分だけ
+	f.x.addNewest(3)
+	f.now = f.now.Add(24 * time.Hour)
+	before := len(f.x.reqs)
+	res = f.sync(nil)
+	if res.Created != 3 || res.Stopped != "" {
+		t.Errorf("%+v", res)
+	}
+	if got := f.x.reqs[before:]; len(got) != 2 || got[0] != "20:" {
+		t.Errorf("新しい分は 2 ページ(新しい 3 件を含む 1 ページと、全部が既知のページ)で止まる: %v", got)
+	}
+	// すべて既知のとき、先頭のページのあと、もう 1 ページだけ読んで止まる
+	before = len(f.x.reqs)
+	f.now = f.now.Add(24 * time.Hour)
+	res = f.sync(nil)
+	if res.Created != 0 || len(f.x.reqs)-before != 2 {
+		t.Errorf("%+v 要求 %d", res, len(f.x.reqs)-before)
+	}
+}
+
+func TestEachRunWritesItemsInTheCollectionOnce(t *testing.T) {
+	f := newFixture(t, 5)
+	f.login()
+	res := f.sync(nil)
+	if res.Created != 5 || !res.BackfillDone {
+		t.Fatalf("%+v", res)
+	}
+	var coll string
+	var dirs []string
+	_ = filepath.WalkDir(filepath.Join(f.root, "collections"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			dirs = append(dirs, p)
+		}
+		return nil
+	})
+	if len(dirs) != 1 {
+		t.Fatalf("コレクションのファイル: %v", dirs)
+	}
+	cd, _ := os.ReadFile(dirs[0])
+	d, err := doc.Parse(cd)
+	if err != nil || d.String("title") != "X ブックマーク" || d.String("type") != "collection" {
+		t.Fatalf("%v", err)
+	}
+	coll = d.String("id")
+	schemas := testutil.Schemas(t)
+	if err := testutil.ValidateFrontmatter(schemas, cd); err != nil {
+		t.Errorf("コレクションが schema に合わない: %v", err)
+	}
+	for _, p := range f.items() {
+		b, _ := os.ReadFile(p)
+		it, _ := doc.Parse(b)
+		if got := collectionsOf(it); len(got) != 1 || got[0] != coll || it.String("status") != "inbox" || it.Nested("x", "source") != "api" {
+			t.Errorf("%s: %v", filepath.Base(p), got)
+		}
+		if err := testutil.ValidateFrontmatter(schemas, b); err != nil {
+			t.Errorf("%s が schema に合わない: %v", filepath.Base(p), err)
+		}
+	}
+	// 2 回目は何も作らず、コレクションも増やさない
+	f.now = f.now.Add(24 * time.Hour)
+	if res := f.sync(nil); res.Created != 0 {
+		t.Errorf("%+v", res)
+	}
+	if n, _ := filepath.Glob(filepath.Join(f.root, "collections", "*.md")); len(n) != 1 {
+		t.Errorf("コレクションが増えた: %v", n)
+	}
+}
+
+func TestRefreshTokenIsReplacedBeforeTheNewOneIsUsed(t *testing.T) {
+	f := newFixture(t, 3)
+	f.login() // R1, AT1(2 時間)
+	f.now = f.now.Add(3 * time.Hour)
+	f.sync(nil)
+	rec, _ := f.store.Load("777")
+	if rec.Refresh != "R2" || rec.Access != "AT2" {
+		t.Errorf("取り直して書き戻していない: %+v", rec)
+	}
+	// 使い切りの印が古いままだと断られる: 取り直しは 1 回ごとに R が進む
+	f.now = f.now.Add(24 * time.Hour)
+	f.sync(nil)
+	if rec, _ := f.store.Load("777"); rec.Refresh != "R3" {
+		t.Errorf("%+v", rec)
+	}
+	// アクセストークンがまだ生きていれば、取り直さない
+	n := f.x.tokens
+	f.sync(nil)
+	if f.x.tokens != n {
+		t.Errorf("生きているアクセストークンを取り直した")
+	}
+}
+
+type failingStore struct{ xtoken.Store }
+
+func (failingStore) Save(string, xtoken.Record) error { return errors.New("書けない") }
+
+func TestWhenTheNewRefreshTokenCannotBeSavedItStopsAndAsksForLogin(t *testing.T) {
+	f := newFixture(t, 3)
+	f.login()
+	f.now = f.now.Add(3 * time.Hour)
+	o := f.opts()
+	o.Store = failingStore{f.store}
+	res, err := Sync(context.Background(), o)
+	if err != nil || res.Stopped != StopLoginRequired || res.Created != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if len(f.x.reqs) != 0 {
+		t.Error("保存できないまま新しいアクセストークンを使った")
+	}
+}
+
+func TestARefusedRefreshStopsEverythingUntilLogin(t *testing.T) {
+	f := newFixture(t, 3)
+	f.login()
+	f.x.mu.Lock()
+	f.x.refresh = "SOMETHING-ELSE" // X no longer knows the stored refresh token
+	f.x.mu.Unlock()
+	f.now = f.now.Add(3 * time.Hour)
+	res := f.sync(nil)
+	if res.Stopped != StopLoginRequired || !res.Hard() || len(f.notes) != 1 {
+		t.Fatalf("%+v %v", res, f.notes)
+	}
+	// 止まっている間は X に何も聞かない
+	n := f.x.tokens
+	res = f.sync(nil)
+	if res.Stopped != StopLoginRequired || f.x.tokens != n || len(f.notes) != 1 {
+		t.Errorf("%+v tokens %d→%d notes %v", res, n, f.x.tokens, f.notes)
+	}
+	mb, _ := os.ReadFile(filepath.Join(f.root, "index", "manifest.json"))
+	var man struct{ X ManifestStatus }
+	if err := json.Unmarshal(mb, &man); err != nil || !man.X.LoginRequired || man.X.LastError != StopLoginRequired {
+		t.Errorf("%s %v", mb, err)
+	}
+	// login し直せば戻る
+	f.x.mu.Lock()
+	f.x.refresh = "R0"
+	f.x.mu.Unlock()
+	f.login()
+	if res := f.sync(nil); res.Stopped == StopLoginRequired || res.Created != 3 {
+		t.Errorf("%+v", res)
+	}
+}
+
+func TestStopsOnTheErrorsOfX(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		want   string
+	}{
+		"クレジットが無い": {402, `{"title":"CreditsDepleted","detail":"no credits"}`, StopCredits},
+		"回数の上限":    {429, `{"title":"Too Many Requests"}`, StopRateLimited},
+		"X の不調":    {503, `{}`, StopError},
+		"ログインを拒む":  {401, `{"title":"Unauthorized"}`, StopLoginRequired},
+	} {
+		f := newFixture(t, 5)
+		f.login()
+		f.x.fail = func(r *http.Request) (int, string) {
+			if strings.HasSuffix(r.URL.Path, "/bookmarks") {
+				return tc.status, tc.body
+			}
+			return 0, ""
+		}
+		res := f.sync(nil)
+		if res.Stopped != tc.want || res.Created != 0 {
+			t.Errorf("%s: %+v", name, res)
+		}
+		n := len(f.x.reqs)
+		f.x.fail = nil
+		// 資料も控えも壊れていない。次の回でそのまま続く
+		f.sync(func(o *Options) {})
+		if tc.want == StopLoginRequired {
+			continue
+		}
+		if len(f.items()) != 5 || len(f.x.reqs) <= n-1 {
+			t.Errorf("%s: 次の回で取れない: %d", name, len(f.items()))
+		}
+	}
+}
+
+func TestAnExpiredPageTokenRestartsFromTheNewest(t *testing.T) {
+	f := newFixture(t, 130)
+	f.login()
+	f.sync(func(o *Options) {})
+	f.x.mu.Lock()
+	f.x.pageTok = map[string]bool{} // every token X handed out has expired
+	f.x.mu.Unlock()
+	f.now = f.now.Add(24 * time.Hour)
+	res := f.sync(nil)
+	if res.Stopped == StopError || res.Hard() {
+		t.Errorf("%+v\n%s", res, f.out.String())
+	}
+	if !strings.Contains(f.out.String(), "読み直す") {
+		t.Error("読み直しを知らせていない")
+	}
+	// 読み直しで知っている投稿に予算を使うが、日をまたげば最後まで届く
+	for i := 0; i < 5 && !res.BackfillDone; i++ {
+		f.now = f.now.Add(24 * time.Hour)
+		res = f.sync(nil)
+	}
+	if !res.BackfillDone || len(f.items()) != 130 {
+		t.Errorf("%+v 資料 %d", res, len(f.items()))
+	}
+}
+
+func TestDeletedItemsAreNotBroughtBack(t *testing.T) {
+	f := newFixture(t, 3)
+	f.login()
+	f.sync(nil)
+	items := f.items()
+	if len(items) != 3 {
+		t.Fatalf("%d", len(items))
+	}
+	if err := os.Remove(items[0]); err != nil { // the person deleted one
+		t.Fatal(err)
+	}
+	f.x.addNewest(1)
+	f.now = f.now.Add(24 * time.Hour)
+	res := f.sync(nil)
+	if res.Created != 1 || len(f.items()) != 3 {
+		t.Errorf("消した資料が戻った: %+v 資料 %d", res, len(f.items()))
+	}
+	seen, _ := xseen.Load(f.root)
+	if seen.Len() != 4 {
+		t.Errorf("控え %d", seen.Len())
+	}
+}
+
+func TestDryRunAsksNothingAndWritesNothing(t *testing.T) {
+	f := newFixture(t, 50)
+	f.login()
+	res := f.sync(func(o *Options) { o.DryRun = true })
+	if len(res.Plan) == 0 || len(f.x.reqs) != 0 || len(f.items()) != 0 {
+		t.Errorf("%+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "collections")); err == nil {
+		if n, _ := filepath.Glob(filepath.Join(f.root, "collections", "*.md")); len(n) > 0 {
+			t.Error("dry-run でコレクションを作った")
+		}
+	}
+}
+
+func TestOnlyOneSyncAtATime(t *testing.T) {
+	f := newFixture(t, 3)
+	f.login()
+	unlock, err := ingest.Lock(f.cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := f.sync(nil)
+	unlock()
+	if !res.Locked || len(f.x.reqs) != 0 {
+		t.Errorf("%+v", res)
+	}
+}
+
+func TestDisabledAndBadConfig(t *testing.T) {
+	f := newFixture(t, 3)
+	f.login()
+	cfgPath := filepath.Join(f.root, "config", "x.yaml")
+	_ = os.MkdirAll(filepath.Dir(cfgPath), 0o755)
+	_ = os.WriteFile(cfgPath, []byte("enabled: false\n"), 0o644)
+	if res := f.sync(nil); !res.Disabled || len(f.x.reqs) != 0 {
+		t.Errorf("%+v", res)
+	}
+	_ = os.WriteFile(cfgPath, []byte("daily_budget: 10\n"), 0o644)
+	if _, err := Sync(context.Background(), f.opts()); err == nil || !strings.Contains(err.Error(), "daily_budget") {
+		t.Errorf("%v", err)
+	}
+	_ = os.WriteFile(cfgPath, []byte("daily_budget: 160\ncollection: 別の名前\nbackfill_page: 10\n"), 0o644)
+	res := f.sync(nil)
+	if res.Created == 0 || res.Budget != 160 {
+		t.Errorf("%+v", res)
+	}
+	if n, _ := filepath.Glob(filepath.Join(f.root, "collections", "*.md")); len(n) != 1 || !strings.Contains(n[0], "別の名前") {
+		t.Errorf("%v", n)
+	}
+}
+
+func TestNotLoggedInAndMissingRoot(t *testing.T) {
+	f := newFixture(t, 1)
+	if _, err := Sync(context.Background(), f.opts()); err == nil || !strings.Contains(err.Error(), "ログインしていない") {
+		t.Errorf("%v", err)
+	}
+	o := f.opts()
+	o.Root = filepath.Join(t.TempDir(), "無い")
+	if _, err := Sync(context.Background(), o); err == nil || !strings.Contains(err.Error(), "作らずに止める") {
+		t.Errorf("%v", err)
+	}
+	if _, err := os.Stat(o.Root); err == nil {
+		t.Error("置き場を作った")
+	}
+}
+
+func TestLogoutRevokesAndForgets(t *testing.T) {
+	f := newFixture(t, 2)
+	f.login()
+	f.sync(nil)
+	revoked, err := Logout(context.Background(), f.opts())
+	if err != nil || !revoked {
+		t.Fatalf("%v %v", revoked, err)
+	}
+	if _, err := f.store.Load("777"); !errors.Is(err, xtoken.ErrNotFound) {
+		t.Errorf("%v", err)
+	}
+	if len(f.items()) != 2 {
+		t.Error("取り込んだ資料が消えた")
+	}
+	if _, err := Logout(context.Background(), f.opts()); err == nil {
+		t.Error("2 回目の logout が通った")
+	}
+	if _, err := Sync(context.Background(), f.opts()); err == nil {
+		t.Error("logout のあとに sync が通った")
+	}
+}
+
+func TestManifestStatusHasNoNames(t *testing.T) {
+	f := newFixture(t, 4)
+	f.login()
+	f.sync(nil)
+	mb, _ := os.ReadFile(filepath.Join(f.root, "index", "manifest.json"))
+	for _, secret := range []string{"fake_user", "作り物", "someone1", "AT1", "R1", "CID"} {
+		if strings.Contains(string(mb), secret) {
+			t.Errorf("manifest に %q が出た", secret)
+		}
+	}
+	var man struct{ X ManifestStatus }
+	if err := json.Unmarshal(mb, &man); err != nil || !man.X.Connected || man.X.Created != 4 || man.X.Total != 4 || man.X.Budget != 300 {
+		t.Errorf("%s %v", mb, err)
+	}
+}
+
+func collectionsOf(d *doc.Doc) []string {
+	var v struct {
+		Collections []string `yaml:"collections"`
+	}
+	_ = d.Decode(&v)
+	return v.Collections
+}

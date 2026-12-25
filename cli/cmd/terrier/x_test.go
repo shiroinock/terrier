@@ -1,0 +1,143 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/shiroinock/terrier/cli/internal/xapi"
+)
+
+// fakeX answers the few calls of the X commands, with tokens that must never reach a log.
+func fakeX(t *testing.T) *httptest.Server {
+	t.Helper()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/2/oauth2/token":
+			_, _ = w.Write([]byte(`{"access_token":"ACCESS-SECRET-1","refresh_token":"REFRESH-SECRET-1","expires_in":7200}`))
+		case "/2/users/me":
+			_, _ = w.Write([]byte(`{"data":{"id":"777","name":"作り物の名前","username":"fake_account"}}`))
+		case "/2/oauth2/revoke":
+			_, _ = w.Write([]byte(`{"revoked":true}`))
+		case "/2/users/777/bookmarks":
+			_, _ = fmt.Fprint(w, `{"data":[{"id":"1869000000000000001","text":"架空の投稿の本文 SECRET-POST-TEXT","author_id":"100","created_at":"2026-12-19T13:03:00.000Z"}],`+
+				`"includes":{"users":[{"id":"100","name":"架空の投稿者","username":"fake_author"}]},"meta":{"result_count":1}}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func TestXCommandsEndToEnd(t *testing.T) {
+	tmp, state := telemetryEnv(t)
+	t.Setenv("TERRIER_LOG_LEVEL", "debug")
+	t.Setenv("TERRIER_LOG_CONTENT", "1") // even with the content switched on, no token is logged
+	t.Setenv("TERRIER_X_TOKEN_STORE", "file")
+	t.Setenv("TERRIER_X_CLIENT_ID", "CLIENT-ID-VALUE")
+	srv := fakeX(t)
+	oldClient, oldOpen := newXClient, openBrowser
+	t.Cleanup(func() { newXClient, openBrowser = oldClient, oldOpen })
+	newXClient = func(id string) *xapi.Client {
+		return &xapi.Client{HTTP: srv.Client(), APIBase: srv.URL, AuthURL: srv.URL + "/authorize", ClientID: id}
+	}
+	openBrowser = func(u string) error {
+		p, _ := url.Parse(u)
+		cb := p.Query().Get("redirect_uri") + "?" + url.Values{"code": {"CODE"}, "state": {p.Query().Get("state")}}.Encode()
+		go func() {
+			if resp, err := http.Get(cb); err == nil {
+				resp.Body.Close()
+			}
+		}()
+		return nil
+	}
+	root := filepath.Join(tmp, "terrier")
+	for _, args := range [][]string{
+		{"init", "--root", root},
+		{"x", "login", "--root", root, "--port", "0"},
+		{"x", "status", "--root", root},
+		{"x", "sync", "--root", root, "--dry-run"},
+		{"x", "sync", "--root", root},
+		{"x", "status", "--root", root},
+		{"x", "logout", "--root", root},
+	} {
+		if code := realMain(args); code != 0 {
+			t.Fatalf("%v → %d", args, code)
+		}
+	}
+	n, _ := filepath.Glob(filepath.Join(root, "items", "clip", "*", "*", "*.md"))
+	if len(n) != 1 {
+		t.Fatalf("資料 %v", n)
+	}
+	// the token store is empty after logout
+	if f, _ := filepath.Glob(filepath.Join(state, "terrier", "x-token-*.json")); len(f) != 0 {
+		t.Errorf("logout のあとにトークンが残った: %v", f)
+	}
+	log := cliLog(t, state)
+	for _, secret := range []string{"ACCESS-SECRET", "REFRESH-SECRET", "CLIENT-ID-VALUE", "code_verifier", "code_challenge"} {
+		if strings.Contains(log, secret) {
+			t.Errorf("ログに %q が出ている", secret)
+		}
+	}
+	for _, want := range []string{"x sync finished", "x login done", `"stringValue":"x sync"`} {
+		if !strings.Contains(log, want) {
+			t.Errorf("ログに %q が無い", want)
+		}
+	}
+}
+
+// without the content switch, the log holds numbers and states only: no account, no text, no path.
+func TestXLogsHideContentByDefault(t *testing.T) {
+	tmp, state := telemetryEnv(t)
+	t.Setenv("TERRIER_X_TOKEN_STORE", "file")
+	t.Setenv("TERRIER_X_CLIENT_ID", "CLIENT-ID-VALUE")
+	srv := fakeX(t)
+	oldClient, oldOpen := newXClient, openBrowser
+	t.Cleanup(func() { newXClient, openBrowser = oldClient, oldOpen })
+	newXClient = func(id string) *xapi.Client {
+		return &xapi.Client{HTTP: srv.Client(), APIBase: srv.URL, ClientID: id}
+	}
+	openBrowser = func(u string) error {
+		p, _ := url.Parse(u)
+		cb := p.Query().Get("redirect_uri") + "?" + url.Values{"code": {"CODE"}, "state": {p.Query().Get("state")}}.Encode()
+		go func() {
+			if resp, err := http.Get(cb); err == nil {
+				resp.Body.Close()
+			}
+		}()
+		return nil
+	}
+	root := filepath.Join(tmp, "架空の置き場")
+	for _, args := range [][]string{{"init", "--root", root}, {"x", "login", "--root", root, "--port", "0"}, {"x", "sync", "--root", root}} {
+		if code := realMain(args); code != 0 {
+			t.Fatalf("%v → %d", args, code)
+		}
+	}
+	log := cliLog(t, state)
+	for _, secret := range []string{"SECRET-POST-TEXT", "fake_account", "fake_author", "架空の", "作り物の名前", "ACCESS-SECRET", "REFRESH-SECRET", tmp} {
+		if strings.Contains(log, secret) {
+			t.Errorf("ログに %q が出ている", secret)
+		}
+	}
+}
+
+func TestXCommandsRefuseWhatTheyDoNotKnow(t *testing.T) {
+	telemetryEnv(t) // a state directory of its own
+	if err := run([]string{"x"}); err == nil {
+		t.Error("引数なしの x が通った")
+	}
+	if err := run([]string{"x", "fly"}); err == nil {
+		t.Error("知らないサブコマンドが通った")
+	}
+	if err := run([]string{"x", "sync", "--root", filepath.Join(t.TempDir(), "無い")}); err == nil {
+		t.Error("置き場が無いのに通った")
+	} else if _, serr := os.Stat(filepath.Join("無い")); serr == nil {
+		t.Error("置き場を作った")
+	}
+}
