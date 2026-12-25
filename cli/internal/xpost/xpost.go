@@ -506,7 +506,7 @@ func escapeMD(s string) string {
 }
 
 var (
-	lineStart = regexp.MustCompile(`^([#>+\-*=~|])`)
+	lineStart = regexp.MustCompile(`^([#>+\-*=~|:])`)
 	numbered  = regexp.MustCompile(`^(\p{N}+)([.)])`)
 	entity    = regexp.MustCompile(`&([#A-Za-z])`)
 )
@@ -515,7 +515,7 @@ var (
 // emphasis or code, and no line that turns into a heading, a list, a quote, a table, a fence or an
 // indented code block. Each line loses its leading white space.
 func InertMarkdown(s string) string {
-	s = strings.NewReplacer("\\", "\\\\", "<", "\\<", "[", "\\[", "]", "\\]", "`", "\\`", "*", "\\*", "~", "\\~").Replace(s)
+	s = strings.NewReplacer("\\", "\\\\", "<", "\\<", "[", "\\[", "]", "\\]", "`", "\\`", "*", "\\*", "~", "\\~", "|", "\\|").Replace(s)
 	s = entity.ReplaceAllString(s, `\&$1`)
 	s = escapeUnderscores(s)
 	lines := strings.Split(s, "\n")

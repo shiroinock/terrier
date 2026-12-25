@@ -230,3 +230,15 @@ func TestUnicodeSpacesDoNotHideMarkdownMarks(t *testing.T) {
 		}
 	}
 }
+
+func TestATableCannotBeMadeOfPostText(t *testing.T) {
+	h := `<blockquote><p>a | b<br>:-:|:-:<br>c | d</p>&mdash; x <a href="https://x.com/fake_user/status/1869000000000000001">December 19, 2026</a></blockquote>`
+	srv, _ := serve(t, 200, answerJSON(t, h))
+	m, err := Fetch(context.Background(), srv.Client(), srv.URL, "1869000000000000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ReplaceAll(m.Body(), `\|`, ""), "|") || strings.Contains(m.Body(), "\n:") {
+		t.Errorf("表になりうる: %q", m.Body())
+	}
+}
