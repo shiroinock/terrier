@@ -10,6 +10,7 @@
 - `terrier ingest` — 受付箱(`inbox/`)のファイルを資料にし、本文(Web は go-trafilatura で Markdown に、YouTube は yt-dlp で題・長さ・概要欄・字幕)を取り、索引を出す。launchd から流す
 - `terrier capture <id>`・`terrier check`・`terrier inbox add <URL>`・`terrier launchd plist`
 - `terrier summarize` — X の投稿の要約の下書きを `claude` で作る(下の「要約の下書き」)
+- `terrier x login|sync|status|logout` — X のブックマークを資料にする(下の「X のブックマークの取り込み」)
 - 置き場の `AGENTS.md`(AI 向けの案内。`terrier init` か `nou import` が作る)
 
 ## 使い方
@@ -131,6 +132,48 @@ terrier summarize <id>            # 1 件を作る(失敗の数えに関わら�
 - 書くときだけ ingest と同じロックを短く取る(`claude` を待つ間は持たない)。待っている間に本文が変わった・人が先に要約を書いた資料には書かない。
 - 要約は外に出さない(共有・公開・外のサービスへの送信はしない)。元の投稿が X で読めなくなったときは、下書きのままの要約は本文と一緒に消し、手直しした要約は残す(この処理は、X の見回りと一緒に入る)。
 - launchd は毎時 40 分に流す(`terrier launchd plist --job summarize --claude <claude の絶対パス> …`。nix-darwin なら `services.terrier.summarize.enable = true; services.terrier.summarize.logFile = …;`)。ingest の launchd と同じく 1 台の Mac だけで有効にする。
+
+### X のブックマークの取り込み(`terrier x`)
+
+自分の X のブックマークを、X API v2 の `GET /2/users/:id/bookmarks` で資料(`type: clip` + `x:`、置き場所はコレクション「X ブックマーク」、`status: inbox`)にする。自分のデータを自分のアプリで読む(従量課金の「Owned Reads」)ので、アプリは**自分の X の開発者アカウント**で作る。ログイン済みのブラウザから読む形やスクレイピングは使わない。
+
+```sh
+op run --env-file=cli/x.env.tpl -- terrier x login   # ブラウザで許可する(1 回)
+terrier x sync --dry-run                             # X に聞かず、予算と順番だけを見る
+terrier x sync                                       # 新しいものを取り、予算が残れば古い方を続ける
+terrier x status                                     # 接続・今日の resource・backfill の進み・最後のエラー
+terrier x logout                                     # トークンを無効にして消す(取り込んだ資料は残す)
+```
+
+**用意するもの(人が一度だけ)**
+
+1. https://console.x.com で開発者アカウントを作り、使った分だけ払う従量課金にする(最初に前払いのクレジットを買う)。**使える額の上限(spending limit)を入れる**。自動の補充は入れない方がよい。
+2. アプリを作る。種類は **Native App**(公開クライアント。client secret は無い)、OAuth 2.0 を有効にする。Callback URL は `http://127.0.0.1:8765/callback`(`localhost` ではなく `127.0.0.1`。末尾まで完全に一致させる)。権限は読みだけ。Client ID を控える。
+3. `cli/x.env.tpl` の参照を自分の 1Password のアイテムに合わせる(または `TERRIER_X_CLIENT_ID` に直接入れて流す)。Client ID はログインのときにトークンと一緒に保存するので、あとの `terrier x sync` には要らない。
+
+**ログインの流れ**: OAuth 2.0 の Authorization Code + PKCE。`terrier x login` は `127.0.0.1:8765` だけで待ち受け(ほかのアドレスには開かない)、既定のブラウザで X の許可の画面を開く。求める権限は `tweet.read users.read bookmark.read offline.access`(書き込みは求めない)。許可の返事を 1 回受けたら待ち受けを閉じ、5 分で来なければやめる。`state` を照合し、`code`(30 秒で切れる)を `code_verifier` とトークンに交換して、`GET /2/users/me` で自分のユーザーを確かめる。受け口の番号を変えるなら `--port` と、X のアプリの Callback URL を揃える。
+
+**トークンの置き場**: リフレッシュトークンは 1 回使い切りで毎回変わる。macOS では**ログインキーチェーン**(サービス名 `terrier-x`、アカウントは X のユーザー id)に、値を `security -i` の標準入力で渡して書く(引数には出ない)。書いたあと読み返して確かめる。キーチェーンの無い環境では、`$XDG_STATE_HOME/terrier/` の 0600 のファイル。`TERRIER_X_TOKEN_STORE=file|keychain` で選べる。取り直すときは、新しいリフレッシュトークンを**保存してから**新しいアクセストークンを使う。保存できなければ、そこで止めてログインのやり直しを求める。launchd からは `op` を流さない。
+
+**何を取るか**: 新しい順に読み、知らない投稿が無いページが来たら止める(先頭のページがすべて既知のときは、もう 1 ページだけ読む)。予算や失敗で途中で止まったときは、その場所を覚えて、次の回に続きから読む。最初のログインのあとは、新しい方から古い方へ続ける(backfill)。続きの印(`pagination_token`)を覚えるので、予算が尽きても次の日にそこから続く。印が古くなっていたら新しい方から読み直し、取り込み済みは飛ばす。引用した投稿・画像・長い投稿の全文も写す。ブックマークした日時は X が返さないので、`x.bookmarked` は「新しいブックマークとして初めて見た時刻」(backfill で入ったものは null)。同じ投稿は、URL の形によらず投稿の id で見分ける。資料を消しても、その投稿は取り込み済みの控え(`config/x-seen.tsv`)に残り、二度と取り込まない。受付箱から先に共有した同じ投稿の資料があれば、新しく作らずにそれに足す。
+
+**費用と予算**: X は返した resource(投稿・投稿者・画像など)1 件ごとに数え、同じ resource は UTC の 1 日に 1 回だけ数える。自分のアプリで自分のデータを読むと 1 件 $0.001 の見込み(値段は X が変えうる)。CLI は UTC の日ごとに resource を数え、`daily_budget`(既定 300)に達したらその日はやめる。backfill には予備を残す(40。小さい予算では予算の 6 分の 1)。1 ページの件数は、残りの予算を「1 件の投稿が使った resource(最初は 3、前の回に見た最大値)」で割って決める。読めない 200 の答えは、頼んだ件数からの見積もりで数える(読めない答えが続くと、その日の予算を使い切って止まる)。数えるのは X の答えのあとなので、最初の 1 ページは見込みより多く使うことがある。X の側の使える額の上限が最後の歯止め。`terrier x status` の数えと Developer Console の使用量を、最初のうちは見比べる。
+
+**設定**: `config/x.yaml`(任意。無ければ既定)。
+
+```yaml
+enabled: true               # false なら sync は何もしない
+collection: X ブックマーク   # id か題。無ければ作る
+daily_budget: 300           # resource / UTC の日(150〜10000。150 に近いと新しいブックマークを探すだけで尽きて、古い方がほとんど進まない。300 以上を勧める)
+incremental_page: 20        # 新しいブックマークを探すときの 1 ページの件数(1〜100)
+backfill_page: 100          # 古い方を読むときの 1 ページの件数(1〜100)
+```
+
+**止まり方**: リフレッシュトークンが 400・401 で拒まれたとき(約 6 か月で切れる、X のアプリの許可を外した、など)は、X に何も聞かずに止め、`index/manifest.json` の `x.login_required` に出し、macOS の通知を出す。`terrier x login` をやり直せば、止まっている間に増えた分も次の回で取る。クレジットが無い・使える額の上限に達した(402 など)・回数の上限(429)・X の不調では、その回をやめて次の回にやり直す。取り込みも索引も、ほかのコマンドは止めない。`terrier x sync` は ingest と同じロックを取り、取れなければ何もせず終わる。`terrier x login`・`logout` もこのロックを取る(`login` はブラウザを開く前に取り、許可の返事を受けて交換が済むまで(最長 5 分)持つので、そのあいだは ingest や索引の作り直しも「動いている」で待たされる。同期が動いていれば少し待って、取れなければ承認の画面を開かずに終わる。`logout` で X がトークンを受け付けなかったときは、手元だけ消して、無効にできたとは言えないと表示する。400 には設定の食い違いで受け付けられなかった場合も含むので、気になるときは X のアプリの設定からも許可を外す)。書いた資料の索引は 5 分に 1 回までしか出し直さないので、間に合わなかった分は次の回に出す。
+
+**出るところ**: X への通信は `api.x.com`(と、許可の画面をブラウザで開く `x.com`)だけ。ログには、既定では件数・resource の数・HTTP の状態・エラーの型だけを出す(投稿の文・アカウントは、ほかのコマンドと同じく `TERRIER_LOG_CONTENT=1` にしたときだけ、エラーの文に混じることがある)。トークンと Client ID は、どの設定でも出さない。`index/manifest.json` の `x` にも数と状態だけを書く(名前や文は書かない)。
+
+launchd からの定期実行(6 時間ごと)と、消えた投稿の見回りは、このあとの変更で入る。
 
 ## ログ(デバッグ用)
 
