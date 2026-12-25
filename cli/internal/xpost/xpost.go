@@ -150,6 +150,7 @@ type Material struct {
 	Name           string
 	Text           string // the full text: note_tweet when there is one, links written out
 	CreatedAt      time.Time
+	DateOnly       bool // CreatedAt is a day only (oEmbed says no time): the body shows the day
 	ConversationID string
 	ReplyTo        string // id of the post this one replies to ("" when none)
 	Lang           string
@@ -438,7 +439,9 @@ func (m *Material) Body() string {
 	if m.ReplyTo != "" {
 		tail = append(tail, "返信先: https://x.com/i/web/status/"+m.ReplyTo)
 	}
-	if !m.CreatedAt.IsZero() {
+	if !m.CreatedAt.IsZero() && m.DateOnly {
+		tail = append(tail, "投稿: "+m.CreatedAt.Format("2006-01-02"))
+	} else if !m.CreatedAt.IsZero() {
 		tail = append(tail, "投稿: "+m.CreatedAt.In(jst).Format("2006-01-02 15:04")+"(JST)")
 	}
 	if len(tail) > 0 {

@@ -2,8 +2,10 @@ package ingest
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -488,5 +490,159 @@ func TestShortcutFileIsIngested(t *testing.T) {
 	_, d := find(e.items(t), "url", url)
 	if d == nil || !strings.Contains(d.Body, "電車の中で") {
 		t.Fatalf("資料が作られていない: %+v", d)
+	}
+}
+
+// rewrite sends every request to the test server, whatever its host: nothing leaves the machine.
+type rewrite struct {
+	to    *url.URL
+	hosts *[]string
+}
+
+func (rw rewrite) RoundTrip(r *http.Request) (*http.Response, error) {
+	*rw.hosts = append(*rw.hosts, r.URL.Host+r.URL.Path)
+	r2 := r.Clone(r.Context())
+	r2.URL.Scheme, r2.URL.Host = rw.to.Scheme, rw.to.Host
+	return http.DefaultTransport.RoundTrip(r2)
+}
+
+const oembedHTML = `<blockquote class="twitter-tweet"><p lang="ja" dir="ltr">共有した投稿の本文<br>二行目</p>&mdash; 作り物さん (@fake_user) <a href="https://twitter.com/fake_user/status/1869000000000000001?ref_src=twsrc%5Etfw">December 19, 2026</a></blockquote>`
+
+// xEnv is an env whose HTTP client never leaves the machine: publish.x.com and x.com both land on the
+// test server (/oembed answers for the post 1869000000000000001; the id ...2 is gone; the id ...3 breaks).
+func xEnv(t *testing.T) (*env, *[]string) {
+	t.Helper()
+	e := setup(t)
+	var hosts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/oembed" {
+			e.hits.Add(1)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if strings.Contains(r.URL.Path, "1869000000000000002") {
+				http.Error(w, "gone", 404)
+				return
+			}
+			article, _ := os.ReadFile("../capture/testdata/article.html")
+			_, _ = w.Write(article)
+			return
+		}
+		u := r.URL.Query().Get("url")
+		switch {
+		case strings.HasSuffix(u, "1869000000000000001"):
+			b, _ := json.Marshal(map[string]string{"author_name": "作り物さん", "author_url": "https://twitter.com/fake_user", "html": oembedHTML, "type": "rich"})
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(b)
+		case strings.HasSuffix(u, "1869000000000000002"):
+			http.Error(w, `{"error":"Not found"}`, 404)
+		default:
+			http.Error(w, "boom", 500)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	to, _ := url.Parse(srv.URL)
+	e.fetcher.HTTP = &http.Client{Transport: rewrite{to: to, hosts: &hosts}}
+	return e, &hosts
+}
+
+func TestASharedXPostIsReadThroughOEmbed(t *testing.T) {
+	e, hosts := xEnv(t)
+	e.add(t, inbox.Entry{URL: "https://twitter.com/fake_user/status/1869000000000000001?s=20", Note: "あとで読む", Tags: []string{"メモ"}})
+	res, err := Run(context.Background(), e.opts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Created != 1 || res.Captured != 1 || res.CaptureFailed != 0 {
+		t.Fatalf("%+v", res)
+	}
+	_, d := find(e.items(t), "type", "clip")
+	if d == nil {
+		t.Fatal("資料が無い")
+	}
+	x := d.Get("x")
+	if x == nil {
+		t.Fatal("x のブロックが無い")
+	}
+	var xs struct {
+		ID, Username, Name, Source, State string
+	}
+	if err := x.Decode(&xs); err != nil || xs.ID != "1869000000000000001" || xs.Username != "fake_user" || xs.Source != "oembed" || xs.State != "active" {
+		t.Errorf("%+v %v", xs, err)
+	}
+	if !strings.Contains(d.Body, "共有した投稿の本文") || !strings.Contains(d.Body, "投稿: 2026-12-19") || !strings.Contains(d.Body, "あとで読む") {
+		t.Errorf("本文: %q", d.Body)
+	}
+	if !strings.HasPrefix(d.String("title"), "作り物さん (@fake_user): 共有した投稿の本文") {
+		t.Errorf("title %q", d.String("title"))
+	}
+	if d.String("published") == "" {
+		t.Error("published が無い")
+	}
+	for _, h := range *hosts {
+		if !strings.HasPrefix(h, "publish.x.com/oembed") {
+			t.Errorf("oEmbed の端点以外に出た: %s", h)
+		}
+	}
+	if e.hits.Load() != 0 {
+		t.Errorf("ページを取りに行った: %d", e.hits.Load())
+	}
+	// 次の回は取り直さない
+	n := len(*hosts)
+	if _, err := Run(context.Background(), e.opts()); err != nil || len(*hosts) != n {
+		t.Errorf("取り直した: %d → %d %v", n, len(*hosts), err)
+	}
+}
+
+func TestAGonePostKeepsTheInboxURLAndFallsBackToThePage(t *testing.T) {
+	e, hosts := xEnv(t)
+	e.add(t, inbox.Entry{URL: "https://x.com/fake_user/status/1869000000000000002", Note: "消えた投稿のメモ"})
+	res, err := Run(context.Background(), e.opts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the item is made, as before; the page (404 here) is tried, and the failure is recorded as before
+	if res.Created != 1 || res.Captured != 0 || res.CaptureFailed != 1 {
+		t.Fatalf("%+v", res)
+	}
+	_, d := find(e.items(t), "type", "clip")
+	if d == nil || d.String("url") != "https://x.com/fake_user/status/1869000000000000002" {
+		t.Fatalf("資料が無いか URL が違う: %v", d)
+	}
+	if d.Get("x") != nil || !strings.Contains(d.Body, "消えた投稿のメモ") {
+		t.Errorf("x ブロックを作った、またはメモが無い: %q", d.Body)
+	}
+	if e.hits.Load() != 1 {
+		t.Errorf("今までどおりページを取りに行く: %d", e.hits.Load())
+	}
+	if len(*hosts) < 2 {
+		t.Errorf("%v", *hosts)
+	}
+}
+
+func TestWhenOEmbedBreaksThePageIsStillTried(t *testing.T) {
+	e, _ := xEnv(t)
+	e.add(t, inbox.Entry{URL: "https://x.com/fake_user/status/1869000000000000003"})
+	res, err := Run(context.Background(), e.opts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// oEmbed answered 500; the page answers (the article), so the item is captured the way it was
+	if res.Created != 1 || res.Captured != 1 {
+		t.Fatalf("%+v", res)
+	}
+	_, d := find(e.items(t), "type", "clip")
+	if d == nil || d.Get("x") != nil {
+		t.Errorf("oEmbed が壊れたときに x ブロックを作った")
+	}
+}
+
+func TestAPersonsTitleIsKeptWhenOEmbedFills(t *testing.T) {
+	e, _ := xEnv(t)
+	e.add(t, inbox.Entry{URL: "https://x.com/fake_user/status/1869000000000000001", Title: "自分でつけた題"})
+	if _, err := Run(context.Background(), e.opts()); err != nil {
+		t.Fatal(err)
+	}
+	_, d := find(e.items(t), "type", "clip")
+	if d == nil || d.String("title") != "自分でつけた題" {
+		t.Errorf("title %v", d)
 	}
 }

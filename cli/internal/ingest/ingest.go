@@ -23,6 +23,8 @@ import (
 	"github.com/shiroinock/terrier/cli/internal/telemetry"
 	"github.com/shiroinock/terrier/cli/internal/ulid"
 	"github.com/shiroinock/terrier/cli/internal/urlnorm"
+	"github.com/shiroinock/terrier/cli/internal/xoembed"
+	"github.com/shiroinock/terrier/cli/internal/xpost"
 	"golang.org/x/text/unicode/norm"
 	"gopkg.in/yaml.v3"
 )
@@ -666,6 +668,15 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 	}
 	var r *capture.Result
 	var ferr error
+	if key.Kind == urlnorm.X {
+		// a post shared by hand: oEmbed gives its text, author and day. When it cannot (deleted, protected,
+		// X unreachable) the page is fetched as before, and the failure is recorded as before.
+		if m, oerr := xoembed.Fetch(ctx, o.Fetcher.HTTP, o.Fetcher.OEmbedBase, key.ID); oerr == nil {
+			return o.applyOEmbed(ctx, path, m, raw, now)
+		} else {
+			telemetry.Logger().DebugContext(ctx, "oembed not used", "item.id", itemID, telemetry.Err(oerr))
+		}
+	}
 	if key.Kind == urlnorm.YouTube {
 		r, ferr = o.Fetcher.YouTube(ctx, raw, urlnorm.IsShortsURL(raw))
 	} else {
@@ -704,6 +715,28 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 	d.SetFields("capture", "state", doc.Str("done"), "at", doc.TS(stamp), "error", doc.Null(), "attempts", doc.Int(attempts))
 	d.Set("updated", doc.TS(stamp))
 	telemetry.Logger().InfoContext(ctx, "captured", "item.id", itemID, "item.type", itemType, "attempt", attempts+1)
+	return true, writeDoc(path, d)
+}
+
+// applyOEmbed writes what oEmbed said about a post into the item (the file is read again: the person
+// may have edited it while we were fetching). The "x:" block says source: oembed; a title the person
+// wrote stays.
+func (o *Options) applyOEmbed(ctx context.Context, path string, m *xpost.Material, raw string, now time.Time) (bool, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	d, err := doc.Parse(b)
+	if err != nil {
+		return false, err
+	}
+	if t := d.String("title"); t == raw || strings.TrimSpace(t) == "" {
+		d.Set("title", doc.Str(m.Title()))
+	}
+	spec := &xSpec{m: m, source: XSourceOEmbed}
+	spec.mergeInto(d, now)
+	d.Set("updated", doc.TS(doc.Stamp(now)))
+	telemetry.Logger().InfoContext(ctx, "captured", "item.id", d.String("id"), "item.type", d.String("type"), "via", "oembed")
 	return true, writeDoc(path, d)
 }
 
