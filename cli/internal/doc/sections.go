@@ -166,3 +166,51 @@ func AppendToSection(body, heading, text string) string {
 	}
 	return join(pre, append([]Section{{Heading: heading, Text: strings.TrimSpace(text)}}, secs...))
 }
+
+// SectionText returns the text of "## heading" and whether the section exists.
+func SectionText(body, heading string) (string, bool) {
+	_, secs := split(body)
+	for _, s := range secs {
+		if s.Heading == heading {
+			return s.Text, true
+		}
+	}
+	return "", false
+}
+
+// SetSection puts text into "## heading". An existing section is rewritten where it is. A new one goes
+// right before the section "before" (at the end when there is none), so that "## 要約" lands between
+// "## メモ" and "## 本文". Other sections are kept as they are.
+func SetSection(body, heading, text, before string) string {
+	pre, secs := split(body)
+	text = strings.TrimSpace(text)
+	for i := range secs {
+		if secs[i].Heading == heading {
+			secs[i].Text = text
+			return join(pre, secs)
+		}
+	}
+	at := len(secs)
+	for i, s := range secs {
+		if s.Heading == before {
+			at = i
+			break
+		}
+	}
+	out := append([]Section(nil), secs[:at]...)
+	out = append(out, Section{Heading: heading, Text: text})
+	out = append(out, secs[at:]...)
+	return join(pre, out)
+}
+
+// RemoveSection drops "## heading" (nothing happens when it is not there).
+func RemoveSection(body, heading string) string {
+	pre, secs := split(body)
+	var keep []Section
+	for _, s := range secs {
+		if s.Heading != heading {
+			keep = append(keep, s)
+		}
+	}
+	return join(pre, keep)
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/shiroinock/terrier/cli/internal/initroot"
 	"github.com/shiroinock/terrier/cli/internal/launchd"
 	"github.com/shiroinock/terrier/cli/internal/nou"
+	"github.com/shiroinock/terrier/cli/internal/summarize"
 	"github.com/shiroinock/terrier/cli/internal/telemetry"
 )
 
@@ -29,9 +30,10 @@ const usage = `terrier — 資料の置き場の CLI
   terrier index build [--root DIR] [--full]     索引(library.sqlite・fulltext.sqlite・manifest.json)を作る
   terrier ingest [--root DIR]                   受付箱を資料にし、本文を取り、索引を出す
   terrier capture ID [--root DIR]               1 件の本文を取り直す
+  terrier summarize [ID] [--root DIR] [--limit N] [--dry-run]   X の投稿の要約の下書きを claude で作る(1 回 10 件まで。--limit で変えられる)
   terrier check [--root DIR]                    衝突コピー・壊れた frontmatter・iCloud から落ちていないものを数える
   terrier inbox add URL [--note TEXT] [--title T] [--collection C]... [--tag T]... [--root DIR]
-  terrier launchd plist --bin PATH --log FILE [--root DIR] [--path PATH]   launchd の plist を出す(読み込みはしない)
+  terrier launchd plist --bin PATH --log FILE [--root DIR] [--path PATH] [--job ingest|summarize] [--claude PATH]   launchd の plist を出す(読み込みはしない)
   terrier nou import --db FILE [--attachments DIR] [--root DIR] [--dry-run]
   terrier nou attachments-script --db FILE --bucket NAME [--out DIR]
 
@@ -78,7 +80,7 @@ func commandName(args []string) string {
 	}
 	// 固定の名前だけ(知らない引数が URL やパスでも、スパン名・属性に入れない)
 	switch args[0] {
-	case "init", "ingest", "capture", "check":
+	case "init", "ingest", "capture", "check", "summarize":
 		return args[0]
 	}
 	if len(args) > 1 {
@@ -148,6 +150,8 @@ func run(args []string) error {
 		return runCapture(args[1:])
 	case "check":
 		return runCheck(args[1:])
+	case "summarize":
+		return runSummarize(args[1:])
 	case "inbox":
 		return runInbox(args[1:])
 	case "launchd":
@@ -243,6 +247,11 @@ func (l *listFlag) String() string     { return strings.Join(*l, ",") }
 func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 
 func parse(fs *flag.FlagSet, args []string, positional int) ([]string, error) {
+	return parseN(fs, args, positional, positional)
+}
+
+// parseN is parse for a command that takes min to max positional arguments.
+func parseN(fs *flag.FlagSet, args []string, min, max int) ([]string, error) {
 	// allow the positional arguments before or after the flags
 	var pos, rest []string
 	for i := 0; i < len(args); i++ {
@@ -264,8 +273,11 @@ func parse(fs *flag.FlagSet, args []string, positional int) ([]string, error) {
 	if err := fs.Parse(rest); err != nil {
 		return nil, err
 	}
-	if len(pos) != positional {
-		return nil, fmt.Errorf("引数の数が違う(%d 個のはず): %v", positional, pos)
+	if len(pos) < min || len(pos) > max {
+		if min == max {
+			return nil, fmt.Errorf("引数の数が違う(%d 個のはず): %v", min, pos)
+		}
+		return nil, fmt.Errorf("引数の数が違う(%d〜%d 個のはず): %v", min, max, pos)
 	}
 	return pos, nil
 }
@@ -312,6 +324,43 @@ func runCapture(args []string) error {
 		return err
 	}
 	return ingest.CaptureByID(context.Background(), ingest.Options{Root: r, StateDir: config.StateDir(), CacheDir: config.CacheDir()}, pos[0])
+}
+
+func runSummarize(args []string) error {
+	fs := flag.NewFlagSet("summarize", flag.ContinueOnError)
+	root := fs.String("root", "", "置き場")
+	limit := fs.Int("limit", 10, "1 回に作る下書きの数")
+	dry := fs.Bool("dry-run", false, "作らずに、対象の資料の id を出す")
+	pos, err := parseN(fs, args, 0, 1)
+	if err != nil {
+		return err
+	}
+	r, err := config.Root(*root)
+	if err != nil {
+		return err
+	}
+	o := summarize.Options{Root: r, StateDir: config.StateDir(), CacheDir: config.CacheDir(), Limit: *limit, DryRun: *dry, Log: os.Stderr}
+	if len(pos) == 1 {
+		o.Only = pos[0]
+	}
+	res, err := summarize.Run(context.Background(), o)
+	if err != nil {
+		return err
+	}
+	if *dry {
+		fmt.Printf("下書きを作る対象 %d 件(この回は %d 件まで)\n", res.Candidates, len(res.WouldMake))
+		for _, id := range res.WouldMake {
+			fmt.Println(id)
+		}
+		return nil
+	}
+	fmt.Printf("下書き: 作った %d・失敗 %d・見送り %d・待ち %d / 手直しで印が外れた %d\n",
+		res.Written, res.Failed, res.Skipped, max(res.Candidates-res.Written, 0), res.Reconciled)
+	if res.Aborted {
+		// the status is already written; a non-zero exit shows in the log of the launchd job
+		return fmt.Errorf("claude が使えない(起動できない・ログインが切れている)ので、この回は途中でやめた: %s", res.LastError)
+	}
+	return nil
 }
 
 func runCheck(args []string) error {
@@ -375,14 +424,19 @@ func runLaunchd(args []string) error {
 	bin := fs.String("bin", "", "terrier の絶対パス")
 	logf := fs.String("log", "", "ログのファイル(iCloud の外。例 ~/Library/Logs/terrier/ingest.log を絶対パスで)")
 	path := fs.String("path", "", "agent の PATH(yt-dlp のある場所)")
+	job := fs.String("job", "ingest", "ingest か summarize(毎時 40 分に要約の下書きを作る)")
+	claude := fs.String("claude", "", "summarize: claude の絶対パス(TERRIER_CLAUDE に入れる。空なら PATH から探す)")
 	if _, err := parse(fs, args[1:], 0); err != nil {
 		return err
+	}
+	if *claude != "" && *job != "summarize" {
+		return errors.New("--claude は --job summarize のときだけ使える")
 	}
 	r, err := config.Root(*root)
 	if err != nil {
 		return err
 	}
-	out, err := launchd.Plist(launchd.Options{Binary: *bin, Root: r, LogFile: *logf, Path: *path})
+	out, err := launchd.Plist(launchd.Options{Job: *job, Claude: *claude, Binary: *bin, Root: r, LogFile: *logf, Path: *path})
 	if err != nil {
 		return err
 	}

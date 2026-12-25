@@ -128,3 +128,46 @@ func TestDemoteHeadingsIndentedWithWideSpaces(t *testing.T) {
 		}
 	}
 }
+
+func TestSetSectionPlacesANewSectionBeforeTheGivenOne(t *testing.T) {
+	body := "前置き\n\n## メモ\n\nm\n\n## 本文\n\nb\n\n## 考察\n\nc\n"
+	got := SetSection(body, "要約", "- s", "本文")
+	if got != "前置き\n\n## メモ\n\nm\n\n## 要約\n\n- s\n\n## 本文\n\nb\n\n## 考察\n\nc\n" {
+		t.Errorf("%q", got)
+	}
+	// 本文が無ければ最後に、ある節は同じ場所で書き換える
+	short := SetSection("## メモ\n\nm\n", "要約", "s", "本文")
+	if short != "## メモ\n\nm\n\n## 要約\n\ns\n" {
+		t.Errorf("%q", short)
+	}
+	short = SetSection(short, "要約", "新しい", "本文")
+	if short != "## メモ\n\nm\n\n## 要約\n\n新しい\n" {
+		t.Errorf("%q", short)
+	}
+	if txt, ok := SectionText(short, "要約"); !ok || txt != "新しい" {
+		t.Errorf("%q %v", txt, ok)
+	}
+	if _, ok := SectionText(short, "本文"); ok {
+		t.Error("無い節が見つかった")
+	}
+	if got := RemoveSection("## メモ\n\nm\n\n## 要約\n\ns\n\n## 本文\n\nb\n", "要約"); got != "## メモ\n\nm\n\n## 本文\n\nb\n" {
+		t.Errorf("%q", got)
+	}
+	// 囲みの中の「## 要約」は節ではない
+	if _, ok := SectionText("## 本文\n\n```\n## 要約\n```\n", "要約"); ok {
+		t.Error("囲みの中を節と読んだ")
+	}
+}
+
+func TestDeleteFieldsAndNested(t *testing.T) {
+	d, _ := Parse([]byte("---\nsummary:\n  state: draft\n  hash: sha256:x\n  by: null\n---\n"))
+	if d.Nested("summary", "state") != "draft" || d.Nested("summary", "by") != "" || d.Nested("summary", "nope") != "" || d.Nested("nope", "x") != "" {
+		t.Error("Nested")
+	}
+	d.DeleteFields("summary", "hash", "nope")
+	out, _ := d.Render()
+	if !strings.Contains(string(out), "state: draft") || strings.Contains(string(out), "hash") || !strings.Contains(string(out), "by: null") {
+		t.Errorf("%s", out)
+	}
+	d.DeleteFields("absent", "x") // 何も起きない
+}

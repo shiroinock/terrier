@@ -99,3 +99,46 @@ func TestIngestCommands(t *testing.T) {
 		t.Error("不正な id が通った")
 	}
 }
+
+// terrier summarize を、偽の claude(TERRIER_CLAUDE)で通す。本物の claude にも X にも出ない。
+func TestSummarizeCommandWithAFakeClaude(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmp, "cache"))
+	t.Setenv("TERRIER_ROOT", "")
+	root := filepath.Join(tmp, "terrier")
+	item := "---\nid: 01jfa2n4w8k3m5q7r9s1t2v6xz\ntype: clip\ncreated: 2026-12-21T09:00:00+09:00\nupdated: 2026-12-21T09:00:00+09:00\n" +
+		"capture:\n  state: done\nx:\n  id: \"1869000000000000000\"\n  name: 作り物\n  username: sample\n  state: active\n---\n## 本文\n\n作り物の本文\n"
+	p := filepath.Join(root, "items", "clip", "2026", "12", "01jfa2n4w8k3m5q7r9s1t2v6xz-x.md")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(item), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(tmp, "claude")
+	script := "#!/bin/sh\ncat > /dev/null\nprintf '%s' '{\"is_error\":false,\"structured_output\":{\"points\":[\"作り物の要点\"]},\"modelUsage\":{\"fake-model\":{\"outputTokens\":3}}}'\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TERRIER_CLAUDE", fake)
+	if err := run([]string{"summarize", "--root", root, "--dry-run"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(p); string(b) != item {
+		t.Fatal("--dry-run で書いた")
+	}
+	if err := run([]string{"summarize", "--root", root, "--limit", "5"}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(p)
+	for _, want := range []string{"summary:\n  state: draft\n  by: claude\n  model: fake-model\n", "## 要約\n\n<!-- terrier: Claude の下書き", "- 作り物の要点\n\n## 本文"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("%q が無い:\n%s", want, b)
+		}
+	}
+	if err := run([]string{"summarize", "01jfa2n4w8k3m5q7r9s1t2v6xz", "extra"}); err == nil {
+		t.Error("余計な引数が通った")
+	}
+}

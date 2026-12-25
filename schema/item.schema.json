@@ -67,6 +67,17 @@
         "checked": { "$ref": "#/$defs/timestampOrNull" }
       }
     },
+    "summary": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": { "enum": ["draft", "edited"] },
+        "by": { "enum": ["claude", null] },
+        "model": { "type": ["string", "null"] },
+        "at": { "$ref": "#/$defs/timestampOrNull" },
+        "hash": { "type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$" }
+      }
+    },
     "nou_id": { "type": "string" },
     "nou_updated": { "$ref": "#/$defs/timestamp" },
     "nou_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }

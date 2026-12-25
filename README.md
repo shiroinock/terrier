@@ -9,6 +9,7 @@
 - `terrier index build` — `index/library.sqlite`(一覧用)・`index/fulltext.sqlite`(本文)・`index/manifest.json` を作る
 - `terrier ingest` — 受付箱(`inbox/`)のファイルを資料にし、本文(Web は go-trafilatura で Markdown に、YouTube は yt-dlp で題・長さ・概要欄・字幕)を取り、索引を出す。launchd から流す
 - `terrier capture <id>`・`terrier check`・`terrier inbox add <URL>`・`terrier launchd plist`
+- `terrier summarize` — X の投稿の要約の下書きを `claude` で作る(下の「要約の下書き」)
 - 置き場の `AGENTS.md`(AI 向けの案内。`terrier init` か `nou import` が作る)
 
 ## 使い方
@@ -111,6 +112,25 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/dev.shiroinock.terrier
 ingest の launchd は **1 台の Mac だけ**で有効にする(ロックは Mac ごとの `$XDG_CACHE_HOME` にあるので、2 台で動かすと同じ受付箱のファイルを二重に処理しうる)。
 
 5 分ごと(`StartInterval`)と、`inbox/` が変わったとき(`WatchPaths`)に流れる。Mac が眠っている間は止まり、受付箱のファイルは iCloud にたまって、起きたときに処理される。
+
+### 要約の下書き(`terrier summarize`)
+
+X の投稿(`x:` のある資料)に、あとで投稿が読めなくなっても中身を思い出せるよう、`claude` で日本語の箇条書き(3〜5 点)の下書きを付ける。X の API は呼ばない(材料は資料の `## 本文` と `## メモ`、`x:` の投稿者から読む)。
+
+```sh
+terrier summarize                 # 下書きの無い資料を新しい順に、1 回 10 件まで(--limit で変えられる)
+terrier summarize --limit 3 --dry-run   # 作らずに、対象の id を出す
+terrier summarize <id>            # 1 件を作る(失敗の数えに関わらず。下書きなら作り直す)
+```
+
+- 置き場所は、`## メモ` と `## 本文` の間の `## 要約` と、frontmatter の `summary`(`state`・`by`・`model`・`at`・`hash`。`x:` の外なので、ほかの clip にも使える)。節の順は メモ → 要約 → 本文。`## 要約` は CLI が書き直す節(`## 本文`・`## 字幕`)に入れていないので、本文を取り直しても残る。
+- **下書きの印**: 下書きは `summary.state: draft` と、`## 要約` の中身(空白・空行をそろえたもの)の `hash`、節の先頭の `<!-- terrier: Claude の下書き… -->` の 1 行で見分ける。中身を直すと hash が合わなくなり、次に `terrier summarize` が資料を読んだとき `state: edited` にして hash と印の行を外す(空白だけの直しは直しに数えない)。`edited` の要約には、CLI はもう触らない。
+- **呼び方**: `claude -p --no-session-persistence --output-format json --json-schema <schema> --tools "" --strict-mcp-config --permission-mode dontAsk --setting-sources user --max-turns 2 --model sonnet`。毎回新しい呼び出しで、道具も MCP も渡さず、project と local の設定・hook は読まず、会話を保存しない。作業のフォルダは空の `$XDG_CACHE_HOME/terrier/claude/`(置き場の外)。プロンプトは標準入力で渡す(投稿の文がプロセスの一覧に出ない)。答えは JSON Schema(`points` が 1〜5 個、1 点 200 字まで)で縛り、形が違えば捨てる。投稿の文は信用しない入力として囲んで渡す。
+- `claude` は Nix の依存にしない(認証が使う人のもの)。`PATH` から探すか `$TERRIER_CLAUDE` で指す。見つからなければ飛ばす。使うのは、その人の Claude のログインの契約。
+- **失敗**: 起動できない・ログインが切れている・90 秒で終わらない・形が違う答え、のとき、その資料には何も書かず、`$XDG_STATE_HOME/terrier/summarize/` に数えて、5 分 → 1 時間 → 1 日の間隔で 3 回まで取り直す(3 回でだめなら飛ばす。`terrier summarize <id>` で手で流せる)。起動・ログインの失敗が 3 件続いたら、その回はやめる。取り込みも索引も止めない。結果は `index/manifest.json` の `summarize` に出る。
+- 書くときだけ ingest と同じロックを短く取る(`claude` を待つ間は持たない)。待っている間に本文が変わった・人が先に要約を書いた資料には書かない。
+- 要約は外に出さない(共有・公開・外のサービスへの送信はしない)。元の投稿が X で読めなくなったときは、下書きのままの要約は本文と一緒に消し、手直しした要約は残す(この処理は、X の見回りと一緒に入る)。
+- launchd は毎時 40 分に流す(`terrier launchd plist --job summarize --claude <claude の絶対パス> …`。nix-darwin なら `services.terrier.summarize.enable = true; services.terrier.summarize.logFile = …;`)。ingest の launchd と同じく 1 台の Mac だけで有効にする。
 
 ## ログ(デバッグ用)
 

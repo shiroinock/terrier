@@ -373,3 +373,23 @@ final class SchemaExampleTests: XCTestCase {
         XCTAssertEqual(again.scalar("status"), "archived")
     }
 }
+
+final class SummaryExampleTests: XCTestCase {
+    /// 要約つきの見本。`summary` と `## 要約` を、アプリの読み書きが壊さず、節の順(メモ・要約・本文)を保つこと。
+    func testSummaryExampleSurvivesAnEdit() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let text = try String(contentsOf: root.appendingPathComponent("schema/examples/x-post-summary.md"), encoding: .utf8)
+        var f = try XCTUnwrap(MarkdownFile(parsing: text))
+        XCTAssertEqual(f.render(), text, "読んで書き戻しても 1 バイトも変わらない")
+        XCTAssertEqual(f.nested("summary", "state"), "draft")
+        XCTAssertEqual(f.nested("summary", "by"), "claude")
+        XCTAssertEqual(f.nested("x", "id"), "1869000000000000000")
+        f.setList("tags", ["推論"])
+        let out = f.render()
+        XCTAssertTrue(out.contains("summary:\n  state: draft\n  by: claude\n  model: claude-sonnet-5-5\n"), "summary は触らない")
+        let heads = out.split(separator: "\n").filter { $0.hasPrefix("## ") }
+        XCTAssertEqual(heads, ["## メモ", "## 要約", "## 本文"])
+    }
+}

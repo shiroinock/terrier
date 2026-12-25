@@ -387,7 +387,8 @@ func build(o Options) (*Result, error) {
 		BuiltAt:    time.Now().UTC().Format(time.RFC3339),
 		Counts: map[string]int{"items": res.Items, "collections": res.Collections, "conflicts": res.Conflicts,
 			"capture_failed": res.CaptureFailed},
-		Ingest: prev.Ingest,
+		Ingest:    prev.Ingest,
+		Summarize: prev.Summarize,
 		Files: map[string]FileInfo{
 			"library.sqlite":  {SHA256: libSum, Bytes: libSize},
 			"fulltext.sqlite": {SHA256: ftSum, Bytes: ftSize},
@@ -417,6 +418,8 @@ type Manifest struct {
 	Files      map[string]FileInfo `json:"files"`
 	// Ingest is written by `terrier ingest` and carried over by index builds.
 	Ingest json.RawMessage `json:"ingest,omitempty"`
+	// Summarize is written by `terrier summarize` and carried over the same way.
+	Summarize json.RawMessage `json:"summarize,omitempty"`
 }
 
 // FileInfo describes one published file.
@@ -668,7 +671,12 @@ func nullStr(s string) any {
 
 // WriteIngestStatus stores v as the "ingest" block of index/manifest.json. It does
 // nothing when no manifest has been published yet.
-func WriteIngestStatus(root string, v any) error {
+func WriteIngestStatus(root string, v any) error { return writeBlock(root, "ingest", v) }
+
+// WriteSummarizeStatus stores v as the "summarize" block of index/manifest.json (same rules).
+func WriteSummarizeStatus(root string, v any) error { return writeBlock(root, "summarize", v) }
+
+func writeBlock(root, key string, v any) error {
 	p := filepath.Join(root, "index", "manifest.json")
 	b, err := os.ReadFile(p)
 	if err != nil {
@@ -685,7 +693,7 @@ func WriteIngestStatus(root string, v any) error {
 	if err != nil {
 		return err
 	}
-	m["ingest"] = raw
+	m[key] = raw
 	out, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
