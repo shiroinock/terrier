@@ -266,3 +266,28 @@ func TestTheConflictCopyOfAPostThatIsNotReadableGetsTheMarkAndLosesItWithTheOrig
 		t.Errorf("コピーの印が外れていない:\n%s", got)
 	}
 }
+
+// A copy that turns up in conflicts/ after the item itself was cleared is asked about too.
+func TestACopyThatComesAfterTheItemWasClearedIsStillTakenOut(t *testing.T) {
+	f := rescanFixture(t, 5)
+	f.dropFromBookmarks(2)
+	f.x.gone[postID(2)] = "Not Found Error"
+	main := f.itemOf(2)
+	old, _ := os.ReadFile(main.Path)
+	if res := f.rescan(nil); res.Removed != 1 {
+		t.Fatalf("%+v", res)
+	}
+	_ = os.MkdirAll(filepath.Join(f.root, "conflicts"), 0o755)
+	cp := filepath.Join(f.root, "conflicts", "late-"+filepath.Base(main.Path))
+	if err := os.WriteFile(cp, old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(40 * 24 * time.Hour)
+	res := f.rescan(nil)
+	if res.Copies != 1 {
+		t.Fatalf("%+v", res)
+	}
+	if got, _ := os.ReadFile(cp); strings.Contains(string(got), "作り物の投稿 2") {
+		t.Errorf("あとから来たコピーの本文が残っている:\n%s", got)
+	}
+}

@@ -412,6 +412,20 @@ func (r *rescanner) startLookup() error {
 			cand[it.PostID] = true
 		}
 	}
+	// a copy in conflicts/ may turn up after the item itself was cleared (another Mac that had not synced yet): its post is asked about
+	// as long as the copy still holds the text, though it is not counted among the items the limit is a share of
+	copies, cbad, cerr := xgone.ScanCopies(r.o.Root)
+	if cerr != nil {
+		return cerr
+	}
+	if cbad > 0 {
+		r.res.warn(fmt.Sprintf("conflicts/ に読めないファイルが %d 件ある。その中の X の資料は見回れない", cbad))
+	}
+	for _, c := range copies {
+		if validPostID(c.PostID) && (c.State == "" || c.State == "active" || c.State == "removed" || c.State == xgone.StateUnreadable) && !seen[c.PostID] {
+			cand[c.PostID] = true
+		}
+	}
 	r.rs.Cands = r.rs.Cands[:0]
 	for id := range cand {
 		r.rs.Cands = append(r.rs.Cands, id)
@@ -596,6 +610,11 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 		res.Held, res.HeldAgain = true, wasHeld
 		if !o.DryRun {
 			rs.Phase = phaseHeld
+			rs.Gone = rs.Gone[:0:0] // what waits for the person is what is left to remove (some may have been purged by hand)
+			for id := range goneHere {
+				rs.Gone = append(rs.Gone, id)
+			}
+			sort.Strings(rs.Gone)
 		}
 		if stillHeld && nGone <= res.Limit {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("止めたままの見回りがある(消す対象はあと %d 件)。何も消さない。terrier x rescan --dry-run で対象を見て、よければ --max-gone %d を付けて流し直す(捨てるなら --force)", nGone, nGone))
