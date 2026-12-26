@@ -528,5 +528,8 @@ func Mark(path, postID string, from []string, to string, now time.Time) (bool, e
 		}
 		return false, ErrChanged
 	}
-	return true, doc.WriteFileAtomic(path, out)
+	if err := doc.WriteFileAtomic(path, out); err != nil {
+		return false, err
+	}
+	return true, nil
 }

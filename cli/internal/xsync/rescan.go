@@ -542,17 +542,6 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 			acts = append(acts, act{it: it, kind: "removed"})
 		}
 	}
-	for _, it := range items { // how many items carry the mark when this is over
-		marked := it.State == xgone.StateUnreadable
-		for _, a := range acts {
-			if a.it.Path == it.Path {
-				marked = a.kind == "unreadable" || (marked && a.kind != "gone" && a.kind != "readable")
-			}
-		}
-		if marked {
-			res.FlaggedTotal++
-		}
-	}
 	// the other versions of an item that could not be merged (conflicts/) hold the same text
 	copies, cbad, cerr := xgone.ScanCopies(o.Root)
 	if cerr != nil {
@@ -578,14 +567,19 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 	}
 	nGone := len(goneHere)
 	res.Limit = r.limit()
-	over := nGone > res.Limit
 	wasHeld := rs.Phase == phaseHeld // a held rescan is looked at every day: it tells the person once
+	// a held rescan goes on only when the person says so (--max-gone): purging one of the posts by hand lowers the count,
+	// but does not say "yes, remove the others"
+	stillHeld := wasHeld && nGone > 0 && r.o.MaxGone == 0 && !o.DryRun
+	over := nGone > res.Limit || stillHeld
 	if over {
 		res.Held, res.HeldAgain = true, wasHeld
 		if !o.DryRun {
 			rs.Phase = phaseHeld
 		}
-		if o.DryRun {
+		if stillHeld && nGone <= res.Limit {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("止めたままの見回りがある(消す対象はあと %d 件)。何も消さない。terrier x rescan --dry-run で対象を見て、よければ --max-gone %d を付けて流し直す(捨てるなら --force)", nGone, nGone))
+		} else if o.DryRun {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("X が「見つからない」(消された)と答えた投稿が %d 件あり、一度に消してよい数(%d 件)を超えている。このまま流すと何も消さずに止まる。対象を見て、よければ --max-gone %d を付けて流す", nGone, res.Limit, nGone))
 		} else {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("X が「見つからない」(消された)と答えた投稿が %d 件あり、一度に消してよい数(%d 件)を超えたので、何も消さずに止めた。terrier x rescan --dry-run で対象を見て、よければ --max-gone %d を付けて流し直す", nGone, res.Limit, nGone))
@@ -594,6 +588,11 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 			o.Notify("X の見回りで、消えた投稿が多すぎたので何も消さずに止めた。terrier x rescan --dry-run で確かめてください")
 		}
 	}
+	kinds := map[string]string{}
+	for _, a := range acts {
+		kinds[a.it.Path] = a.kind
+	}
+	res.FlaggedTotal = r.flaggedAfter(items, kinds, over)
 	if o.DryRun || over {
 		for _, a := range acts {
 			switch a.kind {
@@ -632,7 +631,7 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 			}
 		case "unreadable":
 			changed, werr = xgone.Mark(a.it.Path, a.it.PostID, []string{"active", "removed"}, xgone.StateUnreadable, now)
-			if changed {
+			if changed && werr == nil {
 				res.Flagged++
 			}
 		case "readable":
@@ -713,4 +712,20 @@ func heldPosts(st State) int {
 		return len(st.Rescan.Gone)
 	}
 	return 0
+}
+
+// flaggedAfter is how many items carry the mark "unreadable" when the run is over: the marks that are there now, and what
+// the acts change (nothing when the run holds back).
+func (r *rescanner) flaggedAfter(items []xgone.Item, kinds map[string]string, held bool) int {
+	n := 0
+	for _, it := range items {
+		marked := it.State == xgone.StateUnreadable
+		if k, ok := kinds[it.Path]; ok && !held {
+			marked = k == "unreadable" || (marked && k != "gone" && k != "readable")
+		}
+		if marked {
+			n++
+		}
+	}
+	return n
 }

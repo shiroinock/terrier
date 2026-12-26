@@ -205,3 +205,34 @@ func TestAMarkedPostIsAskedAboutAgainByTheNextRescan(t *testing.T) {
 		t.Error("印の付いた投稿をまた聞かなかった")
 	}
 }
+
+// A held rescan goes on only when the person says so: purging one of the posts by hand does not.
+func TestAHeldRescanDoesNotGoOnBecauseThePersonPurgedOneOfThePosts(t *testing.T) {
+	f := rescanFixture(t, 8) // the limit is 3
+	f.dropFromBookmarks(1, 2, 3, 4, 5)
+	for n := 1; n <= 4; n++ {
+		f.x.gone[postID(n)] = "Not Found Error"
+	}
+	f.x.gone[postID(5)] = "Authorization Error"
+	res := f.rescan(nil)
+	if !res.Held || res.Removed != 0 || res.Flagged != 0 || res.FlaggedTotal != 0 { // the mark is not there either: it is not counted
+		t.Fatalf("%+v", res)
+	}
+	if r, err := f.purge(func(po *PurgeOptions) { po.PostID = postID(1) }); err != nil || !r.Done {
+		t.Fatalf("%+v %v", r, err)
+	}
+	f.now = f.now.Add(24 * time.Hour)
+	res = f.rescan(nil)
+	if !res.Held || !res.HeldAgain || res.Removed != 0 {
+		t.Fatalf("人が 1 件消しただけで、残りが消えた: %+v", res)
+	}
+	for n := 2; n <= 4; n++ {
+		if !strings.Contains(f.read(n), "作り物の投稿 ") {
+			t.Errorf("投稿 %d の本文が消えた", n)
+		}
+	}
+	res = f.rescan(func(ro *RescanOptions) { ro.MaxGone = 3 })
+	if res.Held || res.Removed != 3 || res.Flagged != 1 {
+		t.Fatalf("--max-gone を付けても進まない: %+v", res)
+	}
+}
