@@ -206,7 +206,7 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 	if st.UserID != "" && st.UserID != me.ID {
 		_ = o.Store.Delete(st.UserID) // another account: the old login is not kept
 		// what belongs to the account goes; what X billed today stays (a day is billed once, whoever logs in)
-		st = State{Day: st.Day, Keys: st.Keys, PerPost: st.PerPost}
+		st = State{Day: st.Day, Keys: st.Keys, PerPost: st.PerPost, RescanDay: st.RescanDay, RescanKeys: st.RescanKeys}
 	}
 	st.UserID, st.Username, st.ConnectedAt = me.ID, me.Username, stamp(o.Now())
 	if !sameAccount {
@@ -221,7 +221,7 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 		budget = cfg.DailyBudget
 	}
 	if merr := index.WriteXStatus(o.Root, ManifestStatus{Connected: true, LastRun: st.LastRun, Used: st.Used(), Budget: budget,
-		BackfillDone: st.BackfillDone}); merr != nil {
+		BackfillDone: st.BackfillDone, LastRescan: st.LastRescan, RescanHeld: heldPosts(st)}); merr != nil {
 		telemetry.Logger().WarnContext(ctx, "x manifest not written", telemetry.Err(merr))
 	}
 	telemetry.Logger().InfoContext(ctx, "x login done", "store", o.Store.Name())
@@ -319,7 +319,7 @@ func Logout(ctx context.Context, o Options) (revoked bool, err error) {
 	if derr := o.Store.Delete(st.UserID); derr != nil {
 		return revoked, fmt.Errorf("%s から消せない: %w", o.Store.Name(), derr)
 	}
-	st = State{Day: st.Day, Keys: st.Keys, PerPost: st.PerPost} // the next login may be another account; what X billed today stays
+	st = State{Day: st.Day, Keys: st.Keys, PerPost: st.PerPost, RescanDay: st.RescanDay, RescanKeys: st.RescanKeys} // the next login may be another account; what X billed today stays
 	if err := saveState(o.StateDir, o.Root, st); err != nil {
 		return revoked, err
 	}
@@ -350,6 +350,8 @@ type Info struct {
 	LastMerged    int
 	LastError     string
 	LastErrorAt   string
+	LastRescan    string
+	RescanPhase   string // "" when no rescan is going on
 	Used, Budget  int
 	BackfillDone  bool
 	BackfillOpen  bool // a place to go on from is kept
@@ -375,6 +377,13 @@ func Status(o Options) (*Info, error) {
 	}
 	return &Info{Connected: st.UserID != "", Username: st.Username, ConnectedAt: st.ConnectedAt, LoginRequired: st.LoginRequired,
 		Store: o.Store.Name(), LastRun: st.LastRun, LastCreated: st.LastCreated, LastMerged: st.LastMerged, LastError: st.LastError,
-		LastErrorAt: st.LastErrorAt, Used: st.Used(), Budget: cfg.DailyBudget, BackfillDone: st.BackfillDone,
+		LastErrorAt: st.LastErrorAt, LastRescan: st.LastRescan, RescanPhase: rescanPhase(st), Used: st.Used(), Budget: cfg.DailyBudget, BackfillDone: st.BackfillDone,
 		BackfillOpen: st.BackfillToken != "", TakenIn: seen, Enabled: cfg.On()}, nil
+}
+
+func rescanPhase(st State) string {
+	if st.Rescan == nil {
+		return ""
+	}
+	return st.Rescan.Phase
 }

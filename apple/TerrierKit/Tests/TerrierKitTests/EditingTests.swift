@@ -361,6 +361,18 @@ final class SchemaExampleTests: XCTestCase {
         XCTAssertNil(f.nested("x", "reply_to"))
     }
 
+    func testXPostUnreadableExampleReads() throws {
+        let text = try example("x-post-unreadable.md")
+        var f = try XCTUnwrap(MarkdownFile(parsing: text))
+        XCTAssertEqual(f.render(), text, "読んで書き戻しても 1 バイトも変わらない")
+        XCTAssertEqual(f.nested("x", "state"), "unreadable", "X が読めないと答えた投稿は印だけで、本文は残る")
+        XCTAssertEqual(f.nested("x", "id"), "1869000000000000002")
+        f.setList("tags", ["あとで"])
+        let out = f.render()
+        XCTAssertTrue(out.contains("  state: unreadable\n"), "x.state は触らない")
+        XCTAssertTrue(out.contains("投稿の全文。"), "本文は触らない")
+    }
+
     func testEditingAnXPostKeepsTheXBlock() throws {
         var f = try XCTUnwrap(MarkdownFile(parsing: try example("x-post.md")))
         f.setList("tags", ["推論"])
@@ -391,5 +403,23 @@ final class SummaryExampleTests: XCTestCase {
         XCTAssertTrue(out.contains("summary:\n  state: draft\n  by: claude\n  model: claude-sonnet-5-5\n"), "summary は触らない")
         let heads = out.split(separator: "\n").filter { $0.hasPrefix("## ") }
         XCTAssertEqual(heads, ["## メモ", "## 要約", "## 本文"])
+    }
+
+    /// 元の投稿が X で読めなくなった資料の見本。`x.state: unavailable` と、残された手直し済みの要約(`summary.source_removed`)を、
+    /// アプリの読み書きが壊さないこと。
+    func testUnavailableExampleSurvivesAnEdit() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let text = try String(contentsOf: root.appendingPathComponent("schema/examples/x-post-unavailable.md"), encoding: .utf8)
+        var f = try XCTUnwrap(MarkdownFile(parsing: text))
+        XCTAssertEqual(f.render(), text, "読んで書き戻しても 1 バイトも変わらない")
+        XCTAssertEqual(f.nested("x", "state"), "unavailable")
+        XCTAssertEqual(f.nested("summary", "state"), "edited")
+        XCTAssertEqual(f.nested("summary", "source_removed"), "2027-01-28T05:20:30+09:00")
+        f.setList("tags", ["あとで"])
+        let out = f.render()
+        XCTAssertTrue(out.contains("  source_removed: 2027-01-28T05:20:30+09:00\n"), "source_removed は触らない")
+        XCTAssertTrue(out.contains("X で消されたか非公開になった(2027-01-28 に確かめた)。"))
     }
 }

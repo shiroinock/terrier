@@ -125,7 +125,7 @@ func Eligible(d *doc.Doc) bool {
 	if _, has := doc.SectionText(d.Body, Heading); has {
 		return false // a summary written by hand, without the frontmatter
 	}
-	if st := d.Nested("x", "state"); st != "" && st != "active" {
+	if st := d.Nested("x", "state"); st != "" && st != "active" && st != "removed" { // not a bookmark any more is still readable
 		return false
 	}
 	return d.Nested("capture", "state") == "done"

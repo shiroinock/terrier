@@ -155,3 +155,30 @@ func TestBookmarksAndMe(t *testing.T) {
 		t.Error("101 件を頼めた")
 	}
 }
+
+func TestLookupAsksForThePostsOnlyAndRefusesBadIds(t *testing.T) {
+	var got url.Values
+	var auth string
+	c := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		got, auth = r.URL.Query(), r.Header.Get("Authorization")
+		if r.URL.Path != "/2/tweets" {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	})
+	if _, err := c.Lookup(context.Background(), "ACC", []string{"1", "22"}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Get("ids") != "1,22" || got.Get("expansions") != "" || got.Get("user.fields") != "" || auth != "Bearer ACC" {
+		t.Errorf("%v %q", got, auth)
+	}
+	if _, err := c.Lookup(context.Background(), "ACC", nil); err == nil {
+		t.Error("空の ids が通った")
+	}
+	if _, err := c.Lookup(context.Background(), "ACC", make([]string, 101)); err == nil {
+		t.Error("101 件が通った")
+	}
+	if _, err := c.Lookup(context.Background(), "ACC", []string{"1,2"}); err == nil {
+		t.Error("数字でない id が通った")
+	}
+}

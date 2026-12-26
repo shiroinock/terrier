@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/shiroinock/terrier/cli/internal/doc"
 	"github.com/shiroinock/terrier/cli/internal/inbox"
 	"github.com/shiroinock/terrier/cli/internal/index"
@@ -465,4 +467,79 @@ func TestRaisingKeepsOtherKeysAndSkipsAnItemThatIsNotActive(t *testing.T) {
 	if d.Nested("x", "source") != "api" || d.Nested("x", "custom") != "人が足した" {
 		t.Errorf("上がっていないか、足した鍵が消えた: %v", d.Get("x"))
 	}
+}
+
+// makeUnavailable does by hand what `terrier x purge` leaves: the state, the note instead of the post, capture skipped.
+func makeUnavailable(t *testing.T, e *env, rel string) string {
+	t.Helper()
+	d, _ := readItem(t, e.root, rel)
+	d.SetFields("x", "state", doc.Str("unavailable"))
+	d.SetFields("capture", "state", doc.Str("skipped"))
+	d.Body = doc.ReplaceManaged(d.Body, []doc.Section{{Heading: "本文", Text: "X から取った内容を消した(2026-12-28)。"}})
+	d.Set("thumbnail", doc.Null())
+	out, _ := d.Render()
+	if err := os.WriteFile(filepath.Join(e.root, rel), out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func TestWhatWasTakenOutIsNotPutBackWhenThePostComesAgain(t *testing.T) {
+	e := setup(t)
+	ms := materials(t)
+	seen, _ := xseen.Load(e.root)
+	if _, _, err := PutX(e.xopts(), e.library(t), seen, ms[postA]); err != nil {
+		t.Fatal(err)
+	}
+	rel := itemPath(t, e, e.library(t), postA)
+	want := makeUnavailable(t, e, rel)
+	// the same post comes in again (a list of taken-in posts that was lost, or an item shared by hand)
+	seen2, _ := xseen.Load(t.TempDir())
+	if _, _, err := PutX(e.xopts(), e.library(t), seen2, ms[postA]); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(e.root, rel))
+	d, _ := doc.Parse(b)
+	if strings.Contains(d.Body, ms[postA].Text) || d.Nested("x", "state") != "unavailable" || d.Nested("capture", "state") != "skipped" || d.String("thumbnail") != "" {
+		t.Errorf("消した中身が書き戻った:\n%s\n--- 消した直後:\n%s", b, want)
+	}
+}
+
+// `purge --all` takes the whole x block away: what says the content was taken out is left in capture.
+func TestAWipedItemIsNotFilledAgainByTheSamePostOrACapture(t *testing.T) {
+	e := setup(t)
+	ms := materials(t)
+	seen, _ := xseen.Load(e.root)
+	if _, _, err := PutX(e.xopts(), e.library(t), seen, ms[postA]); err != nil {
+		t.Fatal(err)
+	}
+	rel := itemPath(t, e, e.library(t), postA)
+	d, _ := readItem(t, e.root, rel)
+	d.Meta.Content = dropXForTest(d.Meta.Content)
+	d.SetFields("capture", "state", doc.Str("skipped"), "error", doc.Str(TakenOutMark))
+	d.Body = doc.ReplaceManaged(d.Body, []doc.Section{{Heading: "本文", Text: "X から取った内容を消した(2026-12-28)。"}})
+	d.Set("thumbnail", doc.Null())
+	out, _ := d.Render()
+	if err := os.WriteFile(filepath.Join(e.root, rel), out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seen2, _ := xseen.Load(t.TempDir())
+	if _, _, err := PutX(e.xopts(), e.library(t), seen2, ms[postA]); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(e.root, rel))
+	got, _ := doc.Parse(b)
+	if strings.Contains(got.Body, ms[postA].Text) || got.Get("x") != nil || got.Nested("capture", "state") != "skipped" {
+		t.Errorf("消した中身が書き戻った:\n%s", b)
+	}
+}
+
+func dropXForTest(c []*yaml.Node) []*yaml.Node {
+	var out []*yaml.Node
+	for i := 0; i+1 < len(c); i += 2 {
+		if c[i].Value != "x" {
+			out = append(out, c[i], c[i+1])
+		}
+	}
+	return out
 }

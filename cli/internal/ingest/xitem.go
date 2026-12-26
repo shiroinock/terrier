@@ -69,10 +69,23 @@ func (x *xSpec) sections() []doc.Section {
 	return []doc.Section{{Heading: "本文", Text: x.m.Body()}}
 }
 
+// TakenOutMark is what `terrier x purge --all` leaves in capture.error of an item: the x block is gone from it, and
+// this says its content was taken out on purpose, so that it is not filled again from X by a post that comes in or a capture.
+const TakenOutMark = "X から取った内容を消した"
+
+// TakenOut reports whether the content that came from X was taken out of the item (it is gone at X, or it was asked for).
+func TakenOut(d *doc.Doc) bool {
+	return d.Nested("x", "state") == "unavailable" || d.Nested("capture", "error") == TakenOutMark
+}
+
 // mergeInto adds what an X post knows to an item that is the same post (for example one that was
 // shared from a phone). The x block is added when missing. While the body of the item has not been
 // fetched (capture is not done), the text from X fills it. It reports whether d changed.
 func (x *xSpec) mergeInto(d *doc.Doc, now time.Time) bool {
+	if TakenOut(d) {
+		// X said the post is gone, or the content was taken out because it was asked for: what came from X is not put back
+		return false
+	}
 	if x.isAPI() && xSourceOf(d) == XSourceOEmbed && captureDone(d) && (d.Nested("x", "state") == "" || d.Nested("x", "state") == "active") {
 		// the body of this item came from oEmbed (text, author, a day): what the API gives is more (pictures,
 		// the quoted post, the reply, the time, the whole of a long post), so the item is raised to it. What a

@@ -144,3 +144,34 @@ func TestTokenStoreIsHandedToTheAgentOnlyWhenGiven(t *testing.T) {
 		t.Error("知らない置き場が通った")
 	}
 }
+
+func TestXRescanPlistIsStartedDailyAndRunsTheRescan(t *testing.T) {
+	s, err := Plist(Options{Job: JobXRescan, Binary: "/nix/store/x-terrier/bin/terrier", Root: "/r", LogFile: "/l/x-rescan.log", StateHome: "/s", TokenStore: "file"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := xml.NewDecoder(strings.NewReader(s))
+	dec.Strict = true
+	for {
+		if _, err := dec.Token(); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatalf("XML が壊れている: %v\n%s", err, s)
+		}
+	}
+	for _, want := range []string{"<string>dev.shiroinock.terrier.x-rescan</string>", "<string>/nix/store/x-terrier/bin/terrier</string>\n    <string>x</string>\n    <string>rescan</string>",
+		"<key>StartCalendarInterval</key>\n  <dict>\n    <key>Hour</key>\n    <integer>5</integer>\n    <key>Minute</key>\n    <integer>20</integer>",
+		"<key>XDG_STATE_HOME</key>", "<key>TERRIER_X_TOKEN_STORE</key>", "<string>Background</string>"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("%q が無い:\n%s", want, s)
+		}
+	}
+	for _, not := range []string{"WatchPaths", "StartInterval", "<string>sync</string>", "TERRIER_CLAUDE"} {
+		if strings.Contains(s, not) {
+			t.Errorf("%q がある:\n%s", not, s)
+		}
+	}
+	if _, err := Plist(Options{Job: JobXRescan, Binary: "/b", Root: "/r", LogFile: "/l", Claude: "/c"}); err != nil {
+		t.Errorf("Claude は summarize のときだけ使う(ここでは無視): %v", err)
+	}
+}

@@ -120,6 +120,9 @@ func TestTokenStoreEnvOnlyReachesTheXJob(t *testing.T) {
 	if err := run(append(append([]string{}, base...), "--job", "x-sync")); err == nil {
 		t.Error("x-sync に不正な環境変数が通った")
 	}
+	if err := run(append(append([]string{}, base...), "--job", "x-rescan")); err == nil {
+		t.Error("x-rescan に不正な環境変数が通った(トークンの置き場が plist に写らない)")
+	}
 }
 
 // terrier summarize を、偽の claude(TERRIER_CLAUDE)で通す。本物の claude にも X にも出ない。
@@ -162,5 +165,16 @@ func TestSummarizeCommandWithAFakeClaude(t *testing.T) {
 	}
 	if err := run([]string{"summarize", "01jfa2n4w8k3m5q7r9s1t2v6xz", "extra"}); err == nil {
 		t.Error("余計な引数が通った")
+	}
+}
+
+func TestLaunchdPlistXRescanAndClaudeIsRefused(t *testing.T) {
+	root := t.TempDir()
+	base := []string{"launchd", "plist", "--root", root, "--bin", "/bin/terrier", "--log", "/tmp/x.log", "--job", "x-rescan"}
+	if err := run(base); err != nil {
+		t.Errorf("x-rescan の plist: %v", err)
+	}
+	if err := run(append(append([]string{}, base...), "--claude", "/bin/claude")); err == nil {
+		t.Error("x-rescan に --claude が通った")
 	}
 }

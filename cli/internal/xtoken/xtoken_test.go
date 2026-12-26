@@ -76,7 +76,8 @@ case "$1" in
   find-generic-password) a=""; while [ $# -gt 0 ]; do [ "$1" = "-a" ] && a="$2"; shift; done
     [ -f "$(item "$a")" ] || exit 44; cat "$(item "$a")"; echo;;
   delete-generic-password) a=""; while [ $# -gt 0 ]; do [ "$1" = "-a" ] && a="$2"; shift; done
-    [ -f "$(item "$a")" ] || exit 44; rm "$(item "$a")";;
+    if [ -z "$a" ]; then f=$(ls "$d"/item-* 2>/dev/null | head -1); [ -n "$f" ] || exit 44; rm "$f"
+    else [ -f "$(item "$a")" ] || exit 44; rm "$(item "$a")"; fi;;
   *) exit 1;;
 esac
 `
@@ -150,4 +151,45 @@ func TestOpen(t *testing.T) {
 	if _, err := Open(t.TempDir()); err == nil {
 		t.Error("知らない指定を受けた")
 	}
+}
+
+func TestDeleteAllTakesTheTokensOfEveryAccount(t *testing.T) {
+	bin, _ := fakeSecurity(t)
+	k := &KeychainStore{Bin: bin}
+	for _, a := range []string{"111", "222", "333"} {
+		if err := k.Save(a, rec()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := k.DeleteAll(); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []string{"111", "222", "333"} {
+		if _, err := k.Load(a); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s が残っている: %v", a, err)
+		}
+	}
+	if err := k.DeleteAll(); err != nil {
+		t.Errorf("何も無いときは成功: %v", err)
+	}
+	dir := t.TempDir()
+	f := &FileStore{Dir: dir}
+	for _, a := range []string{"111", "222"} {
+		if err := f.Save(a, rec()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := filepath.Join(dir, "other.json")
+	_ = os.WriteFile(other, []byte("{}"), 0o600)
+	if err := f.DeleteAll(); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "x-token-*.json")); len(left) != 0 {
+		t.Errorf("%v", left)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Error("トークンでないファイルを消した")
+	}
+	var _ Purger = k
+	var _ Purger = f
 }

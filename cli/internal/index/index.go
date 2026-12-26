@@ -682,6 +682,33 @@ func WriteSummarizeStatus(root string, v any) error { return writeBlock(root, "s
 // WriteXStatus stores v as the "x" block of index/manifest.json (same rules).
 func WriteXStatus(root string, v any) error { return writeBlock(root, "x", v) }
 
+// RemoveXStatus deletes the "x" block of index/manifest.json (nothing when there is no manifest).
+func RemoveXStatus(root string) error { return removeBlock(root, "x") }
+
+func removeBlock(root, key string) error {
+	p := filepath.Join(root, "index", "manifest.json")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		return err
+	}
+	if _, ok := m[key]; !ok {
+		return nil
+	}
+	delete(m, key)
+	out, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	return doc.WriteFileAtomic(p, append(out, '\n'))
+}
+
 func writeBlock(root, key string, v any) error {
 	p := filepath.Join(root, "index", "manifest.json")
 	b, err := os.ReadFile(p)

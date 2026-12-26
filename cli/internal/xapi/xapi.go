@@ -333,6 +333,45 @@ func (c *Client) Bookmarks(ctx context.Context, access, userID string, max int, 
 	return b, err
 }
 
+// BookmarkIDs reads one page of the bookmarks of the user as bare posts (no authors, no pictures), newest first:
+// what the rescan needs is which posts are bookmarks, and each thing X sends is counted. It returns the body as X
+// sent it (xpost.Parse reads it). max is 1 to 100.
+func (c *Client) BookmarkIDs(ctx context.Context, access, userID string, max int, pageToken string) ([]byte, error) {
+	if userID == "" || strings.Trim(userID, "0123456789") != "" {
+		return nil, errors.New("ユーザーの id が数字でない")
+	}
+	if max < 1 || max > 100 {
+		return nil, fmt.Errorf("max_results は 1〜100: %d", max)
+	}
+	q := url.Values{"tweet.fields": {"created_at"}, "max_results": {strconv.Itoa(max)}}
+	if pageToken != "" {
+		q.Set("pagination_token", pageToken)
+	}
+	b, _, err := c.do(ctx, http.MethodGet, "/2/users/"+userID+"/bookmarks", q, nil, access)
+	return b, err
+}
+
+// MaxLookup is how many posts one lookup may ask for.
+const MaxLookup = 100
+
+// Lookup asks for posts by id (at most 100). Only the posts themselves are asked for (no authors, no
+// pictures), so that a lookup counts as little as it can. It returns the body as X sent it
+// (xpost.Parse reads it). A post that is gone is not an error of the call: X answers 200 and
+// names it in "errors".
+func (c *Client) Lookup(ctx context.Context, access string, ids []string) ([]byte, error) {
+	if len(ids) < 1 || len(ids) > MaxLookup {
+		return nil, fmt.Errorf("ids は 1〜%d 件: %d", MaxLookup, len(ids))
+	}
+	for _, id := range ids {
+		if id == "" || strings.Trim(id, "0123456789") != "" || len(id) > 20 {
+			return nil, errors.New("投稿の id が数字でない")
+		}
+	}
+	q := url.Values{"ids": {strings.Join(ids, ",")}, "tweet.fields": {"created_at"}}
+	b, _, err := c.do(ctx, http.MethodGet, "/2/tweets", q, nil, access)
+	return b, err
+}
+
 // IsNetwork reports whether err is a failure to reach X (not an answer of X).
 func IsNetwork(err error) bool {
 	var ne *netError

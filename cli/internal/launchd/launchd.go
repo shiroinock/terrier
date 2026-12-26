@@ -1,4 +1,4 @@
-// Package launchd renders the launchd plists for `terrier ingest`, `terrier summarize` and `terrier x sync`.
+// Package launchd renders the launchd plists for `terrier ingest`, `terrier summarize`, `terrier x sync` and `terrier x rescan`.
 // It only makes text: nothing here loads anything into launchd.
 package launchd
 
@@ -18,12 +18,21 @@ const SummarizeLabel = "dev.shiroinock.terrier.summarize"
 // XSyncLabel is the label of the X sync agent.
 const XSyncLabel = "dev.shiroinock.terrier.x-sync"
 
+// XRescanLabel is the label of the X rescan agent.
+const XRescanLabel = "dev.shiroinock.terrier.x-rescan"
+
 // Jobs of Options.Job.
 const (
 	JobIngest    = "ingest"
 	JobSummarize = "summarize"
 	JobXSync     = "x-sync" // `terrier x sync`, every six hours (3:20, 9:20, 15:20, 21:20)
+	// JobXRescan is `terrier x rescan`: it is started every day at 5:20, and does something only when a month
+	// has passed since the last one (or one is still going on, for it reads a little each day).
+	JobXRescan = "x-rescan"
 )
+
+// XRescanHour is the hour (at minute 20) the rescan is started every day.
+const XRescanHour = 5
 
 // XSyncTimes are the hours (at minute 20) the X sync runs. 9:20 in Japan is just after the day of X's
 // count begins (00:00 UTC); a Mac that was asleep runs the missed turn once when it wakes.
@@ -31,7 +40,7 @@ var XSyncTimes = []int{3, 9, 15, 21}
 
 // Options of Plist.
 type Options struct {
-	Job     string // JobIngest (default), JobSummarize (once an hour, at minute 40) or JobXSync (every six hours)
+	Job     string // JobIngest (default), JobSummarize (once an hour, at minute 40), JobXSync (every six hours) or JobXRescan (daily)
 	Claude  string // JobSummarize: absolute path of claude, passed as TERRIER_CLAUDE; "" leaves it to PATH
 	Binary  string // absolute path of terrier
 	Root    string // the library folder (the iCloud container's Documents)
@@ -68,7 +77,7 @@ func Plist(o Options) (string, error) {
 		if o.Claude != "" && !strings.HasPrefix(o.Claude, "/") {
 			return "", fmt.Errorf("Claude は絶対パスで指定する: %q", o.Claude)
 		}
-	case JobXSync:
+	case JobXSync, JobXRescan:
 	default:
 		return "", fmt.Errorf("知らない仕事: %q", o.Job)
 	}
@@ -83,6 +92,10 @@ func Plist(o Options) (string, error) {
 	if o.Job == JobXSync {
 		label = XSyncLabel
 		args = []string{"x", "sync"}
+	}
+	if o.Job == JobXRescan {
+		label = XRescanLabel
+		args = []string{"x", "rescan"}
 	}
 	if o.Job == JobSummarize {
 		label = SummarizeLabel
@@ -137,6 +150,9 @@ func Plist(o Options) (string, error) {
 		}
 		sb.WriteString("  </array>\n")
 		schedule = sb.String()
+	}
+	if o.Job == JobXRescan {
+		schedule = fmt.Sprintf("  <key>StartCalendarInterval</key>\n  <dict>\n    <key>Hour</key>\n    <integer>%d</integer>\n    <key>Minute</key>\n    <integer>20</integer>\n  </dict>\n", XRescanHour)
 	}
 	var argXML strings.Builder
 	argXML.WriteString("    <string>" + esc(o.Binary) + "</string>\n")

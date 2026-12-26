@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,7 +28,8 @@ func New() *Doc {
 	return &Doc{Meta: &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}}
 }
 
-var errNoFrontmatter = errors.New("frontmatter が無い")
+// ErrNoFrontmatter: the file does not begin with a frontmatter (it is not an item).
+var ErrNoFrontmatter = errors.New("frontmatter が無い")
 
 // Parse splits data into frontmatter and body.
 func Parse(data []byte) (*Doc, error) {
@@ -38,7 +40,7 @@ func Parse(data []byte) (*Doc, error) {
 	if !ok {
 		rest, ok = bytes.CutPrefix(data, []byte("---\r\n"))
 		if !ok {
-			return nil, errNoFrontmatter
+			return nil, ErrNoFrontmatter
 		}
 	}
 	var front, body []byte
@@ -80,8 +82,17 @@ func ReadHead(path string) (*Doc, error) {
 	defer f.Close()
 	r := bufio.NewReaderSize(f, 64*1024)
 	first, err := r.ReadString('\n')
-	if err != nil || strings.TrimRight(first, "\r\n") != "---" {
-		return nil, errNoFrontmatter
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err // it could not be read: that is not "it is not an item"
+	}
+	if first == "" {
+		return nil, errors.New("空のファイル(まだ iCloud から落ちていないかもしれない)")
+	}
+	if strings.TrimRight(first, "\r\n") != "---" {
+		return nil, ErrNoFrontmatter
+	}
+	if err != nil { // "---" and then the end: cut short
+		return nil, errors.New("frontmatter が閉じていない")
 	}
 	var buf bytes.Buffer
 	for {

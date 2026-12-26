@@ -43,6 +43,12 @@ type Store interface {
 	Name() string
 }
 
+// Purger is a Store that can also delete the tokens of every account at once (the end of the contract:
+// the account is not known when the state of the sync cannot be read).
+type Purger interface {
+	DeleteAll() error
+}
+
 var accountForm = regexp.MustCompile(`^[0-9]{1,20}$`)
 
 func checkAccount(a string) error {
@@ -122,6 +128,27 @@ func (s *FileStore) Delete(a string) error {
 		return err
 	}
 	return nil
+}
+
+// DeleteAll removes the records of every account in Dir.
+func (s *FileStore) DeleteAll() error {
+	files, err := filepath.Glob(filepath.Join(s.Dir, "x-token-*.json"))
+	if err != nil {
+		return err
+	}
+	// what a Save that was cut short left behind holds a token too
+	left, err := filepath.Glob(filepath.Join(s.Dir, ".x-token-*"))
+	if err != nil {
+		return err
+	}
+	files = append(files, left...)
+	var errs []error
+	for _, f := range files {
+		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // ---- keychain ----
@@ -247,6 +274,25 @@ func (s *KeychainStore) Delete(a string) error {
 		return fmt.Errorf("キーチェーンから消せない(security が %d で終わった)", code)
 	}
 	return nil
+}
+
+// DeleteAll removes every item of the service: `security` deletes one match at a time, so it is asked
+// again until it says there is none.
+func (s *KeychainStore) DeleteAll() error {
+	for i := 0; i < 100; i++ {
+		_, code, err := s.run("", "delete-generic-password", "-s", Service)
+		if err != nil {
+			return err
+		}
+		switch code {
+		case 0:
+		case notFound:
+			return nil
+		default:
+			return fmt.Errorf("キーチェーンから消せない(security が %d で終わった)", code)
+		}
+	}
+	return errors.New("キーチェーンのトークンが多すぎて消し切れない")
 }
 
 // Open picks the store: the keychain on macOS, a file elsewhere. TERRIER_X_TOKEN_STORE=file or

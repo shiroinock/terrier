@@ -33,10 +33,12 @@ const usage = `terrier — 資料の置き場の CLI
   terrier summarize [ID] [--root DIR] [--limit N] [--dry-run]   X の投稿の要約の下書きを claude で作る(1 回 10 件まで。--limit で変えられる)
   terrier x login [--port N]                    X にログインする(TERRIER_X_CLIENT_ID に X のアプリの Client ID を入れて流す)
   terrier x sync [--dry-run] [--backfill-only]  X のブックマークを資料にする(予算の範囲で)
+  terrier x rescan [--dry-run] [--force] [--max-gone N] 月 1 回の見回り(X で消えた投稿の中身を消す。多すぎるときは止める)
+  terrier x purge <投稿の id> | --all [--dry-run] [--yes] X から取った中身を消す(求められたとき / 契約を終えるとき)
   terrier x status | logout                     接続と今日の resource を見る / トークンを無効にして消す
   terrier check [--root DIR]                    衝突コピー・壊れた frontmatter・iCloud から落ちていないものを数える
   terrier inbox add URL [--note TEXT] [--title T] [--collection C]... [--tag T]... [--root DIR]
-  terrier launchd plist --bin PATH --log FILE [--root DIR] [--path PATH] [--job ingest|summarize|x-sync] [--state-home DIR] [--cache-home DIR] [--token-store file|keychain] [--claude PATH]   launchd の plist を出す(読み込みはしない)
+  terrier launchd plist --bin PATH --log FILE [--root DIR] [--path PATH] [--job ingest|summarize|x-sync|x-rescan] [--state-home DIR] [--cache-home DIR] [--token-store file|keychain] [--claude PATH]   launchd の plist を出す(読み込みはしない)
   terrier nou import --db FILE [--attachments DIR] [--root DIR] [--dry-run]
   terrier nou attachments-script --db FILE --bucket NAME [--out DIR]
 
@@ -429,7 +431,7 @@ func runLaunchd(args []string) error {
 	bin := fs.String("bin", "", "terrier の絶対パス")
 	logf := fs.String("log", "", "ログのファイル(iCloud の外。例 ~/Library/Logs/terrier/ingest.log を絶対パスで)")
 	path := fs.String("path", "", "agent の PATH(yt-dlp のある場所)")
-	job := fs.String("job", "ingest", "ingest・summarize(毎時 40 分に要約の下書きを作る)・x-sync(6 時間ごとに X のブックマークを取る)")
+	job := fs.String("job", "ingest", "ingest・summarize(毎時 40 分に要約の下書きを作る)・x-sync(6 時間ごとに X のブックマークを取る)・x-rescan(毎日 5:20 に起動し、前から 4 週間たっているときだけ見回る)")
 	stateHome := fs.String("state-home", absEnv("XDG_STATE_HOME"), "agent の XDG_STATE_HOME(既定は今の環境変数。ログインと状態の置き場を手で流すときと揃える)")
 	cacheHome := fs.String("cache-home", absEnv("XDG_CACHE_HOME"), "agent の XDG_CACHE_HOME(既定は今の環境変数。ロックの置き場を手で流すときと揃える)")
 	tokenStore := fs.String("token-store", os.Getenv("TERRIER_X_TOKEN_STORE"), "agent の TERRIER_X_TOKEN_STORE(file か keychain。既定は今の環境変数。手で login したときの置き場と揃える)")
@@ -443,7 +445,7 @@ func runLaunchd(args []string) error {
 	// The token store only matters to the X job: a shell value is not copied into the other jobs' plists.
 	given := false
 	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "token-store" })
-	if *job != launchd.JobXSync && !given {
+	if *job != launchd.JobXSync && *job != launchd.JobXRescan && !given {
 		*tokenStore = ""
 	}
 	r, err := config.Root(*root)
