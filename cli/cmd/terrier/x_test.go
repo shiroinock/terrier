@@ -182,6 +182,9 @@ func TestXRescanAndPurgeCommands(t *testing.T) {
 		{"x", "purge", post, "--all", "--root", root},
 		{"x", "purge", "--all", "--root", root},
 		{"x", "purge", "abc", "--root", root},
+		{"x", "purge", "--list", "--all", "--root", root},
+		{"x", "purge", "--list", post, "--root", root},
+		{"x", "purge", "--list", "--dry-run", "--root", root},
 		{"x", "rescan", "--max-gone", "-1", "--root", root},
 	} {
 		if err := run(args); err == nil {
@@ -198,6 +201,26 @@ func TestXRescanAndPurgeCommands(t *testing.T) {
 	}
 	if after, _ := os.ReadFile(files[0]); string(after) != string(before) {
 		t.Fatal("--dry-run で資料が変わった")
+	}
+	// the list of what a rescan only marked: it reads files of this Mac and changes nothing
+	if err := run([]string{"x", "purge", "--list", "--root", root}); err != nil {
+		t.Fatalf("--list (印なし): %v", err)
+	}
+	marked := strings.Replace(string(before), "state: active", "state: unreadable", 1)
+	if marked == string(before) {
+		t.Fatal("資料に x.state が無い")
+	}
+	if err := os.WriteFile(files[0], []byte(marked), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"x", "purge", "--list", "--root", root}); err != nil {
+		t.Fatalf("--list: %v", err)
+	}
+	if got, _ := os.ReadFile(files[0]); string(got) != marked {
+		t.Fatal("--list が資料を変えた")
+	}
+	if err := os.WriteFile(files[0], before, 0o644); err != nil {
+		t.Fatal(err)
 	}
 	if err := run([]string{"x", "rescan", "--root", root}); err != nil {
 		t.Fatalf("rescan: %v", err)

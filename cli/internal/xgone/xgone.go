@@ -30,7 +30,7 @@ import (
 type Mode int
 
 const (
-	// Unavailable: X says the post is gone or not readable. The text and the picture go, and a draft of
+	// Unavailable: X says the post is not found (deleted). The text and the picture go, and a draft of
 	// a summary with them. A summary the person edited stays (marked as written about a post that is
 	// not readable any more).
 	Unavailable Mode = iota
@@ -369,7 +369,13 @@ type Item struct {
 	State, Source    string
 	Bookmarked       bool      // x.bookmarked has a time: the post was seen as a bookmark by the sync
 	Created          time.Time // when the item was made (zero when the head does not say)
+	Title, URL       string
+	Checked          string // x.checked: when the post was last looked at
 }
+
+// StateUnreadable is x.state of an item whose post X would not let the reader see ("Authorization Error": it is
+// protected, or its owner is suspended). Nothing of it is taken away: the mark only says so. A person may purge it.
+const StateUnreadable = "unreadable"
 
 // Scan reads the head of every item file (items/) and returns the ones with an x block. unreadable
 // counts the files that could not be read: an iCloud file that is not downloaded yet (a ".….md.icloud"
@@ -418,7 +424,8 @@ func scanDir(base string) (items []Item, unreadable int, err error) {
 		}
 		created, _ := time.Parse(time.RFC3339, d.String("created"))
 		items = append(items, Item{ID: d.String("id"), PostID: d.Nested("x", "id"), Path: p, State: d.Nested("x", "state"),
-			Source: d.Nested("x", "source"), Bookmarked: d.Nested("x", "bookmarked") != "", Created: created})
+			Source: d.Nested("x", "source"), Bookmarked: d.Nested("x", "bookmarked") != "", Created: created,
+			Title: d.String("title"), URL: d.String("url"), Checked: d.Nested("x", "checked")})
 		return nil
 	})
 	return items, unreadable, err

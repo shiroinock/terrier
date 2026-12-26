@@ -148,7 +148,7 @@ func runXSync(args []string) error {
 }
 
 // runXRescan is the monthly look at whether the posts are still on X. It takes the content of a post
-// away only when X says the post is not found or not readable, and not at all when many are gone at once.
+// away only when X says the post is not found (a post that is only not readable gets a mark), and not at all when many are gone at once.
 func runXRescan(args []string) error {
 	fs := flag.NewFlagSet("x rescan", flag.ContinueOnError)
 	root := fs.String("root", "", "置き場")
@@ -189,11 +189,14 @@ func runXRescan(args []string) error {
 	for _, l := range res.Plan {
 		fmt.Println(l)
 	}
-	fmt.Printf("見回り: ブックマーク %d ページ・聞いた投稿 %d 件(在る %d・無い %d)・消した %d・印を付けた %d", res.Pages, res.Looked, res.Exists, res.Gone, res.Removed, res.Marked)
+	fmt.Printf("見回り: ブックマーク %d ページ・聞いた投稿 %d 件(在る %d・見つからない %d・読めない %d)・消した %d・「読めない」の印 %d・印を付けた %d", res.Pages, res.Looked, res.Exists, res.Gone, res.Unreadable, res.Removed, res.Flagged, res.Marked)
 	if res.Failed > 0 {
 		fmt.Printf("・書けなかった %d", res.Failed)
 	}
 	fmt.Println()
+	if res.FlaggedTotal > 0 {
+		fmt.Printf("「読めない」の印が付いた資料: %d 件(本文は残してある。terrier x purge --list で一覧を見て、消すものを 1 件ずつ選ぶ)\n", res.FlaggedTotal)
+	}
 	switch {
 	case res.Held && res.StaleHeld:
 		fmt.Println("止めた見回りの答えが古くなった。何も消さない。--force で最初から聞き直す")
@@ -230,12 +233,19 @@ func runXPurge(args []string) error {
 	all := fs.Bool("all", false, "X から取ったものを全部消す(契約を終えるとき)。件数を見せて確かめる")
 	yes := fs.Bool("yes", false, "--all の確かめを省く(端末でなければ、これが要る)")
 	dry := fs.Bool("dry-run", false, "何も消さずに、消える資料と中身の一覧を出す")
+	list := fs.Bool("list", false, "見回りで「読めない」の印が付いた資料の一覧を出す(何も消さない。消すなら、選んだ投稿の id を terrier x purge <id> に渡す)")
 	pos, err := parseN(fs, args, 0, 1)
 	if err != nil {
 		return err
 	}
+	if *list {
+		if *all || *yes || *dry || len(pos) > 0 {
+			return errors.New("--list は単独で使う(terrier x purge --list)")
+		}
+		return runXUnreadableList(*root)
+	}
 	if *all == (len(pos) == 1) {
-		return errors.New("使い方: terrier x purge <投稿の id> [--dry-run] | terrier x purge --all [--dry-run | --yes]")
+		return errors.New("使い方: terrier x purge <投稿の id> [--dry-run] | terrier x purge --all [--dry-run | --yes] | terrier x purge --list")
 	}
 	r, err := config.Root(*root)
 	if err != nil {
@@ -318,6 +328,31 @@ func runXPurge(args []string) error {
 		return errors.New("書けなかった資料がある(上を見て、もう一度流す)")
 	case res.Unreadable > 0:
 		fmt.Println("読めないファイルの中に、この投稿の資料が残っているかもしれない。読めるようにして(iCloud から落とす・壊れた資料を直す)、もう一度流す")
+	}
+	return nil
+}
+
+// runXUnreadableList says which items the rescan marked "unreadable". It takes nothing away and never talks to X.
+func runXUnreadableList(rootFlag string) error {
+	r, err := config.Root(rootFlag)
+	if err != nil {
+		return err
+	}
+	list, bad, err := xsync.ListUnreadable(r)
+	if err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		fmt.Println("「読めない」の印が付いた資料は無い")
+	}
+	for _, it := range list {
+		fmt.Printf("投稿 %s: 資料 %s: %s(%s に X が読めないと答えた) %s\n", it.PostID, it.ItemID, it.Title, it.Checked, it.URL)
+	}
+	if len(list) > 0 {
+		fmt.Printf("%d 件。本文・画像・メモは残っている。消すものを選んで terrier x purge <投稿の id> を流す(--dry-run で先に見られる)。また読めるようになれば、次の見回りが印を外す\n", len(list))
+	}
+	if bad > 0 {
+		fmt.Fprintf(os.Stderr, "警告: 読めないファイルが %d 件ある(iCloud から落ちていない・壊れた frontmatter)。その中の資料は一覧に出ない\n", bad)
 	}
 	return nil
 }

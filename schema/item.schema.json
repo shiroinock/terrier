@@ -63,7 +63,7 @@
         "reply_to": { "type": ["string", "null"] },
         "bookmarked": { "$ref": "#/$defs/timestampOrNull" },
         "source": { "enum": ["api", "oembed", "share"] },
-        "state": { "enum": ["active", "removed", "unavailable"] },
+        "state": { "enum": ["active", "removed", "unreadable", "unavailable"] },
         "checked": { "$ref": "#/$defs/timestampOrNull" }
       }
     },

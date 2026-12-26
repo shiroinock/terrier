@@ -361,6 +361,18 @@ final class SchemaExampleTests: XCTestCase {
         XCTAssertNil(f.nested("x", "reply_to"))
     }
 
+    func testXPostUnreadableExampleReads() throws {
+        let text = try example("x-post-unreadable.md")
+        var f = try XCTUnwrap(MarkdownFile(parsing: text))
+        XCTAssertEqual(f.render(), text, "読んで書き戻しても 1 バイトも変わらない")
+        XCTAssertEqual(f.nested("x", "state"), "unreadable", "X が読めないと答えた投稿は印だけで、本文は残る")
+        XCTAssertEqual(f.nested("x", "id"), "1869000000000000002")
+        f.setList("tags", ["あとで"])
+        let out = f.render()
+        XCTAssertTrue(out.contains("  state: unreadable\n"), "x.state は触らない")
+        XCTAssertTrue(out.contains("投稿の全文。"), "本文は触らない")
+    }
+
     func testEditingAnXPostKeepsTheXBlock() throws {
         var f = try XCTUnwrap(MarkdownFile(parsing: try example("x-post.md")))
         f.setList("tags", ["推論"])

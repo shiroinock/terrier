@@ -43,6 +43,37 @@ type PurgeResult struct {
 	Done       bool     // nothing was left undone
 }
 
+// UnreadableItem is an item whose post X said it may not be read (it is protected, or its owner is suspended).
+// The rescan only marked it; nothing was taken out.
+type UnreadableItem struct {
+	ItemID, PostID, Title, URL string
+	Checked                    string // when X said so
+}
+
+// ListUnreadable lists the items that carry the mark "unreadable", oldest mark first. It reads files of this Mac
+// only. unreadable counts the files that could not be read (an item may be among them).
+func ListUnreadable(root string) (list []UnreadableItem, unreadable int, err error) {
+	if st, serr := os.Stat(root); serr != nil || !st.IsDir() {
+		return nil, 0, fmt.Errorf("置き場 %s が開けない(iCloud がまだ無い・パスの打ち間違い?)", root)
+	}
+	items, unreadable, err := xgone.Scan(root)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, it := range items {
+		if it.State == xgone.StateUnreadable {
+			list = append(list, UnreadableItem{ItemID: it.ID, PostID: it.PostID, Title: it.Title, URL: it.URL, Checked: it.Checked})
+		}
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].Checked != list[j].Checked {
+			return list[i].Checked < list[j].Checked
+		}
+		return list[i].ItemID < list[j].ItemID
+	})
+	return list, unreadable, nil
+}
+
 var postIDForm = regexp.MustCompile(`^[0-9]{1,20}$`)
 
 // Purge takes the content of X out of the items of one post (the id), or of all posts. What was typed

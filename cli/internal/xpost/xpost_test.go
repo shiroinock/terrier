@@ -219,21 +219,32 @@ func TestVerdictsSaysGoneOnlyWhenXSaysSoPlainly(t *testing.T) {
 	}
 	v := Verdicts(r, ids)
 	want := map[string]Verdict{
-		"1":  Exists,  // in data
-		"2":  Gone,    // not found
-		"3":  Gone,    // not readable
-		"4":  Unknown, // another reason (forbidden)
-		"5":  Unknown, // not mentioned at all
-		"6":  Exists,  // in data AND in errors: not plain, nothing is taken away
-		"7":  Unknown, // an error about a user, not a post
-		"8":  Unknown, // the title and the type disagree
-		"9":  Gone,    // not readable, with the parameter "id" that X sends for it
-		"10": Unknown, // another parameter
+		"1":  Exists,     // in data
+		"2":  Gone,       // not found
+		"3":  Unreadable, // not readable
+		"4":  Unknown,    // another reason (forbidden)
+		"5":  Unknown,    // not mentioned at all
+		"6":  Exists,     // in data AND in errors: not plain, nothing is taken away
+		"7":  Unknown,    // an error about a user, not a post
+		"8":  Unknown,    // the title and the type disagree
+		"9":  Unreadable, // not readable, with the parameter "id" that X sends for it
+		"10": Unknown,    // another parameter
 	}
 	for id, w := range want {
 		if v[id] != w {
 			t.Errorf("%s: %v のはずが %v", id, w, v[id])
 		}
+	}
+}
+
+func TestVerdictsKeepsNotFoundAndNotReadableApart(t *testing.T) {
+	nf := `"title":"Not Found Error","resource_type":"tweet","parameter":"ids","type":"https://api.twitter.com/2/problems/resource-not-found"`
+	au := `"title":"Authorization Error","resource_type":"tweet","parameter":"ids","type":"https://api.twitter.com/2/problems/not-authorized-for-resource"`
+	r, _ := Parse([]byte(`{"errors":[{"value":"1","resource_id":"1",` + nf + `},{"value":"2","resource_id":"2",` + au + `},
+	 {"value":"3","resource_id":"3",` + nf + `},{"value":"3","resource_id":"3",` + au + `}]}`))
+	v := Verdicts(r, []string{"1", "2", "3"})
+	if v["1"] != Gone || v["2"] != Unreadable || v["3"] != Unknown { // named as both: not plain, nothing is done
+		t.Errorf("%v", v)
 	}
 }
 

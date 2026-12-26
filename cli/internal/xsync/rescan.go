@@ -19,8 +19,10 @@ import (
 
 // The monthly rescan looks at whether the posts it took in are still on X. It is slow on purpose: it
 // has a budget of its own per day, remembers where it is, and goes on the next day. It takes anything
-// away only at the end, only for posts that X named as not found or not readable, and not at all when
-// that is a lot of posts at once.
+// away only at the end, only for posts that X named as not found, and not at all when that is a lot
+// of posts at once. A post that X names as not readable (protected, or its owner is suspended) loses
+// nothing: it gets a mark (x.state: unreadable), a person looks at the list and purges what they choose,
+// and the mark goes when the post can be read again. Marks do not count towards the limit.
 const (
 	rescanEvery = 28 * 24 * time.Hour // a rescan is started at most this often
 	// a post asked about by id is not the user's own, and X counts it five times what one of the user's own costs
@@ -58,12 +60,13 @@ type RescanState struct {
 	LookupFrom string   `json:"lookup_from,omitempty"` // when the list of posts to ask about was made
 	Phase      string   `json:"phase"`
 	WalkToken  string   `json:"walk_token,omitempty"`
-	Seen       []string `json:"seen,omitempty"`     // posts met while reading the bookmarks
-	Cands      []string `json:"cands,omitempty"`    // posts that were not met: they are asked for
-	Cursor     int      `json:"cursor,omitempty"`   // how many of Cands are answered
-	Exists     []string `json:"exists,omitempty"`   // answered: still on X
-	Gone       []string `json:"gone,omitempty"`     // answered: not found or not readable
-	Eligible   int      `json:"eligible,omitempty"` // items that were looked at (what the limit is a share of)
+	Seen       []string `json:"seen,omitempty"`       // posts met while reading the bookmarks
+	Cands      []string `json:"cands,omitempty"`      // posts that were not met: they are asked for
+	Cursor     int      `json:"cursor,omitempty"`     // how many of Cands are answered
+	Exists     []string `json:"exists,omitempty"`     // answered: still on X
+	Gone       []string `json:"gone,omitempty"`       // answered: not found
+	Unreadable []string `json:"unreadable,omitempty"` // answered: not readable (protected, suspended): marked, not removed
+	Eligible   int      `json:"eligible,omitempty"`   // items that were looked at (what the limit is a share of)
 }
 
 // RescanOptions of Rescan.
@@ -78,8 +81,10 @@ type RescanResult struct {
 	Locked, Disabled, NotDue bool
 	Phase                    string // where it stands at the end ("" when it is done or was not started)
 	Pages, Looked            int
-	Exists, Gone             int
+	Exists, Gone, Unreadable int // answered: still on X, not found, not readable
 	Marked                   int // posts whose x.state was set ("removed" or "active")
+	Flagged                  int // posts that got the mark "unreadable" (nothing of them was taken away)
+	FlaggedTotal             int // posts that carry the mark when the run is over (or would, in a dry run)
 	Removed                  int // items whose content of X was taken away (the copies in conflicts/ among them)
 	Copies                   int // of those, copies in conflicts/
 	Failed                   int // items that could not be written this time (they are tried at the next run)
@@ -257,7 +262,7 @@ func Rescan(ctx context.Context, ro RescanOptions) (*RescanResult, error) {
 		}
 	}
 	telemetry.Logger().InfoContext(ctx, "x rescan finished", "pages", res.Pages, "looked", res.Looked, "exists", res.Exists, "gone", res.Gone,
-		"marked", res.Marked, "removed", res.Removed, "held", res.Held, "stopped", res.Stopped)
+		"marked", res.Marked, "flagged", res.Flagged, "unreadable", res.Unreadable, "removed", res.Removed, "held", res.Held, "stopped", res.Stopped)
 	return res, nil
 }
 
@@ -395,7 +400,7 @@ func (r *rescanner) startLookup() error {
 	cand := map[string]bool{}
 	r.rs.Eligible = 0
 	for _, it := range items {
-		if it.PostID == "" || (it.State != "" && it.State != "active" && it.State != "removed") {
+		if it.PostID == "" || (it.State != "" && it.State != "active" && it.State != "removed" && it.State != xgone.StateUnreadable) {
 			continue
 		}
 		if !validPostID(it.PostID) {
@@ -412,7 +417,7 @@ func (r *rescanner) startLookup() error {
 		r.rs.Cands = append(r.rs.Cands, id)
 	}
 	sort.Strings(r.rs.Cands)
-	r.rs.Cursor, r.rs.Exists, r.rs.Gone = 0, nil, nil
+	r.rs.Cursor, r.rs.Exists, r.rs.Gone, r.rs.Unreadable = 0, nil, nil, nil
 	r.rs.LookupAt = stamp(r.o.now())
 	r.rs.LookupFrom = r.rs.LookupAt
 	r.rs.Phase = phaseLookup
@@ -452,6 +457,8 @@ func (r *rescanner) lookup(ctx context.Context) error {
 				rs.Exists = append(rs.Exists, id)
 			case xpost.Gone:
 				rs.Gone = append(rs.Gone, id)
+			case xpost.Unreadable:
+				rs.Unreadable = append(rs.Unreadable, id)
 			}
 		}
 		rs.Cursor += n
@@ -483,7 +490,7 @@ func (r *rescanner) limit() int {
 // finish does what the rescan learned (or says what it would do, or why it holds it back).
 func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 	o, rs, res := &r.o.Options, r.rs, r.res
-	res.Exists, res.Gone = len(rs.Exists), len(rs.Gone)
+	res.Exists, res.Gone, res.Unreadable = len(rs.Exists), len(rs.Gone), len(rs.Unreadable)
 	if at, perr := time.Parse(time.RFC3339, rs.LookupAt); rs.Phase == phaseHeld && (perr != nil || now.Sub(at) > rescanStale) {
 		res.Held, res.HeldAgain, res.StaleHeld = true, true, true
 		res.Limit = r.limit()
@@ -498,7 +505,7 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 		res.warn(fmt.Sprintf("読めないファイルが %d 件ある。その中の X の資料は見回れない", unreadable))
 	}
 	started, _ := time.Parse(time.RFC3339, rs.Started)
-	seen, exists, gone := set(rs.Seen), set(rs.Exists), set(rs.Gone)
+	seen, exists, gone, notReadable := set(rs.Seen), set(rs.Exists), set(rs.Gone), set(rs.Unreadable)
 	// "not a bookmark any more" is said only when the walk can be trusted to have reached them all: X may answer with an empty
 	// list, and it gives only the newest bookmarks (a few hundred), so a long list is cut short and what is beyond is not "removed"
 	trust := len(rs.Seen) > 0 && len(rs.Seen) < bookmarkReach
@@ -509,7 +516,7 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 	}
 	type act struct {
 		it      xgone.Item
-		kind    string // "gone", "removed", "active"
+		kind    string // "gone", "unreadable", "readable", "removed", "active"
 		effects xgone.Effects
 	}
 	var acts []act
@@ -519,14 +526,31 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 			st = "active"
 		}
 		switch {
-		case gone[it.PostID] && (st == "active" || st == "removed"):
+		case gone[it.PostID] && (st == "active" || st == "removed" || st == xgone.StateUnreadable):
+			// not found: this is the one answer that takes anything away (an item that was only marked unreadable goes too)
 			acts = append(acts, act{it: it, kind: "gone"})
+		case notReadable[it.PostID] && (st == "active" || st == "removed"):
+			// not readable: nothing is taken away, the item only says so
+			acts = append(acts, act{it: it, kind: "unreadable"})
+		case st == xgone.StateUnreadable && (seen[it.PostID] || exists[it.PostID]):
+			acts = append(acts, act{it: it, kind: "readable"}) // it can be read again: the mark goes
 		case st == "removed" && seen[it.PostID]:
 			acts = append(acts, act{it: it, kind: "active"})
 		case st == "active" && trust && exists[it.PostID] && (it.Bookmarked || it.Source == "api") && !it.Created.IsZero() && it.Created.Before(started):
 			// an item made after the rescan began (the sync goes on meanwhile) was not among the bookmarks read at its start:
 			// that says nothing about it
 			acts = append(acts, act{it: it, kind: "removed"})
+		}
+	}
+	for _, it := range items { // how many items carry the mark when this is over
+		marked := it.State == xgone.StateUnreadable
+		for _, a := range acts {
+			if a.it.Path == it.Path {
+				marked = a.kind == "unreadable" || (marked && a.kind != "gone" && a.kind != "readable")
+			}
+		}
+		if marked {
+			res.FlaggedTotal++
 		}
 	}
 	// the other versions of an item that could not be merged (conflicts/) hold the same text
@@ -562,9 +586,9 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 			rs.Phase = phaseHeld
 		}
 		if o.DryRun {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("X が「無い・読めない」と答えた投稿が %d 件あり、一度に消してよい数(%d 件)を超えている。このまま流すと何も消さずに止まる。対象を見て、よければ --max-gone %d を付けて流す", nGone, res.Limit, nGone))
+			res.Warnings = append(res.Warnings, fmt.Sprintf("X が「見つからない」(消された)と答えた投稿が %d 件あり、一度に消してよい数(%d 件)を超えている。このまま流すと何も消さずに止まる。対象を見て、よければ --max-gone %d を付けて流す", nGone, res.Limit, nGone))
 		} else {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("X が「無い・読めない」と答えた投稿が %d 件あり、一度に消してよい数(%d 件)を超えたので、何も消さずに止めた。terrier x rescan --dry-run で対象を見て、よければ --max-gone %d を付けて流し直す", nGone, res.Limit, nGone))
+			res.Warnings = append(res.Warnings, fmt.Sprintf("X が「見つからない」(消された)と答えた投稿が %d 件あり、一度に消してよい数(%d 件)を超えたので、何も消さずに止めた。terrier x rescan --dry-run で対象を見て、よければ --max-gone %d を付けて流し直す", nGone, res.Limit, nGone))
 		}
 		if !o.DryRun && !wasHeld && o.Notify != nil {
 			o.Notify("X の見回りで、消えた投稿が多すぎたので何も消さずに止めた。terrier x rescan --dry-run で確かめてください")
@@ -576,6 +600,10 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 			case "gone":
 				a.effects = describeEffects(a.it.Path)
 				res.Plan = append(res.Plan, fmt.Sprintf("消す: 資料 %s(投稿 %s): %s", a.it.ID, a.it.PostID, a.effects))
+			case "unreadable":
+				res.Plan = append(res.Plan, fmt.Sprintf("読めない印: 資料 %s(投稿 %s): X が「読めない」(Authorization Error)と答えた。本文・画像・メモはそのまま残し、x.state: unreadable の印だけ付ける(消すなら terrier x purge %s)", a.it.ID, a.it.PostID, a.it.PostID))
+			case "readable":
+				res.Plan = append(res.Plan, fmt.Sprintf("印を外す: 資料 %s(投稿 %s): また読める(x.state: active)", a.it.ID, a.it.PostID))
 			case "removed":
 				res.Plan = append(res.Plan, fmt.Sprintf("印だけ: 資料 %s(投稿 %s): ブックマークから外れている(x.state: removed)。本文はそのまま", a.it.ID, a.it.PostID))
 			case "active":
@@ -597,10 +625,20 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 		switch a.kind {
 		case "gone":
 			var rr xgone.Result
-			rr, werr = xgone.ApplyFile(a.it.Path, a.it.PostID, xgone.Unavailable, now, "active", "removed")
+			rr, werr = xgone.ApplyFile(a.it.Path, a.it.PostID, xgone.Unavailable, now, "active", "removed", xgone.StateUnreadable)
 			changed = rr.Changed
 			if changed {
 				res.Removed++
+			}
+		case "unreadable":
+			changed, werr = xgone.Mark(a.it.Path, a.it.PostID, []string{"active", "removed"}, xgone.StateUnreadable, now)
+			if changed {
+				res.Flagged++
+			}
+		case "readable":
+			changed, werr = xgone.Mark(a.it.Path, a.it.PostID, []string{xgone.StateUnreadable}, "active", now)
+			if changed {
+				res.Marked++
 			}
 		case "removed":
 			changed, werr = xgone.Mark(a.it.Path, a.it.PostID, []string{"active"}, "removed", now)
@@ -634,7 +672,7 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 			res.Copies++
 		}
 	}
-	if res.Removed+res.Marked > 0 {
+	if res.Removed+res.Marked+res.Flagged > 0 {
 		if _, ierr := index.Build(index.Options{Root: o.Root, StateDir: o.StateDir}); ierr != nil {
 			o.logf("索引を作れない: %v", ierr)
 			r.st.IndexPending = true
