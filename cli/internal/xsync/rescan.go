@@ -556,6 +556,26 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 			goneCopies = append(goneCopies, c)
 		}
 	}
+	// the copies carry the mark too: when a person takes the copy's version, the mark is not lost with the other one
+	type copyMark struct {
+		c    xgone.Item
+		to   string
+		from []string
+	}
+	var copyMarks []copyMark
+	for _, c := range copies {
+		st := c.State
+		if st == "" {
+			st = "active"
+		}
+		switch {
+		case gone[c.PostID]:
+		case notReadable[c.PostID] && (st == "active" || st == "removed"):
+			copyMarks = append(copyMarks, copyMark{c, xgone.StateUnreadable, []string{"active", "removed"}})
+		case st == xgone.StateUnreadable && (seen[c.PostID] || exists[c.PostID]):
+			copyMarks = append(copyMarks, copyMark{c, "active", []string{xgone.StateUnreadable}})
+		}
+	}
 	goneHere := map[string]bool{} // the posts that would go, the copies in conflicts/ among them
 	for _, a := range acts {
 		if a.kind == "gone" {
@@ -608,6 +628,14 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 			case "active":
 				res.Plan = append(res.Plan, fmt.Sprintf("印だけ: 資料 %s(投稿 %s): またブックマークされている(x.state: active)", a.it.ID, a.it.PostID))
 			}
+		}
+		for _, m := range copyMarks {
+			rel, _ := filepath.Rel(o.Root, m.c.Path)
+			what := "読めない印"
+			if m.to == "active" {
+				what = "印を外す"
+			}
+			res.Plan = append(res.Plan, fmt.Sprintf("%s: 衝突コピー %s(投稿 %s): x.state: %s の印だけ。本文はそのまま", what, filepath.ToSlash(rel), m.c.PostID, m.to))
 		}
 		for _, c := range goneCopies {
 			rel, _ := filepath.Rel(o.Root, c.Path)
@@ -669,6 +697,12 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 		case rr.Changed:
 			res.Removed++
 			res.Copies++
+		}
+	}
+	for _, m := range copyMarks {
+		if _, werr := xgone.Mark(m.c.Path, m.c.PostID, m.from, m.to, now); werr != nil {
+			res.Failed++
+			o.logf("衝突コピー %s に印を付けられなかった(次の見回りでやり直す): %v", m.c.ID, werr)
 		}
 	}
 	if res.Removed+res.Marked+res.Flagged > 0 {

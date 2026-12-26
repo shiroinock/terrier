@@ -1,6 +1,8 @@
 package xsync
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -234,5 +236,33 @@ func TestAHeldRescanDoesNotGoOnBecauseThePersonPurgedOneOfThePosts(t *testing.T)
 	res = f.rescan(func(ro *RescanOptions) { ro.MaxGone = 3 })
 	if res.Held || res.Removed != 3 || res.Flagged != 1 {
 		t.Fatalf("--max-gone を付けても進まない: %+v", res)
+	}
+}
+
+// The copies in conflicts/ carry the mark too, so that it is not lost when a person takes the copy's version.
+func TestTheConflictCopyOfAPostThatIsNotReadableGetsTheMarkAndLosesItWithTheOriginal(t *testing.T) {
+	f := rescanFixture(t, 5)
+	f.dropFromBookmarks(2)
+	f.x.gone[postID(2)] = "Authorization Error"
+	main := f.itemOf(2)
+	b, _ := os.ReadFile(main.Path)
+	dir := filepath.Join(f.root, "conflicts")
+	_ = os.MkdirAll(dir, 0o755)
+	cp := filepath.Join(dir, "copy-"+filepath.Base(main.Path))
+	if err := os.WriteFile(cp, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res := f.rescan(nil); res.Flagged != 1 {
+		t.Fatalf("%+v", res)
+	}
+	got, _ := os.ReadFile(cp)
+	if !strings.Contains(string(got), "state: unreadable") || !strings.Contains(string(got), "作り物の投稿 2") {
+		t.Errorf("コピーに印が無い・本文が変わった:\n%s", got)
+	}
+	f.now = f.now.Add(40 * 24 * time.Hour)
+	delete(f.x.gone, postID(2))
+	f.rescan(nil)
+	if got, _ = os.ReadFile(cp); strings.Contains(string(got), "state: unreadable") {
+		t.Errorf("コピーの印が外れていない:\n%s", got)
 	}
 }
