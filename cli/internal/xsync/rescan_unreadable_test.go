@@ -291,3 +291,25 @@ func TestACopyThatComesAfterTheItemWasClearedIsStillTakenOut(t *testing.T) {
 		t.Errorf("あとから来たコピーの本文が残っている:\n%s", got)
 	}
 }
+
+func TestADryRunOfAHeldRescanSaysThatTheRealRunStaysHeldWithoutMaxGone(t *testing.T) {
+	f := rescanFixture(t, 8)
+	f.dropFromBookmarks(1, 2, 3, 4)
+	for n := 1; n <= 4; n++ {
+		f.x.gone[postID(n)] = "Not Found Error"
+	}
+	if res := f.rescan(nil); !res.Held {
+		t.Fatalf("%+v", res)
+	}
+	if r, err := f.purge(func(po *PurgeOptions) { po.PostID = postID(1) }); err != nil || !r.Done {
+		t.Fatal(err)
+	}
+	res := f.rescan(func(ro *RescanOptions) { ro.DryRun = true })
+	said := false
+	for _, w := range res.Warnings {
+		said = said || strings.Contains(w, "--max-gone 3")
+	}
+	if !said {
+		t.Errorf("%+v", res.Warnings)
+	}
+}

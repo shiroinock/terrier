@@ -632,6 +632,9 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 		kinds[a.it.Path] = a.kind
 	}
 	res.FlaggedTotal = r.flaggedAfter(items, kinds, over)
+	if o.DryRun && wasHeld && !over && nGone > 0 {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("止めた見回りが残っている。このまま(--max-gone 無しで)流しても何も消さない。上の一覧でよければ --max-gone %d を付けて流す", nGone))
+	}
 	if o.DryRun || over {
 		for _, a := range acts {
 			switch a.kind {
