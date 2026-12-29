@@ -36,6 +36,9 @@ final class VaultModel {
     private(set) var state: State = .none
     private(set) var library: VaultLibrary?
     private(set) var problems = VaultStore.Problems()
+    /// 写したままの束を使っている:数を人に見せ、合っていれば封をする
+    private(set) var imported: VaultStore.Imported?
+    private(set) var sealing = false
     /// 閉じた画面に出す知らせ
     private(set) var message: String?
     private(set) var trial: String?
@@ -155,12 +158,11 @@ final class VaultModel {
             Result { () -> (VaultKeyHolder, VaultStore.Contents, VaultLibrary, Bool) in
                 let key = try unlock()
                 try opening.check()
-                var c = store.open(key, remembered: seen)
+                let c = store.open(key, remembered: seen)
                 if c.isWrongKey { throw VaultQuickKeyError.needsRecovery }
                 try opening.check()
-                // 写したままの束は鍵で守られていないので、初めて開いたときに、鍵付きの束に置き換える
                 // できなくても(読むだけの置き場・容量の不足)、眺められるようにする
-                let tidy = Self.tidy(store, &c, key)
+                let tidy = Self.tidy(store, c, key)
                 return (VaultKeyHolder(key), c, VaultLibrary(c), tidy)
             }
         }.value
@@ -184,19 +186,36 @@ final class VaultModel {
         }
     }
 
-    /// 写したままの束に封をする・要らなくなったファイルを片付ける
-    nonisolated private static func tidy(_ store: VaultStore, _ c: inout VaultStore.Contents, _ key: VaultKey) -> Bool {
-        do {
-            if c.needsSealing, !c.problems.mayBeStale {
-                defer { c = store.open(key, remembered: c.clock) }
-                try store.compact(c, key: key)
-            } else { try store.sweep(c, key: key) }
-            return true
-        } catch { return false }
+    /// 要らなくなったファイルを片付ける(新しい束が iCloud に上がるまでは、何も消えない)
+    nonisolated private static func tidy(_ store: VaultStore, _ c: VaultStore.Contents, _ key: VaultKey) -> Bool {
+        do { try store.sweep(c, key: key); return true } catch { return false }
+    }
+
+    /// 封をしてよいか:全部開けて、画像もそろっている
+    var canSeal: Bool { imported.map { !problems.mayBeStale && $0.opened == $0.records && $0.present == $0.pictures } ?? false }
+
+    /// 写したままの束を、鍵付きの束に置き換える。人が数を確かめてから押す
+    func seal() async {
+        guard state == .open, canSeal, !sealing, let store, let key else { return }
+        sealing = true
+        let token = self.token, seen = remembered(store)
+        let done = await Task.detached(priority: .userInitiated) { () -> Bool in
+            do { return try key.use { k in
+                let c = store.open(k, remembered: seen)
+                guard c.needsSealing else { return true }
+                try store.compact(c, key: k)
+                return true
+            } ?? false } catch { return false }
+        }.value
+        sealing = false
+        guard token == self.token else { return }
+        if !done { message = "封をできなかった(置き場に書けない・空きが足りないなど)。写したものは、そのまま残っている" }
+        await reload()
     }
 
     private func show(_ c: VaultStore.Contents, _ l: VaultLibrary) {
         problems = c.problems
+        imported = c.imported
         library = l
         remember(c.clock)
         revision += 1
@@ -221,8 +240,8 @@ final class VaultModel {
         let token = self.token, seen = remembered(store)
         let r = await Task.detached(priority: .userInitiated) {
             key.use { k -> (VaultStore.Contents, VaultLibrary) in
-                var c = store.open(k, remembered: seen)
-                _ = Self.tidy(store, &c, k)
+                let c = store.open(k, remembered: seen)
+                _ = Self.tidy(store, c, k)
                 return (c, VaultLibrary(c))
             }
         }.value
@@ -249,6 +268,7 @@ final class VaultModel {
         reading.cancelAllOperations()
         library = nil
         problems = .init()
+        imported = nil
         selection = nil
         folder = nil
         search = ""

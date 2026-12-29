@@ -115,6 +115,7 @@ private struct VaultBrowser: View {
     var body: some View {
         VStack(spacing: 0) {
             VaultNotices(problems: vault.problems, unknown: library.unknown.count, message: vault.message)
+            if let i = vault.imported { VaultSeal(vault: vault, imported: i) }
             HStack(spacing: 0) {
                 VaultFolders(vault: vault, library: library).frame(width: 220)
                 Divider().overlay(Lievre.border)
@@ -277,6 +278,41 @@ private struct VaultPicture: View {
             }
         }
         .onDisappear { image = nil }
+    }
+}
+
+/// 初めの封。写したものがそろっているかを、数で見せて、人が決める
+private struct VaultSeal: View {
+    let vault: VaultModel
+    let imported: VaultStore.Imported
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("nou から写したもの(まだ封をしていない)").font(.headline).foregroundStyle(Lievre.text)
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 2) {
+                    row("記録", "\(imported.records) 件(うち消した印 \(imported.tombstones) 件)", "\(imported.opened) 件を開けた", imported.opened == imported.records)
+                    row("画像", "\(imported.pictures) 枚", "\(imported.present) 枚がそろっている", imported.present == imported.pictures)
+                }
+                Text(vault.canSeal
+                    ? "左の数が、terrier nou vault の出した数と同じか、中身がひととおり見えるかを確かめてから、封をする。封をすると、写したままの束(import.vault)を鍵付きの束に置き換え、消した資料の暗号文を捨てる。~/nou-export の書き出しは、そのまま残る。"
+                    : "数がそろうまで、封はできない。眺めることはできる。")
+                    .font(.callout).foregroundStyle(Lievre.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Button("数を確かめた。封をする") { Task { await vault.seal() } }.disabled(!vault.canSeal || vault.sealing)
+        }
+        .padding(16)
+        .background(Lievre.accentSoft)
+    }
+
+    private func row(_ what: String, _ all: String, _ now: String, _ ok: Bool) -> some View {
+        GridRow {
+            Text(what).foregroundStyle(Lievre.muted)
+            Text(all).foregroundStyle(Lievre.text).monospacedDigit()
+            Label(now, systemImage: ok ? "checkmark.circle" : "exclamationmark.triangle").foregroundStyle(ok ? Lievre.success : Lievre.danger).monospacedDigit()
+        }
+        .font(.callout)
     }
 }
 

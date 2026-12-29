@@ -390,6 +390,7 @@ final class VaultTests: XCTestCase {
     func testTheImportIsSealedOnce() throws {
         let s = try makeStore(), k = try key()
         XCTAssertTrue(s.open(k).needsSealing)
+        XCTAssertEqual(s.open(k).imported, .init(records: 3, tombstones: 1, pictures: 1, opened: 3, present: 1))
         try s.compact(s.open(k), key: k)
         XCTAssertFalse(s.open(k).needsSealing)
     }

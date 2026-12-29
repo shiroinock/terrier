@@ -101,12 +101,28 @@ final class VaultModelTests: XCTestCase {
         XCTAssertNil(gone, "閉じたら、画像も出さない")
     }
 
-    /// 写したままの束は、初めて開いたときに鍵付きの束に替わる
-    func testFirstOpenSealsTheImport() async throws {
-        _ = try await opened()
-        let dir = root.appendingPathComponent("vault/sample")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("import.vault").path))
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("base").path).count, 1)
+    /// 写したままの束は、人が数を確かめて押すまで、そのまま残る
+    func testSealingWaitsForThePerson() async throws {
+        let m = try await opened(), dir = root.appendingPathComponent("vault/sample"), fm = FileManager.default
+        XCTAssertEqual(m.imported, .init(records: 7, tombstones: 0, pictures: 1, opened: 7, present: 1))
+        await m.reload()
+        m.close(); await m.openWithTouchID()
+        XCTAssertTrue(fm.fileExists(atPath: dir.appendingPathComponent("import.vault").path))
+        // 画像が欠けていたら、押せない
+        let blob = dir.appendingPathComponent("blobs/pic-1"), away = tmp.appendingPathComponent("pic")
+        try fm.moveItem(at: blob, to: away)
+        await m.reload()
+        XCTAssertFalse(m.canSeal)
+        await m.seal()
+        XCTAssertTrue(fm.fileExists(atPath: dir.appendingPathComponent("import.vault").path))
+        try fm.moveItem(at: away, to: blob)
+        await m.reload()
+        XCTAssertTrue(m.canSeal)
+        let before = m.library?.entries.count
+        await m.seal()
+        XCTAssertNil(m.imported); XCTAssertEqual(m.library?.entries.count, before); XCTAssertTrue(m.problems.isEmpty)
+        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("import.vault").path))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: dir.appendingPathComponent("base").path).count, 1)
     }
 
     /// 置き場に書けなくても、眺められる
@@ -117,7 +133,9 @@ final class VaultModelTests: XCTestCase {
         defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir) }
         let m = model(); m.look(root: root)
         await m.open(recovery: code)
-        XCTAssertEqual(m.state, .open); XCTAssertNotNil(m.message); XCTAssertEqual(m.library?.entries.isEmpty, false)
+        XCTAssertEqual(m.state, .open); XCTAssertEqual(m.library?.entries.isEmpty, false)
+        await m.seal()
+        XCTAssertNotNil(m.message); XCTAssertNotNil(m.imported); XCTAssertEqual(m.library?.entries.isEmpty, false)
     }
 
     /// 読めない保管庫が隣にあっても、開けるものを開く
@@ -154,7 +172,7 @@ final class VaultModelTests: XCTestCase {
         try fm.moveItem(at: tmp.appendingPathComponent("away"), to: dir.appendingPathComponent("import.vault"))
         for _ in 0..<50 where m.library?.entries.isEmpty != false { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertGreaterThan(m.library?.entries.count ?? 0, 3); XCTAssertTrue(m.problems.isEmpty)
-        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("import.vault").path), "そろったら封をする")
+        XCTAssertTrue(m.canSeal)
     }
 
     /// 閉じたあとは、借りていた鍵も使えない
@@ -265,6 +283,10 @@ final class VaultModelTests: XCTestCase {
         m.look(root: root)
         await m.open(recovery: code)
         m.go(to: "i1")
+        try await snap.renderLoaded(VaultView(vault: m, root: root), size: size, name: "mac-vault-seal-light.png")
+        m.look(root: root)
+        if m.state != .open { await m.open(recovery: code) }
+        await m.seal(); m.go(to: "i1")
         try await snap.renderLoaded(VaultView(vault: m, root: root), size: size, name: "mac-vault-open-light.png")
         m.look(root: root)
         if m.state != .open { await m.open(recovery: code); m.go(to: "i1") }
