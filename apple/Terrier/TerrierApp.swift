@@ -2,7 +2,25 @@ import AppKit
 import SwiftUI
 import TerrierKit
 
+/// 入口。試験(XCTest)はこのアプリの中で流れるので、そのときは本物の画面を立てない
+/// (立てると、窓が前に出て、設定にある本物の置き場を読みに行く)。
 @main
+enum Entry {
+    /// XCTest が、試験を流すアプリに渡す環境変数
+    static func isTestHost(env: [String: String]) -> Bool {
+        ["XCTestConfigurationFilePath", "XCTestBundlePath", "XCTestSessionIdentifier"].contains { env[$0] != nil }
+    }
+
+    @MainActor
+    static func main() {
+        guard isTestHost(env: ProcessInfo.processInfo.environment) else { return TerrierApp.main() }
+        // 窓も Dock のアイコンも出さず、試験が流れる間だけ動く
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        app.run()
+    }
+}
+
 struct TerrierApp: App {
     @NSApplicationDelegateAdaptor(TerminationFlusher.self) private var terminationFlusher
     @State private var model: LibraryModel

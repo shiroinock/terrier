@@ -1,0 +1,19 @@
+import AppKit
+import XCTest
+@testable import Terrier
+
+/// 試験を流すアプリが、本物の画面を立てていないこと(窓を前に出さない・設定にある本物の置き場を読まない)。
+@MainActor
+final class TestHostTests: XCTestCase {
+    func testHostDoesNotStartTheApp() {
+        XCTAssertTrue(Entry.isTestHost(env: ProcessInfo.processInfo.environment))
+        // TerrierApp が立つと、SwiftUI が delegate を付ける
+        XCTAssertNil(NSApplication.shared.delegate)
+        XCTAssertEqual(NSApplication.shared.activationPolicy(), .prohibited)
+        XCTAssertFalse(NSApplication.shared.windows.contains { $0.isVisible })
+    }
+
+    func testNormalLaunchIsNotATestHost() {
+        XCTAssertFalse(Entry.isTestHost(env: ["HOME": "/Users/me", "TERRIER_ROOT": "/tmp/x"]))
+    }
+}
