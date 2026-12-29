@@ -302,38 +302,6 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual(s.open(k).records["a"]?.others.count, 0)
     }
 
-    /// 諦めた変更があとから届いても、もう替わっていた版なら、戻ってこない
-    func testALostVersionThatWasAlreadyReplaced() throws {
-        for last in [nil, "そのあとの直し"] {
-            let s = try makeStore(), k = try key()
-            let mac1 = VaultStore.Writer(), mac2 = VaultStore.Writer()
-            try edit(s, s.open(k), "a", "途中の版", on: mac1)
-            let f = try XCTUnwrap(files(s, "changes").first), data = try Data(contentsOf: f)
-            try edit(s, s.open(k), "a", last, on: mac2)
-            try FileManager.default.removeItem(at: f)
-            let c = s.open(k)
-            XCTAssertEqual(c.problems.missing.count, 1)
-            // 途中の版が無いので、元の版と並んで見える。人がいまの版に決めてから諦める
-            try edit(s, c, "a", last, on: mac2)
-            try s.compact(s.open(k), key: k, acceptingLoss: true)
-            try data.write(to: f)
-            XCTAssertEqual(text(s.open(k), "a"), last)
-            XCTAssertEqual(s.open(k).records["a"]?.others.count ?? 0, 0)
-            XCTAssertTrue(s.open(k).problems.isEmpty)
-        }
-    }
-
-    func testAFileThatHealedIsKept() throws {
-        let s = try makeStore(), k = try key()
-        try edit(s, s.open(k), "b", "直した", on: mac1)
-        let f = try XCTUnwrap(files(s, "changes").first), good = try Data(contentsOf: f)
-        try Data("壊れた".utf8).write(to: f)
-        let c = s.open(k, remembered: [mac1.id: 1])
-        try good.write(to: f)
-        try s.compact(c, key: k, acceptingLoss: true)
-        XCTAssertEqual(text(s.open(k), "b"), "直した")
-    }
-
     func testPicturesOfItemsThatArriveLate() throws {
         let s = try makeStore(), k = try key(), before = s.open(k)
         // 消して詰め直したあとに、別の Mac の直しで戻ってきた:画像が無いことを知らせる
@@ -349,7 +317,7 @@ final class VaultTests: XCTestCase {
         let s = try makeStore(), k = try key(), imp = s.dir.appendingPathComponent("import.vault").path
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: imp)
         XCTAssertEqual(s.open(k).problems.unreadable, ["import.vault"])
-        XCTAssertThrowsError(try s.compact(s.open(k), key: k, acceptingLoss: true))
+        XCTAssertThrowsError(try s.compact(s.open(k), key: k))
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: imp)
         XCTAssertEqual(text(s.open(k), "a"), "作り物 A")
     }
@@ -375,45 +343,6 @@ final class VaultTests: XCTestCase {
         let after = s.open(k)
         XCTAssertEqual([text(after, "a"), after.records["a"]?.others.first.map { shown($0.plaintext!) }], ["2 回目", "1 回目"])
         XCTAssertTrue(after.problems.isEmpty)
-    }
-
-    func testAcceptingALossLetsTheVaultGoOn() throws {
-        let s = try makeStore(), k = try key()
-        try edit(s, s.open(k), "a", "失われる", on: mac1)
-        let lost = try XCTUnwrap(files(s, "changes").first), keep = try Data(contentsOf: lost)
-        try edit(s, s.open(k), "b", "残る", on: mac2)
-        try Data("壊れた".utf8).write(to: lost)
-        let c = s.open(k)
-        XCTAssertThrowsError(try s.compact(c, key: k))
-        try s.compact(c, key: k, acceptingLoss: true)
-        XCTAssertTrue(s.open(k).problems.isEmpty)
-        XCTAssertEqual([text(s.open(k), "a"), text(s.open(k), "b")], ["作り物 A", "残る"])
-        try keep.write(to: lost)
-        XCTAssertEqual(text(s.open(k), "a"), "失われる", "あとから無事に届いたら、使う")
-        XCTAssertTrue(s.open(k).problems.isEmpty)
-        try s.compact(s.open(k), key: k)
-        XCTAssertEqual(text(s.open(k), "a"), "失われる")
-    }
-
-    /// 片方の Mac が諦めた変更を、もう片方の詰め直した束が持っていた
-    func testALossAcceptedHereButKeptThere() throws {
-        let s = try makeStore(), k = try key(), imp = s.dir.appendingPathComponent("import.vault"), old = try Data(contentsOf: imp)
-        try edit(s, s.open(k), "a", "Mac 2 の直し", on: mac2)
-        let seen = s.open(k).clock
-        try s.compact(s.open(k), key: k)
-        let theirs = try XCTUnwrap(files(s, "base").first), away = s.dir.appendingPathComponent("away")
-        try FileManager.default.moveItem(at: theirs, to: away)
-        try old.write(to: imp)
-        let c = s.open(k, remembered: seen)
-        XCTAssertEqual(c.problems.missing.count, 1)
-        try s.compact(c, key: k, acceptingLoss: true)
-        try FileManager.default.moveItem(at: away, to: theirs)
-        for _ in 0..<2 {
-            XCTAssertEqual(text(s.open(k), "a"), "Mac 2 の直し")
-            XCTAssertEqual(text(s.open(k), "b"), "作り物 B")
-            XCTAssertTrue(s.open(k).problems.isEmpty)
-            try s.compact(s.open(k), key: k)
-        }
     }
 
     func testCompactingWithAnOldViewKeepsPicturesUsedSince() throws {
@@ -445,6 +374,34 @@ final class VaultTests: XCTestCase {
         XCTAssertFalse(s.open(k).needsSealing)
     }
 
+    func testAWrongKeyNeverDeletes() throws {
+        let s = try makeStore(), k = try key(), wrong = try VaultKey(vaultID: k.vaultID, master: Data(repeating: 9, count: 32))
+        try edit(s, s.open(k), "a", "直した", on: mac1)
+        for _ in 0..<2 {
+            XCTAssertThrowsError(try s.compact(s.open(wrong), key: wrong)) { XCTAssertEqual($0 as? VaultError, .incomplete) }
+            XCTAssertTrue(s.open(k).problems.isEmpty)
+            try s.compact(s.open(k), key: k)
+        }
+    }
+
+    /// 鍵付きの束に入れたあとは、写したままの束が書き換えられて戻ってきても、見ない
+    func testAnImportThatComesBackIsIgnored() throws {
+        let s = try makeStore(), k = try key(), imp = s.dir.appendingPathComponent("import.vault")
+        try s.compact(s.open(k), key: k)
+        try Data(#"{"format":"terrier-vault-import-1","vault_id":"vault-sample","records":[],"blobs":[{"id":"x","byte_size":1,"owner_token":"?"}]}"#.utf8).write(to: imp)
+        XCTAssertTrue(s.open(k).problems.isEmpty)
+        XCTAssertEqual(text(s.open(k), "a"), "作り物 A")
+        try s.compact(s.open(k), key: k)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: imp.path))
+    }
+
+    func testAFolderThatCannotBeOpenedIsNotAbsent() throws {
+        let s = try makeStore(), root = s.dir.deletingLastPathComponent().deletingLastPathComponent(), fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: s.dir.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: s.dir.path) }
+        guard case .unreadable("vault-sample")? = try VaultStore.all(root: root).first else { return XCTFail("無いことになった") }
+    }
+
     func testOneChangeCannotHoldARecordTwice() throws {
         let s = try makeStore(), k = try key(), d = VaultStore.Draft(id: "a", type: "item", plaintext: Data(), replaces: [])
         XCTAssertThrowsError(try s.write([d, d], by: mac1, after: s.open(k), key: k)) { XCTAssertEqual($0 as? VaultError, .duplicateID) }
@@ -466,7 +423,7 @@ final class VaultTests: XCTestCase {
         try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: changes)
         defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: changes) }
         XCTAssertEqual(s.open(k).problems.unreadable, ["changes"])
-        XCTAssertThrowsError(try s.compact(s.open(k), key: k, acceptingLoss: true))
+        XCTAssertThrowsError(try s.compact(s.open(k), key: k))
         try fm.moveItem(at: s.dir.appendingPathComponent("blobs/img-1"), to: s.dir.appendingPathComponent("blobs/.img-1.icloud"))
         XCTAssertEqual(s.open(k).problems.waitingBlobs, ["img-1"])
         try fm.moveItem(at: s.dir.appendingPathComponent("key.json"), to: s.dir.appendingPathComponent(".key.json.icloud"))

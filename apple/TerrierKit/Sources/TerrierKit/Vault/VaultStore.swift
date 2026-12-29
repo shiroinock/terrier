@@ -93,8 +93,6 @@ public struct VaultStore: Sendable {
         /// nou から写したままの束を使っている。この束は鍵で守られていない(消した印や、行の有無を書き換えられても気付けない)ので、
         /// 初めて開いたときに `compact` で鍵付きの束に置き換える
         public var needsSealing = false
-        fileprivate var lost: Set<Dot> = []
-        fileprivate var replaced: Set<Mark> = []
         fileprivate var gone: Set<String> = []
         fileprivate var files: [URL] = []
         fileprivate var dir: URL?
@@ -142,9 +140,7 @@ public struct VaultStore: Sendable {
     private struct Change: Codable { var dot: Dot; var clock: Clock; var records: [Sealed]; var blobs: [BlobRef] }
     /// - blobs: 暗号文を消したあとも残す(消しそこねたら、次の詰め直しで消せるように)
     /// - gone: 記録ごと消した資料の印
-    /// - lost: `covers` の中で、届かないまま人が諦めた番号(束には入っていない。あとから届いたら使う)
-    /// - replaced: `lost` の版のうち、もう別の版に替わっていたもの(届いても、古い版として扱う)
-    private struct Base: Codable { var covers, clock: Clock; var records: [Sealed]; var blobs: [BlobRef]; var gone: [String]; var lost: [Dot]; var replaced: [Mark] }
+    private struct Base: Codable { var covers, clock: Clock; var records: [Sealed]; var blobs: [BlobRef]; var gone: [String] }
 
     /// nou から写したもの。写すときは鍵を使わないので、この束だけは、記録の種類と ID が外からも読める(nou の D1 と同じ)
     private struct Import: Codable {
@@ -167,12 +163,15 @@ public struct VaultStore: Sendable {
         /// `key.json` が、iCloud からまだ落ちてきていない(取り寄せを頼んだ)
         case waiting(id: String)
         case damaged(id: String)
+        /// フォルダが、いま開けない
+        case unreadable(id: String)
     }
 
     public static func all(root: URL) throws -> [Found] {
         let base = root.appendingPathComponent("vault", isDirectory: true)
         return try list(base).filter { !$0.hasPrefix(".") }.sorted().compactMap { id in
             let dir = base.appendingPathComponent(id, isDirectory: true)
+            guard (try? list(dir)) != nil else { return FileManager.default.isFolder(dir) ? .unreadable(id: id) : nil }
             switch state(dir.appendingPathComponent("key.json")) {
             case .absent: return nil   // 写している途中(key.json は最後に置く)
             case .waiting: return .waiting(id: id)
@@ -213,15 +212,16 @@ public struct VaultStore: Sendable {
         var sealed = bases.flatMap(\.records) + changes.flatMap(\.records)
         var blobs = bases.flatMap(\.blobs) + changes.flatMap(\.blobs)
         out.gone = Set(bases.flatMap(\.gone))
-        // ほかの束が中身を持っているなら、失っていない
-        out.lost = Set(bases.flatMap(\.lost)).filter { d in !bases.contains { $0.covers[d.writer, default: 0] >= d.n && !$0.lost.contains(d) } }
         var have = Set(changes.map(\.dot))
-        if Self.state(dir.appendingPathComponent("import.vault")) != .absent {
+        if covers[Dot.imported.writer, default: 0] >= 1 {
+            // もう鍵付きの束に入れた。鍵で守られていないこのファイルが戻ってきても、見ない
+            out.files += [dir.appendingPathComponent("import.vault"), Self.placeholder(dir.appendingPathComponent("import.vault"))]
+        } else if Self.state(dir.appendingPathComponent("import.vault")) != .absent {
             if let d = read("import.vault", &out.problems) {
                 if let i = try? JSONDecoder().decode(Import.self, from: d), i.format == "terrier-vault-import-1", i.vault_id == key.vaultID {
                     have.insert(.imported)
                     out.files.append(dir.appendingPathComponent("import.vault"))
-                    out.needsSealing = covers[Dot.imported.writer, default: 0] < 1
+                    out.needsSealing = true
                     blobs += i.blobs
                     for r in i.records {
                         if r.crypto_version != 1 || r.schema_version != 1 { out.problems.damagedRecords.append(r.id); continue }
@@ -240,18 +240,15 @@ public struct VaultStore: Sendable {
             for i in (covers[d, default: 0] + 1)...n where !have.contains(Dot(writer: d, n: i)) { out.problems.missing.append(Dot(writer: d, n: i)) }
         }
         out.clock = clock
-        out.lost.subtract(have)
 
         // 束が含めたはずなのに、その束に無い版は、詰め直しで消したもの
-        let inBase = bases.map { b in (b.covers, Set(b.records.map { Mark(id: $0.id, dot: $0.dot) }), Set(b.lost)) }
+        let inBase = bases.map { b in (b.covers, Set(b.records.map { Mark(id: $0.id, dot: $0.dot) })) }
         var versions: [String: [Dot: Sealed]] = [:]
-        for s in sealed where inBase.allSatisfy({ $0.0[s.dot.writer, default: 0] < s.dot.n || $0.2.contains(s.dot) || $0.1.contains(Mark(id: s.id, dot: s.dot)) }) {
+        for s in sealed where inBase.allSatisfy({ $0.0[s.dot.writer, default: 0] < s.dot.n || $0.1.contains(Mark(id: s.id, dot: s.dot)) }) {
             versions[s.id, default: [:]][s.dot] = s
         }
-        out.replaced = Set(bases.flatMap(\.replaced) + sealed.flatMap { s in s.parents.map { Mark(id: s.id, dot: $0) } })
-        let before = Dictionary(grouping: out.replaced, by: \.id).mapValues { Set($0.map(\.dot)) }
         for (id, all) in versions {
-            let replaced = before[id] ?? []
+            let replaced = Set(all.values.flatMap(\.parents))
             var heads: [Version] = []
             for s in all.values where !replaced.contains(s.dot) {
                 var plain: Data?
@@ -328,13 +325,11 @@ public struct VaultStore: Sendable {
 
     /// 詰め直す:いまの版だけを新しい束に書き、前のファイルを消す。前の版と、消した記録・画像の暗号文が、置き場から無くなる。
     ///
-    /// 足りないもの・読めないものがあるときは、断る(まだ届いていない変更を、消したことにしてしまうため)。
-    /// - Parameter acceptingLoss: 足りないもの・壊れているものを、人が諦めたとき true。壊れているファイルは消す。
-    ///   諦めた変更が、あとから無事に届いたら、また使う。落ちてくるのを待っているものがあるあいだは、true でも断る
-    public func compact(_ contents: Contents, key: VaultKey, acceptingLoss: Bool = false) throws {
+    /// 足りないもの・読めないものが 1 つでもあるときは、断る(まだ届いていない変更を消したことにしたり、
+    /// 合わない鍵で全部を壊れていると見て消したりしないため)。
+    public func compact(_ contents: Contents, key: VaultKey) throws {
         try check(contents, key)
-        let p = contents.problems
-        guard p.waiting.isEmpty, p.unreadable.isEmpty, acceptingLoss || !p.mayBeStale else { throw VaultError.incomplete }
+        guard !contents.problems.mayBeStale else { throw VaultError.incomplete }
         var kept: [Sealed] = [], gone = contents.gone
         for (id, r) in contents.records {
             // 直した版と消した印のどちらにするかを人が決めていないものは、消した印も残す
@@ -346,9 +341,7 @@ public struct VaultStore: Sendable {
                 kept.append(s)
             }
         }
-        let lost = contents.lost.union(p.missing)
-        let base = Base(covers: contents.clock, clock: contents.clock, records: kept, blobs: contents.blobs, gone: Array(gone),
-                        lost: Array(lost), replaced: contents.replaced.filter { lost.contains($0.dot) })
+        let base = Base(covers: contents.clock, clock: contents.clock, records: kept, blobs: contents.blobs, gone: Array(gone))
         let name = try seal(base, in: "base", key: key)
         // 前のファイルを消す前に、書いた束が読めることを確かめる
         let back = try JSONDecoder().decode(Base.self, from: key.openFile(Data(contentsOf: dir.appendingPathComponent(name)), name: name))
@@ -358,12 +351,10 @@ public struct VaultStore: Sendable {
         // 確かでないときは画像を残す(次の詰め直しで消せる)
         let now = open(key, remembered: contents.clock)
         let used = inUse(now, key)
-        // 諦めた壊れたファイルは、いまも壊れているときだけ消す(人に聞いているあいだに、直ったものが届くことがある)
-        let broken = Set(contents.problems.damagedFiles).intersection(now.problems.damagedFiles).filter { $0.hasSuffix(".vault") }.map { dir.appendingPathComponent($0) }
-        let dead = !now.problems.waiting.isEmpty || !now.problems.missing.isEmpty || !now.problems.unreadable.isEmpty || !now.problems.damagedRecords.isEmpty ? [] : Set(contents.blobs.map(\.id)).filter { used[$0] == nil && Self.isSafeName($0) }.map(blobURL)
+        let dead = now.problems.mayBeStale ? [] : Set(contents.blobs.map(\.id)).filter { used[$0] == nil && Self.isSafeName($0) }.map(blobURL)
         var failed: Error?
         // iCloud から落ちてきていない身代わりも消す
-        for f in contents.files + broken + dead + dead.map(Self.placeholder) {
+        for f in contents.files + dead + dead.map(Self.placeholder) {
             do { try FileManager.default.removeItem(at: f) } catch CocoaError.fileNoSuchFile {
                 // もう無い(別の Mac も詰め直した)
             } catch { failed = error }
@@ -452,4 +443,8 @@ public struct VaultStore: Sendable {
         guard let d = try? Data(contentsOf: u) else { p.unreadable.append(name); return nil }
         return d
     }
+}
+
+private extension FileManager {
+    func isFolder(_ u: URL) -> Bool { var d: ObjCBool = false; return fileExists(atPath: u.path, isDirectory: &d) && d.boolValue }
 }
