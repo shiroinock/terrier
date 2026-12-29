@@ -21,6 +21,7 @@ import (
 	"github.com/shiroinock/terrier/cli/internal/nou"
 	"github.com/shiroinock/terrier/cli/internal/summarize"
 	"github.com/shiroinock/terrier/cli/internal/telemetry"
+	"github.com/shiroinock/terrier/cli/internal/vaultimport"
 )
 
 const usage = `terrier — 資料の置き場の CLI
@@ -41,6 +42,7 @@ const usage = `terrier — 資料の置き場の CLI
   terrier launchd plist --bin PATH --log FILE [--root DIR] [--path PATH] [--job ingest|summarize|x-sync|x-rescan] [--state-home DIR] [--cache-home DIR] [--token-store file|keychain] [--claude PATH]   launchd の plist を出す(読み込みはしない)
   terrier nou import --db FILE [--attachments DIR] [--root DIR] [--dry-run]
   terrier nou attachments-script --db FILE --bucket NAME [--out DIR]
+  terrier nou vault --from DIR [--root DIR] [--dry-run]   nou の Vault の書き出しを、暗号文のまま保管庫に写す(鍵は使わない)
 
 置き場は --root、$TERRIER_ROOT、$XDG_CONFIG_HOME/terrier/config.toml の root の順で決める。
 `
@@ -90,7 +92,7 @@ func commandName(args []string) string {
 	}
 	if len(args) > 1 {
 		switch name := args[0] + " " + args[1]; name {
-		case "index build", "nou import", "nou attachments-script", "inbox add", "launchd plist", "x login", "x sync", "x status", "x logout":
+		case "index build", "nou import", "nou attachments-script", "nou vault", "inbox add", "launchd plist", "x login", "x sync", "x status", "x logout":
 			return name
 		}
 	}
@@ -169,7 +171,7 @@ func run(args []string) error {
 
 func runNou(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("使い方: terrier nou import | attachments-script")
+		return fmt.Errorf("使い方: terrier nou import | attachments-script | vault")
 	}
 	switch args[0] {
 	case "import":
@@ -244,6 +246,41 @@ func runNou(args []string) error {
 			dir = filepath.Join(h, "nou-export", "r2")
 		}
 		return nou.AttachmentsScript(*db, dir, *bucket, os.Stdout)
+	case "vault":
+		fs := flag.NewFlagSet("nou vault", flag.ContinueOnError)
+		root := fs.String("root", "", "置き場")
+		from := fs.String("from", "", "書き出しのフォルダ(vault.db・r2/・SHA256SUMS)")
+		dry := fs.Bool("dry-run", false, "書かずに、元のハッシュと件数だけ確かめる")
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 {
+			if err == nil {
+				err = fmt.Errorf("余計な引数: %v", fs.Args())
+			}
+			return err
+		}
+		if *from == "" {
+			return fmt.Errorf("--from が要る")
+		}
+		r, err := config.Root(*root)
+		if err != nil {
+			return err
+		}
+		if st, err := os.Stat(r); err != nil || !st.IsDir() {
+			return fmt.Errorf("置き場が開けない: %s", r)
+		}
+		rep, err := vaultimport.Run(vaultimport.Options{From: *from, Root: r, DryRun: *dry})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("記録 %d 件(うち消した印 %d 件)・画像 %d 枚(%d バイト)\n", rep.Records, rep.Tombstones, rep.Blobs, rep.Bytes)
+		switch {
+		case rep.Already:
+			fmt.Println("もう写してある。写しは元と合っている")
+		case *dry:
+			fmt.Println("元のハッシュは合っている(--dry-run なので、書いていない)")
+		default:
+			fmt.Println("写した。読み直して、元と合うことを確かめた")
+		}
+		return nil
 	}
 	return fmt.Errorf("知らないコマンド: nou %s", args[0])
 }

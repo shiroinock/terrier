@@ -54,6 +54,7 @@ func TestBuild(t *testing.T) {
 	write(t, root, "collections/01hx2kq8w3e5r7t9y1v3j5m7pa-ml.md", colSrc)
 	write(t, root, "items/clip/2026/12/broken.md", "---\nid: [\n---\n")
 	write(t, root, "items/clip/2026/12/01jeq3m7k2x9v4t8b6n0c1d5fh-a 2.md", clipSrc) // 衝突コピー
+	write(t, root, "vault/v/items/01jeq3m7k2x9v4t8b6n0c1d5fj-a.md", clipSrc)        // 保管庫は見ない
 
 	res, err := Build(Options{Root: root, StateDir: state})
 	if err != nil {
