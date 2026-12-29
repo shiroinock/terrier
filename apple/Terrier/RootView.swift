@@ -8,7 +8,7 @@ struct RootView: View {
         Group {
             if model.root == nil {
                 NoRootView(model: model)
-            } else if model.manifest == nil {
+            } else if model.manifest == nil, model.screen != .vault {
                 NoIndexView(model: model)
             } else {
                 if model.screen == .items, model.isWall(model.filter) {
@@ -34,7 +34,11 @@ struct RootView: View {
                         SidebarView(model: model)
                             .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 300)
                     } detail: {
-                        if model.screen == .conflicts { ConflictsView(model: model) } else { IngestView(model: model) }
+                        switch model.screen {
+                        case .conflicts: ConflictsView(model: model)
+                        case .vault: VaultView(vault: model.vault, root: model.root)
+                        default: IngestView(model: model)
+                        }
                     }
                 }
             }
@@ -63,6 +67,8 @@ struct NoIndexView: View {
                     message: model.problem ?? "index/manifest.json が見つからない。Mac で terrier index build を流す。",
                     detail: model.root?.path) {
             Button("置き場を選び直す…") { RootPicker.run(model) }
+            // 保管庫は索引を使わない
+            Button("保管庫を開く") { model.show(.vault) }
         }
     }
 }

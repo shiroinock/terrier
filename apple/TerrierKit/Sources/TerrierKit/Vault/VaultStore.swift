@@ -86,6 +86,13 @@ public struct VaultStore: Sendable {
         public var mayBeStale: Bool { !(waiting.isEmpty && missing.isEmpty && unreadable.isEmpty && damagedFiles.isEmpty && damagedRecords.isEmpty) }
     }
 
+    public struct Imported: Equatable, Sendable {
+        /// 記録の全部(消した印も入れる)・うち消した印・画像
+        public let records, tombstones, pictures: Int
+        /// 開けた記録(消した印も入れる)・手元か iCloud にあって、大きさの合う画像
+        public var opened = 0, present = 0
+    }
+
     public struct Contents: Sendable {
         /// 消した印の付いた記録も入っている
         public var records: [String: Record] = [:]
@@ -94,8 +101,10 @@ public struct VaultStore: Sendable {
         public var clock: Clock = [:]
         fileprivate var blobs: [BlobRef] = []
         /// nou から写したままの束を使っている。この束は鍵で守られていない(消した印や、行の有無を書き換えられても気付けない)ので、
-        /// 初めて開いたときに `compact` で鍵付きの束に置き換える
-        public var needsSealing = false
+        /// 人が中身と数を確かめたら、`compact` で鍵付きの束に置き換える
+        public var needsSealing: Bool { imported != nil }
+        /// 写したままの束の中の数。写すコマンドが出した数と、人が見比べる
+        public var imported: Imported?
         /// もう要らないファイルがある(`sweep` で消す)
         public var hasLeftovers: Bool { !leftovers.isEmpty || !trash.isEmpty }
         fileprivate var leftovers: [URL] = []
@@ -238,7 +247,7 @@ public struct VaultStore: Sendable {
             if let d = read("import.vault", &out.problems) {
                 if let i = try? JSONDecoder().decode(Import.self, from: d), i.format == "terrier-vault-import-1", i.vault_id == key.vaultID {
                     have.insert(.imported)
-                    out.needsSealing = true
+                    out.imported = Imported(records: i.records.count, tombstones: i.records.filter { $0.tombstone != 0 }.count, pictures: i.blobs.count)
                     blobs += i.blobs
                     for r in i.records {
                         if r.crypto_version != 1 || r.schema_version != 1 { out.problems.damagedRecords.append(r.id); continue }
@@ -279,6 +288,17 @@ public struct VaultStore: Sendable {
             if let first = heads.first { out.records[id] = Record(current: first, others: heads.contains { $0.plaintext != nil } ? Array(heads.dropFirst()) : [], heads: heads.map(\.dot)) }
         }
         out.blobs = Array(Set(blobs))
+        if let i = out.imported {
+            out.imported?.opened = i.records - Set(out.problems.damagedRecords).count
+            out.imported?.present = Set(out.blobs).filter { b in
+                guard Self.isSafeName(b.id) else { return false }
+                switch Self.state(blobURL(b.id), fetch: false) {
+                case .absent: return false
+                case .waiting: return true
+                case .here: return (try? FileManager.default.attributesOfItem(atPath: blobURL(b.id).path))?[.size] as? Int == b.byteSize
+                }
+            }.count
+        }
         for (id, size) in inUse(out, key) {
             let b = (id: id, byteSize: size)
             guard Self.isSafeName(b.id) else { out.problems.missingBlobs.append(b.id); continue }

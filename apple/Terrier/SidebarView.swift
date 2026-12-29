@@ -36,6 +36,9 @@ struct SidebarView: View {
                     Button { newTitle = ""; naming = true } label: { Label("新しいスクラップブック", systemImage: "plus").foregroundStyle(Lievre.frameMuted) }
                         .buttonStyle(.plain)
                 }
+                Section {
+                    ScreenRow(model: model, screen: .vault, icon: model.vault.state == .open ? "lock.open" : "lock", title: "保管庫", count: 0)
+                }
                 Section("状況") {
                     ScreenRow(model: model, screen: .conflicts, icon: "exclamationmark.triangle", title: "衝突",
                               count: model.status.conflictCount)

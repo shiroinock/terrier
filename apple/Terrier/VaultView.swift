@@ -1,0 +1,348 @@
+import SwiftUI
+import TerrierKit
+
+/// 保管庫の画面。閉じているあいだは、開けるための面だけを出す。
+struct VaultView: View {
+    @Bindable var vault: VaultModel
+    let root: URL?
+
+    var body: some View {
+        Group {
+            if vault.state == .open, let library = vault.library {
+                VaultBrowser(vault: vault, library: library)
+            } else {
+                VaultGate(vault: vault)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Lievre.bg)
+        .background(NoCapture())
+        .navigationTitle("保管庫")
+        .onAppear { vault.look(root: root) }
+        // ほかの画面へ移ったら閉じる
+        .onDisappear { vault.close() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { if vault.state == .open { await vault.reload() } else { vault.look(root: root) } }
+        }
+    }
+}
+
+/// この画面が出ているあいだ、窓を画面の取り込み・共有に写さないよう OS に頼む。
+/// 新しい macOS では、取り込むアプリによっては効かないことがあるので、これだけに頼らない
+private struct NoCapture: NSViewRepresentable {
+    final class Probe: NSView {
+        private weak var held: NSWindow?
+        private var before = NSWindow.SharingType.readOnly
+        override func viewWillMove(toWindow new: NSWindow?) {
+            super.viewWillMove(toWindow: new)
+            if let held { held.sharingType = before }
+            held = new
+            if let new { before = new.sharingType; new.sharingType = .none }
+        }
+    }
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ v: Probe, context: Context) {}
+}
+
+// MARK: 閉じている
+
+private struct VaultGate: View {
+    @Bindable var vault: VaultModel
+    @State private var code = ""
+
+    var body: some View {
+        switch vault.state {
+        case .none:
+            Placeholder(icon: "lock.square", title: "保管庫はまだ無い", message: "nou の Vault の書き出しを、CLI の terrier nou vault で置き場に写すと、ここで開ける。") { trial }
+        case .waiting:
+            Placeholder(icon: "icloud.and.arrow.down", title: "iCloud から取り寄せている", message: "保管庫のファイルが、この Mac にまだ落ちてきていない。") {
+                ProgressView().controlSize(.small)
+            }
+            .task { while !Task.isCancelled { try? await Task.sleep(for: .seconds(3)); vault.look(root: vault.root) } }
+        case .damaged:
+            Placeholder(icon: "exclamationmark.triangle", title: "保管庫を読めない", message: "保管庫のフォルダか、鍵を包んだファイル(key.json)が読めない。中身のファイルには触っていない。") {}
+        case .closed, .opening, .open:
+            VStack(spacing: 14) {
+                Image(systemName: "lock.fill").font(.system(size: 34)).foregroundStyle(Lievre.accent)
+                Text("保管庫は閉じている").font(.title2.weight(.semibold)).foregroundStyle(Lievre.text)
+                if vault.state == .opening {
+                    ProgressView().controlSize(.small)
+                } else {
+                    if vault.canUseTouchID {
+                        Button { Task { await vault.openWithTouchID() } } label: { Label("Touch ID で開く", systemImage: "touchid") }
+                            .buttonStyle(.borderedProminent)
+                            // Recovery Key を入れかけているときの Return は、そちらに渡す
+                            .keyboardShortcut(code.isEmpty ? .defaultAction : nil)
+                    }
+                    HStack {
+                        SecureField("Recovery Key", text: $code).textFieldStyle(.roundedBorder).frame(width: 320).onSubmit(submit)
+                        Button("開く", action: submit).disabled(code.isEmpty)
+                    }
+                    if !vault.canUseTouchID {
+                        Text("一度開くと、次からは Touch ID で開ける。").font(.callout).foregroundStyle(Lievre.muted)
+                    }
+                    if let m = vault.message { Text(m).font(.callout).foregroundStyle(Lievre.danger).multilineTextAlignment(.center).frame(maxWidth: 420) }
+                    if vault.otherVaults > 0 { Text("ほかに、いま読めない保管庫が \(vault.otherVaults) 個ある。").font(.callout).foregroundStyle(Lievre.warning) }
+                    trial.padding(.top, 12)
+                }
+            }
+            .padding(32)
+            .onDisappear { code = "" }
+            .onChange(of: vault.closings) { _, _ in code = "" }   // 画面のロックなど
+        }
+    }
+
+    private func submit() {
+        let c = code
+        code = ""   // 入れた文字を、画面に残さない
+        Task { await vault.open(recovery: c) }
+    }
+
+    private var trial: some View {
+        VStack(spacing: 4) {
+            Button("Touch ID を作り物の鍵で試す") { Task { await vault.tryTouchID() } }.controlSize(.small).disabled(!vault.quick.isAvailable)
+            Text(vault.trial ?? (vault.quick.isAvailable ? " " : "この Mac では、いま Touch ID を使えない")).font(.caption).foregroundStyle(Lievre.muted)
+        }
+    }
+}
+
+// MARK: 開いている
+
+private struct VaultBrowser: View {
+    @Bindable var vault: VaultModel
+    let library: VaultLibrary
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VaultNotices(problems: vault.problems, unknown: library.unknown.count, untidy: vault.untidy, message: vault.message)
+            if let i = vault.imported { VaultSeal(vault: vault, imported: i) }
+            HStack(spacing: 0) {
+                VaultFolders(vault: vault, library: library).frame(width: 220)
+                Divider().overlay(Lievre.border)
+                list.frame(width: 300)
+                Divider().overlay(Lievre.border)
+                detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .searchable(text: $vault.search, placement: .toolbar, prompt: "保管庫の中を探す")
+        .toolbar { Button { vault.close() } label: { Label("閉じる", systemImage: "lock") }.help("保管庫を閉じる") }
+        .onChange(of: vault.search) { _, _ in vault.touch() }
+        .onChange(of: vault.selection) { _, _ in vault.touch() }
+    }
+
+    private var list: some View {
+        List(selection: $vault.selection) {
+            ForEach(vault.shown) { e in
+                HStack(alignment: .firstTextBaseline) {
+                    Image(systemName: e.isFolder ? "folder" : e.url == nil ? "note.text" : "link").foregroundStyle(Lievre.subtle).frame(width: 16)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: e.title).lineLimit(2).foregroundStyle(Lievre.text)
+                        HStack(spacing: 4) {
+                            Text(DateText.short(e.created)).font(.caption).foregroundStyle(Lievre.subtle)
+                            if vault.isArchived(e.id) { Chip(text: "アーカイブ") }
+                            if e.hasOtherVersions { Chip(text: "版が 2 つ", tone: .warn) }
+                            if !e.pictures.isEmpty { Label("\(e.pictures.count)", systemImage: "photo").font(.caption).foregroundStyle(Lievre.subtle) }
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+                .tag(e.id)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Lievre.surface)
+        .overlay { if vault.shown.isEmpty { Text(vault.search.isEmpty ? "何も入っていない" : "見つからない").foregroundStyle(Lievre.muted) } }
+    }
+
+    @ViewBuilder private var detail: some View {
+        if let e = vault.selected { VaultDetail(vault: vault, library: library, entry: e).id(e.id) } else {
+            Text("資料を選ぶ").font(.title3.weight(.semibold)).foregroundStyle(Lievre.muted)
+        }
+    }
+}
+
+private struct VaultFolders: View {
+    @Bindable var vault: VaultModel
+    let library: VaultLibrary
+
+    /// 1 つのフォルダが 2 か所に入っていることがあるので、行は上からの道で見分ける
+    private struct Node: Identifiable { let id: [String], title: String, children: [Node]? }
+    @State private var row: [String]?
+
+    private func node(_ id: String, above: [String] = []) -> Node {
+        let below = (library.children[id] ?? []).map(\.id).filter { library.entries[$0]?.isFolder == true && !above.contains($0) && $0 != id }
+        return Node(id: above + [id], title: library.entries[id]?.title ?? "", children: below.isEmpty ? nil : below.map { node($0, above: above + [id]) })
+    }
+
+    /// 選んでいる行。ほかから移ってきたら、そのフォルダの、いちばん上の道を選んだことにする
+    private var current: [String]? {
+        guard vault.search.isEmpty, vault.tag == nil else { return nil }
+        guard let f = vault.folder else { return [] }
+        if let row, row.last == f { return row }
+        var path = [f], seen: Set<String> = [f]
+        while let up = library.parents[path[0]]?.first(where: { library.entries[$0]?.isFolder == true && !seen.contains($0) }), !library.roots.contains(path[0]) { path.insert(up, at: 0); seen.insert(up) }
+        return path
+    }
+
+    var body: some View {
+        List(selection: Binding(get: { current }, set: { v in guard let v else { return }; row = v; vault.search = ""; vault.tag = nil; vault.folder = v.last })) {
+            Section("フォルダ") {
+                OutlineGroup(library.roots.map { node($0) }, children: \.children) { n in
+                    Label { Text(verbatim: n.title) } icon: { Image(systemName: "folder") }.tag(n.id)
+                }
+                Label("フォルダの外", systemImage: "tray").tag([String]())
+            }
+            let tags = library.tags.sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+            if !tags.isEmpty {
+                Section("タグ") {
+                    ForEach(tags, id: \.key) { t in
+                        Button { vault.tag = t.key } label: {
+                            HStack { Label { Text(verbatim: t.key) } icon: { Image(systemName: "tag") }; Spacer(); Text("\(t.value)").font(.caption).foregroundStyle(Lievre.subtle) }.contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(vault.tag == t.key ? RoundedRectangle(cornerRadius: 6).fill(Lievre.selected) : nil)
+                    }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Lievre.surface)
+    }
+}
+
+private struct VaultDetail: View {
+    let vault: VaultModel
+    let library: VaultLibrary
+    let entry: VaultLibrary.Entry
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(verbatim: entry.title).font(.title2.weight(.semibold)).foregroundStyle(Lievre.text).textSelection(.enabled)
+                if entry.isFolder { Button { vault.go(to: entry.id) } label: { Label("このフォルダを開く", systemImage: "folder") } }
+                if let u = entry.url {
+                    if let link = URL(string: u), ["http", "https"].contains(link.scheme?.lowercased()) { Link(destination: link) { Text(verbatim: u).lineLimit(2) }.font(.callout).help("ブラウザで開く(ブラウザの履歴に残る)") } else { Text(verbatim: u).font(.callout).textSelection(.enabled) }
+                }
+                if !entry.tags.isEmpty { HStack(spacing: 4) { ForEach(entry.tags, id: \.self) { Chip(text: $0, tone: .accent) } } }
+                if entry.hasOtherVersions { Text("別の Mac でも同時に直された版がある。新しいほうを出している。").font(.callout).foregroundStyle(Lievre.warning) }
+                ForEach(entry.pictures, id: \.id) { VaultPicture(vault: vault, item: entry.id, picture: $0) }
+                if !entry.markdown.isEmpty { MarkdownView(markdown: entry.markdown) }
+                related("入っているフォルダ", library.parents[entry.id] ?? [])
+                related("本文で指している資料", library.references[entry.id] ?? [])
+                related("この資料を指している資料", library.references.filter { $0.value.contains(entry.id) }.map(\.key).sorted())
+                Divider()
+                Text("作成 \(DateText.short(entry.created)) ・ 更新 \(DateText.short(entry.updated))").font(.caption).foregroundStyle(Lievre.subtle)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder private func related(_ title: String, _ ids: [String]) -> some View {
+        if !ids.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.caption).foregroundStyle(Lievre.subtle)
+                ForEach(ids, id: \.self) { id in
+                    Button { vault.go(to: id) } label: { Text(verbatim: library.entries[id]?.title ?? "") }.buttonStyle(.link)
+                }
+            }
+        }
+    }
+}
+
+private struct VaultPicture: View {
+    let vault: VaultModel
+    let item: String
+    let picture: VaultLibrary.Picture
+    @State private var image: NSImage?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: image.size.width, maxHeight: 640, alignment: .leading)
+            } else {
+                HStack { if failed { Image(systemName: "photo"); Text("画像がまだ無いか、開けない") } else { ProgressView().controlSize(.small) } }
+                    .foregroundStyle(Lievre.muted).frame(maxWidth: .infinity, minHeight: 80).background(Lievre.surfaceSunken, in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .accessibilityLabel(picture.filename)
+        // 読み直したら、開けなかった画像をもう一度試す
+        .task(id: vault.revision) {
+            guard image == nil else { return }
+            while !Task.isCancelled {
+                image = await vault.picture(picture, of: item)
+                failed = image == nil
+                if image != nil { return }
+                try? await Task.sleep(for: .seconds(4))   // iCloud から落ちてくるのを待つ
+            }
+        }
+        .onDisappear { image = nil }
+    }
+}
+
+/// 初めの封。写したものがそろっているかを、数で見せて、人が決める
+private struct VaultSeal: View {
+    let vault: VaultModel
+    let imported: VaultStore.Imported
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("nou から写したもの(まだ封をしていない)").font(.headline).foregroundStyle(Lievre.text)
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 2) {
+                    row("記録", "\(imported.records) 件(うち消した印 \(imported.tombstones) 件)", "\(imported.opened) 件を開けた", imported.opened == imported.records)
+                    row("画像", "\(imported.pictures) 枚", "\(imported.present) 枚がそろっている", imported.present == imported.pictures)
+                }
+                Text(vault.canSeal
+                    ? "左の数が、terrier nou vault の出した数と同じか、中身がひととおり見えるかを確かめてから、封をする。封をすると、写したままの束(import.vault)を鍵付きの束に置き換え、消した資料の暗号文を捨てる。~/nou-export の書き出しは、そのまま残る。"
+                    : "数がそろうまで、封はできない。眺めることはできる。")
+                    .font(.callout).foregroundStyle(Lievre.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Button("数を確かめた。封をする") { Task { await vault.seal() } }.disabled(!vault.canSeal || vault.sealing)
+        }
+        .padding(16)
+        .background(Lievre.accentSoft)
+    }
+
+    private func row(_ what: String, _ all: String, _ now: String, _ ok: Bool) -> some View {
+        GridRow {
+            Text(what).foregroundStyle(Lievre.muted)
+            Text(all).foregroundStyle(Lievre.text).monospacedDigit()
+            Label(now, systemImage: ok ? "checkmark.circle" : "exclamationmark.triangle").foregroundStyle(ok ? Lievre.success : Lievre.danger).monospacedDigit()
+        }
+        .font(.callout)
+    }
+}
+
+/// 足りないもの・読めないものを、黙っていない
+private struct VaultNotices: View {
+    let problems: VaultStore.Problems
+    let unknown: Int
+    let untidy: Bool
+    let message: String?
+
+    private var lines: [String] {
+        let p = problems
+        var out: [String] = []
+        if !p.waiting.isEmpty { out.append("iCloud からまだ落ちてきていない変更が \(p.waiting.count) 個ある。古い版を出しているかもしれない。") }
+        else if !p.missing.isEmpty { out.append("届いていない変更が \(p.missing.count) 個ある。古い版を出しているかもしれない。") }
+        if !p.unreadable.isEmpty { out.append("いま読めないファイルが \(p.unreadable.count) 個ある。") }
+        if !p.damagedFiles.isEmpty { out.append("壊れているファイルが \(p.damagedFiles.count) 個ある。") }
+        if !p.damagedRecords.isEmpty { out.append("暗号の合わない記録が \(p.damagedRecords.count) 件ある。") }
+        if !p.missingBlobs.isEmpty { out.append("見当たらない画像が \(p.missingBlobs.count) 枚ある。") }
+        if unknown > 0 { out.append("形の分からない記録が \(unknown) 件ある(消していない)。") }
+        if untidy { out.append("要らなくなったファイルを片付けられなかった(置き場に書けないなど)。眺めることはできる。次に開いたときに、また試す。") }
+        if let message { out.append(message) }
+        return out
+    }
+
+    var body: some View {
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 2) { ForEach(lines, id: \.self) { Text($0) } }
+                .font(.callout).foregroundStyle(Lievre.warning).padding(.horizontal, 16).padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading).background(Lievre.warningSoft)
+        }
+    }
+}
