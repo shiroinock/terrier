@@ -195,7 +195,7 @@ private struct ItemDetail: View {
 
 /// タグの入力欄。打っている途中の文字(末尾のカンマや空白)は、入力欄の側で持つ。
 /// 空白はタグの一部として残す(`machine learning` のようなタグを割らない)。
-private struct TagsField: View {
+struct TagsField: View {
     @Binding var tags: [String]
     @State private var text = ""
     @State private var started = false
@@ -205,6 +205,8 @@ private struct TagsField: View {
             .textFieldStyle(.roundedBorder)
             .onAppear { if !started { text = tags.joined(separator: ", "); started = true } }
             .onChange(of: text) { _, new in
+                // 欄を開いただけなら、カンマの入ったタグを割らない
+                guard new != tags.joined(separator: ", ") else { return }
                 // 欄を開いただけで(文字を直していないのに)タグを書き換えない
                 let parsed = EditableItem.parseTags(new)
                 if parsed != tags { tags = parsed }
@@ -212,7 +214,7 @@ private struct TagsField: View {
     }
 }
 
-private struct LabeledField<Content: View>: View {
+struct LabeledField<Content: View>: View {
     let label: String
     @ViewBuilder let content: Content
     init(_ label: String, @ViewBuilder content: () -> Content) { self.label = label; self.content = content() }

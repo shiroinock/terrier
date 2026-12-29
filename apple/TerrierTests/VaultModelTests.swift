@@ -292,6 +292,159 @@ final class VaultModelTests: XCTestCase {
         XCTAssertGreaterThan(n, 2)
     }
 
+    private func editable() async throws -> VaultModel {
+        let m = try await opened()
+        XCTAssertFalse(m.canEdit, "封をするまでは直さない")
+        await m.seal()
+        XCTAssertTrue(m.canEdit)
+        return m
+    }
+
+    func testAddEditTakeOutPurge() async throws {
+        let m = try await editable()
+        m.folder = "f1"
+        m.add(folder: false)
+        XCTAssertFalse(m.isDirty)
+        m.draft?.title = "作り物の新しいメモ"
+        await m.save()
+        XCTAssertNil(m.draft); XCTAssertEqual(m.selected?.title, "作り物の新しいメモ"); XCTAssertEqual(m.folder, "f1"); XCTAssertNil(m.message)
+        m.go(to: "i1")
+        await m.edit("i1")
+        m.draft?.markdown = "直した本文"
+        await m.save()
+        XCTAssertEqual(m.selected?.markdown, "直した本文"); XCTAssertEqual(m.selected?.pictures.count, 1); XCTAssertTrue(m.problems.isEmpty)
+        await m.takeOut(try XCTUnwrap(m.selected))
+        XCTAssertNil(m.library?.entries["i1"]); XCTAssertTrue(m.message?.contains("外に出した") ?? false)
+        XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: root.appendingPathComponent("items").path).filter { $0.hasSuffix(".md") }.count, 1)
+        await m.delete(try XCTUnwrap(m.library?.entries["f1"]))
+        XCTAssertTrue(m.message?.contains("空にする") ?? false); XCTAssertNotNil(m.library?.entries["f1"])
+        await m.purge()
+        XCTAssertFalse(m.waitingToPurge)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("vault/sample/changes").path), [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("vault/sample/blobs").path), [])
+    }
+
+    /// 書いている途中で画面がロックされても、書きかけを失わない。控えは暗号文だけ
+    func testAnUnfinishedDraftSurvivesTheLock() async throws {
+        let m = try await editable(), file = tmp.appendingPathComponent("state/sample.draft"), fm = FileManager.default
+        await m.edit("n1")
+        m.close()
+        XCTAssertFalse(fm.fileExists(atPath: file.path), "直していなければ、控えない")
+        await m.openWithTouchID()
+        await m.edit("n1")
+        m.draft?.markdown = "書きかけの作り物"
+        m.close()
+        XCTAssertNil(m.draft)
+        XCTAssertNil(try Data(contentsOf: file).range(of: Data("書きかけ".utf8)))
+        await m.openWithTouchID()
+        XCTAssertEqual(m.draft?.markdown, "書きかけの作り物"); XCTAssertTrue(m.isDirty); XCTAssertNotNil(m.message)
+        await m.save()
+        XCTAssertEqual(m.library?.entries["n1"]?.markdown, "書きかけの作り物"); XCTAssertFalse(fm.fileExists(atPath: file.path))
+    }
+
+    /// 書けなかったら、書きかけは画面に残る
+    func testAFailedSaveKeepsTheDraft() async throws {
+        let m = try await editable(), dir = root.appendingPathComponent("vault/sample/changes").path, fm = FileManager.default
+        try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        await m.edit("n1")
+        m.draft?.title = "直した題"
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir)
+        await m.save()
+        XCTAssertEqual(m.draft?.title, "直した題"); XCTAssertNotNil(m.message)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
+        await m.save()
+        XCTAssertNil(m.draft); XCTAssertNil(m.message); XCTAssertEqual(m.library?.entries["n1"]?.title, "直した題")
+    }
+
+    /// 保存の途中で閉じても、保存できた書きかけを「まだ保存していない」と戻さない
+    func testClosingDuringASave() async throws {
+        let m = try await editable(), file = tmp.appendingPathComponent("state/sample.draft"), fm = FileManager.default
+        m.add(folder: false)
+        m.draft?.title = "途中で閉じる"
+        let d = try XCTUnwrap(m.draft)
+        async let saving: Void = m.save()
+        while !m.busy { await Task.yield() }
+        m.close()
+        await saving
+        await m.openWithTouchID()
+        XCTAssertNil(m.draft); XCTAssertFalse(fm.fileExists(atPath: file.path))
+        XCTAssertEqual(m.library?.entries[d.id]?.title, "途中で閉じる"); XCTAssertEqual(m.library?.entries[d.id]?.hasOtherVersions, false)
+        // 保存が終わるのを待たずに、すぐ開き直した
+        await m.edit(d.id)
+        m.draft?.title = "すぐ開き直す"
+        async let again: Void = m.save()
+        while !m.busy { await Task.yield() }
+        m.close()
+        await m.openWithTouchID()
+        await again
+        XCTAssertNil(m.draft); XCTAssertEqual(m.library?.entries[d.id]?.title, "すぐ開き直す"); XCTAssertEqual(m.library?.entries[d.id]?.hasOtherVersions, false)
+        // アプリが終わって、控えだけが残ったとき
+        m.close()
+        let last = try await savedDraft(m, d.id)
+        try last.sealed(VaultKey(vaultID: "sample", master: master)).write(to: file)
+        await m.openWithTouchID()
+        XCTAssertNil(m.draft); XCTAssertFalse(fm.fileExists(atPath: file.path))
+    }
+
+    /// 保存した書きかけを返して、閉じる
+    private func savedDraft(_ m: VaultModel, _ id: String) async throws -> VaultDraft {
+        await m.openWithTouchID()
+        await m.edit(id)
+        m.draft?.markdown = "もう一度"
+        let d = try XCTUnwrap(m.draft)
+        await m.save()
+        m.close()
+        return d
+    }
+
+    /// いちばん上のフォルダも、一覧で何も選んでいなければ直せる
+    func testTheOpenFolderCanBeEdited() async throws {
+        let m = try await editable()
+        m.folder = "f3"
+        XCTAssertNil(m.selected); XCTAssertEqual(m.target?.id, "f3")
+        await m.edit("f3"); m.draft?.title = "直した書類"; await m.save()
+        XCTAssertEqual(m.target?.title, "直した書類")
+        await m.delete(try XCTUnwrap(m.target))
+        XCTAssertNil(m.library?.entries["f3"])
+        m.search = "旅"
+        XCTAssertNil(m.target)
+    }
+
+    /// カンマの入ったタグを、欄を開いただけで割らない
+    func testOpeningTheFormKeepsTags() async throws {
+        let m = try await editable()
+        await m.edit("n1")
+        m.draft?.tags = ["東京、大阪", "a, b"]
+        try await SnapshotTests().renderLoaded(TagsField(tags: Binding(get: { m.draft?.tags ?? [] }, set: { m.draft?.tags = $0 })), size: CGSize(width: 400, height: 60), name: "mac-vault-tags.png")
+        XCTAssertEqual(m.draft?.tags, ["東京、大阪", "a, b"])
+    }
+
+    /// 控えを書けないときは、人が閉じようとしても閉じない。ロックでは閉じて、失ったことを知らせる
+    func testADraftThatCannotBeKept() async throws {
+        let m = try await editable(), state = tmp.appendingPathComponent("state").path, fm = FileManager.default
+        await m.edit("n1")
+        m.draft?.title = "控えられない"
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: state)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: state) }
+        m.closeByPerson()
+        XCTAssertEqual(m.state, .open); XCTAssertEqual(m.draft?.title, "控えられない"); XCTAssertNotNil(m.message)
+        m.close()
+        m.close()   // 続けてスリープした
+        XCTAssertEqual(m.state, .closed); XCTAssertTrue(m.message?.contains("控えられなかった") ?? false)
+    }
+
+    /// 詰め直しを書けなかったら、捨てたとは言わない
+    func testAFailedPurgeIsNotCalledDone() async throws {
+        let m = try await editable(), base = root.appendingPathComponent("vault/sample/base").path, fm = FileManager.default
+        await m.delete(try XCTUnwrap(m.library?.entries["n2"]))
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: base)
+        await m.purge()
+        XCTAssertFalse(m.waitingToPurge); XCTAssertTrue(m.message?.contains("書けなかった") ?? false)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: base)
+        await m.purge()
+        XCTAssertTrue(m.message?.contains("捨てた") ?? false)
+    }
+
     func testTrialUsesAFakeKeyOnly() async throws {
         let m = model()
         await m.tryTouchID()
@@ -328,5 +481,9 @@ final class VaultModelTests: XCTestCase {
         m.look(root: root)
         if m.state != .open { await m.open(recovery: code); m.go(to: "i1") }
         try await snap.renderLoaded(VaultView(vault: m, root: root), size: size, name: "mac-vault-open-dark.png", dark: true)
+        m.look(root: root)
+        if m.state != .open { await m.open(recovery: code); m.go(to: "i1") }
+        await m.edit("i1")
+        try await snap.renderLoaded(VaultView(vault: m, root: root), size: size, name: "mac-vault-edit-light.png")
     }
 }

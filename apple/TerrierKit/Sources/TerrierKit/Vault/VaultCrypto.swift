@@ -10,6 +10,7 @@ public enum VaultError: Error, Equatable {
     case strayPicture             // 画像を足す変更に、それを指す資料が入っていない
     case wrongVault               // 別の保管庫の鍵・中身を渡した
     case incomplete               // 足りないファイルがあるので、できない
+    case leftovers            // 詰め直しはできたが、前のファイルを片付けられなかった
 }
 
 /// 保管庫の鍵を包んだもの。nou の envelope と同じ形
