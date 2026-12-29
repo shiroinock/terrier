@@ -9,24 +9,36 @@ case "$dest" in
   /*.app) ;;
   *) echo "入れる先は、絶対パスの .app にする: $dest" >&2; exit 2 ;;
 esac
-# Nix のシェルの中から流されても、Xcode の SDK と道具を使う
-unset SDKROOT DEVELOPER_DIR CC CXX LD
+# Nix のシェルの中から流されても、Xcode の SDK と道具を使う。人が DEVELOPER_DIR で選んだ Xcode は、そのまま使う
+case "${DEVELOPER_DIR:-}" in /nix/store/*) unset DEVELOPER_DIR ;; esac
+case "${SDKROOT:-}" in /nix/store/*) unset SDKROOT ;; esac
+unset CC CXX LD
 if ! xcodebuild -version >/dev/null 2>&1; then
   echo "xcodebuild が使えない。Xcode を入れて、一度開く(xcode-select -p が Xcode.app の中を指すこと)" >&2
   exit 1
 fi
 # よそのアプリを上書きしない
-if [ -e "$dest" ]; then
-  id="$(plutil -extract CFBundleIdentifier raw -o - "$dest/Contents/Info.plist" 2>/dev/null || true)"
-  if [ "$id" != dev.shiroinock.terrier ]; then
-    echo "$dest は terrier のアプリでないので、触らない" >&2
-    exit 1
+check_dest() {
+  if [ -e "$dest" ]; then
+    id="$(plutil -extract CFBundleIdentifier raw -o - "$dest/Contents/Info.plist" 2>/dev/null || true)"
+    if [ "$id" != dev.shiroinock.terrier ]; then
+      echo "$dest は terrier のアプリでないので、触らない" >&2
+      exit 1
+    fi
   fi
-fi
+}
+check_dest
 
 work="$(mktemp -d)"
-tmp="$dest.installing"
-trap 'rm -rf "$work" "$tmp"' EXIT
+mkdir -p "$(dirname "$dest")"
+# 入れ替えに使う、この回だけのフォルダ(同じディスクの上でないと、一息に動かせない)
+stage="$(mktemp -d "$(dirname "$dest")/.terrier-install.XXXXXX")"
+cleanup() {
+  # 入れ替えの途中で止まったら、前のアプリを戻す
+  if [ -e "$stage/old.app" ] && [ ! -e "$dest" ]; then mv "$stage/old.app" "$dest"; fi
+  rm -rf "$work" "$stage"
+}
+trap cleanup EXIT
 cp -R "$src" "$work/apple"   # store の中は書けないので、写して組む
 chmod -R u+w "$work/apple"
 cd "$work/apple"
@@ -38,12 +50,11 @@ if ! xcodebuild -project Terrier.xcodeproj -scheme Terrier -configuration Releas
   exit 1
 fi
 
-# 隣に写してから入れ替える(途中で止まっても、前のアプリを壊さない)
-mkdir -p "$(dirname "$dest")"
-rm -rf "$tmp"
-ditto "$work/build/Build/Products/Release/Terrier.app" "$tmp"
-codesign --verify --strict "$tmp"
-rm -rf "$dest"
-mv "$tmp" "$dest"
+# 隣に写して確かめてから、名前を替えて入れ替える(前のアプリを消すのは、最後の片付けで)
+ditto "$work/build/Build/Products/Release/Terrier.app" "$stage/new.app"
+codesign --verify --strict "$stage/new.app"
+check_dest   # 組み立てているあいだに、ほかのものが置かれたかもしれない
+if [ -e "$dest" ]; then mv "$dest" "$stage/old.app"; fi
+mv "$stage/new.app" "$dest"
 echo "$dest"
 if pgrep -qx Terrier; then echo "開いている terrier は、開き直すと新しくなる" >&2; fi
