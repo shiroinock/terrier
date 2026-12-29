@@ -1,7 +1,7 @@
 import Foundation
 
 /// 一覧用の索引(library.sqlite)の読み出し。
-/// SQLite の接続は読み出しだけで、OS の SQLite は直列(serialized)で動くので、スレッドをまたいで渡してよい。
+/// SQLite の接続は読み出しだけで、直列(serialized)で開いているので、スレッドをまたいで渡してよい。
 public final class LibraryIndex: @unchecked Sendable {
     public let manifest: Manifest
     private let db: SQLiteDB

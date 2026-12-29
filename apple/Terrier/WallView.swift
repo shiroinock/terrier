@@ -34,7 +34,7 @@ struct WallView: View {
         .background(Lievre.bg)
         .overlay { if wall.isEmpty { empty } }
         .safeAreaInset(edge: .top, spacing: 0) { notices }
-        .overlay { if let id = wall.open, let cell = wall.cells[id] { PostPanel(model: model, wall: wall, cell: cell) } }
+        .overlay { if let cell = wall.opened { PostPanel(model: model, wall: wall, cell: cell) } }
         .navigationTitle(model.title(for: model.filter))
         .navigationSubtitle("\(wall.ids.count) 件")
         .searchable(text: $model.search, placement: .toolbar, prompt: "題・URL・タグ・本文の抜粋を探す")
@@ -80,7 +80,7 @@ struct WallCard: View {
     let cell: WallCell
 
     var body: some View {
-        Button { wall.open = cell.id } label: {
+        Button { wall.open(cell.id) } label: {
             VStack(alignment: .leading, spacing: 0) {
                 if !cell.images.isEmpty {
                     Mosaic(wall: wall, cell: cell).frame(width: wall.cardWidth, height: wall.pictureHeight(cell)).clipped()
@@ -191,16 +191,26 @@ struct PictureView: View {
     }
 
     private func load() async {
+        image = nil
         failed = false
-        do {
-            let p = try await wall.pictures.picture(itemID: itemID, url: url)
-            let i = await PictureMemory.image(p.file, pixels: pixels)
-            guard !Task.isCancelled else { return }
-            image = i
-            failed = i == nil
-            wall.learned(url, aspect: p.aspect)
-        } catch {
-            if !Task.isCancelled { failed = true }
+        var wait = 6.0
+        while !Task.isCancelled {
+            do {
+                let p = try await wall.pictures.picture(itemID: itemID, url: url)
+                let i = await PictureMemory.image(p.file, pixels: pixels)
+                guard !Task.isCancelled else { return }
+                image = i
+                failed = i == nil
+                wall.learned(url, aspect: p.aspect, itemID: itemID)
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                failed = true
+                // つながらないだけなら、見えているあいだ、間を空けて聞き直す
+                guard error is URLError || (error as? PictureStore.Failure)?.mayPass == true else { return }
+                try? await Task.sleep(for: .seconds(wait))
+                wait = min(60, wait * 2)
+            }
         }
     }
 }

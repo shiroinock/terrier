@@ -70,6 +70,77 @@ final class WallTests: XCTestCase {
         XCTAssertNotNil(f.model.wall.problem)
     }
 
+    func testAPastedPostIsInTheBookBeforeTheIndexKnows() async throws {
+        let f = try F(self)
+        try await f.openWall()
+        let w = f.model.wall
+        await w.set(F.id(1), in: F.tool, to: true)?.value
+        await w.set(F.id(0), in: F.ui, to: false)?.value
+        f.model.go(to: .collection(F.tool)); try await f.settle()
+        XCTAssertEqual(w.columns.joined().map { $0 }, [F.id(1)])
+        f.model.go(to: .collection(F.ui)); try await f.settle()
+        XCTAssertTrue(w.isEmpty)
+        // 別の画面を見ているあいだに索引が追いついても、2 重に数えない
+        f.model.go(to: .inbox)
+        let later = ItemStore.iso(Date().addingTimeInterval(5))
+        try f.publish(F.sample(), pasted: [1: [F.tool]], updated: [0: later, 1: later])
+        await f.model.reloadIndex()
+        XCTAssertEqual([w.count(of: F.ui), w.count(of: F.tool)], [0, 1])
+    }
+
+    func testAFailureAmongOthersOnlyTakesItselfBack() async throws {
+        let f = try F(self)
+        try await f.openWall()
+        let w = f.model.wall, id = F.id(1), path = f.root.appendingPathComponent(f.path(1))
+        await w.set(id, in: F.ui, to: true)?.value
+        let text = try String(contentsOf: path, encoding: .utf8)
+        try FileManager.default.removeItem(at: path)
+        await w.set(id, in: F.tool, to: true)?.value
+        XCTAssertEqual(w.collections(of: id), [F.ui])
+        try text.write(to: path, atomically: true, encoding: .utf8)
+        // そのあとも、索引に付いていく
+        try f.publish(F.sample(), pasted: [:], updated: [1: ItemStore.iso(Date().addingTimeInterval(5))])
+        await f.model.reloadIndex(); try await f.settle()
+        XCTAssertEqual(w.collections(of: id), [])
+    }
+
+    func testThePanelStaysWhileThePostLeavesTheList() async throws {
+        let f = try F(self)
+        try await f.openWall()
+        let w = f.model.wall
+        w.onlyUnpasted = true; try await f.settle()
+        w.open(F.id(1))
+        await w.set(F.id(1), in: F.ui, to: true)?.value
+        try f.publish(F.sample(), pasted: [0: [F.ui], 1: [F.ui]], updated: [1: ItemStore.iso(Date().addingTimeInterval(5))])
+        await f.model.reloadIndex(); try await f.settle()
+        XCTAssertFalse(w.ids.contains(F.id(1)))
+        XCTAssertEqual(w.opened?.id, F.id(1), "2 つめに入れる前に閉じない")
+        await w.set(F.id(1), in: F.tool, to: true)?.value
+        XCTAssertEqual(Set(try file(f, 1).collections), [F.ui, F.tool])
+        w.close()
+        w.onlyUnpasted = false; try await f.settle()
+        XCTAssertNil(w.opened, "ひとりでに開き直さない")
+    }
+
+    func testAResolvedConflictUsesTheFileThatIsLeft() async throws {
+        let f = try F(self)
+        try await f.openWall()
+        let kept = "items/\(F.id(1))-post 2.md"
+        try FileManager.default.moveItem(at: f.root.appendingPathComponent(f.path(1)), to: f.root.appendingPathComponent(kept))
+        f.model.wall.resolvePath = { $0 == f.path(1) ? kept : $0 }
+        await f.model.wall.set(F.id(1), in: F.ui, to: true)?.value
+        XCTAssertNil(f.model.wall.problem)
+        XCTAssertEqual(try ItemStore.load(root: f.root, path: kept).collections, [F.ui])
+    }
+
+    func testCutTextIsNoticed() {
+        let it = Item(id: "x", path: "", type: "clip", title: "見本 (@m): 文", url: "https://x.com/m/status/1")
+        let family = "👨\u{200d}👩\u{200d}👧"
+        XCTAssertTrue(WallCell(item: it, card: PostCard(text: family + String(repeating: "あ", count: 590) + "…")).isCut)
+        XCTAssertTrue(WallCell(item: it, card: PostCard(text: "短い", quoteText: String(repeating: "あ", count: 300) + "…")).isCut)
+        XCTAssertFalse(WallCell(item: it, card: PostCard(text: "つづく…")).isCut)
+    }
+
     func testMakingABook() async throws {
         let f = try F(self)
         try await f.openWall()
@@ -80,6 +151,10 @@ final class WallTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: f.root.appendingPathComponent(b.path).path))
         XCTAssertTrue(f.model.isWall(.collection(b.id)))
         XCTAssertEqual(f.model.title(for: .collection(b.id)), "読みもの")
+        async let one = w.createBook("二度押し"), two = w.createBook("二度押し")
+        let both = await [one, two]
+        XCTAssertEqual(both.compactMap { $0 }.count, 1)
+        XCTAssertNil(w.problem, "作れたのに、失敗と言わない")
         let again = await w.createBook("読みもの")
         XCTAssertNil(again)
         XCTAssertNotNil(w.problem)
@@ -145,6 +220,7 @@ final class WallTests: XCTestCase {
         await f.model.reloadIndex(); try await f.settle()
         XCTAssertEqual(w.generation, g)
         XCTAssertEqual(w.columns.joined().count, 120)
+        for (a, b) in zip(before, w.columns) { XCTAssertEqual(a, Array(b.prefix(a.count)), "置いたカードは、ほかの列へ移さない") }
     }
 
     func testAuthor() {
@@ -166,7 +242,25 @@ final class WallTests: XCTestCase {
         XCTAssertEqual(f.model.wall.ids.count, 50_000)
         time("読み足す", 1000) { f.model.wall.appeared(F.id(55)) }
         try await f.settle()
-        time("幅を変える(120 枚)", 3000) { f.model.wall.cardWidth = 320 }
+        // 深くまで見たあとでも、読み足しと索引の読み直しが画面を長く止めない
+        f.model.wall.load(20_000)
+        for _ in 0..<600 where f.model.wall.columns.joined().count < 20_000 { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertGreaterThan(f.model.wall.columns.joined().count, 20_000)
+        let w = f.model.wall
+        func longestStop(_ name: String, _ limit: Double, until done: () -> Bool) async throws {
+            var worst = 0.0
+            for _ in 0..<2000 {
+                let t = Date(); try await Task.sleep(for: .milliseconds(2)); worst = max(worst, Date().timeIntervalSince(t) * 1000)
+                if done() { break }
+            }
+            print("MEASURE \(name) \(Int(worst)) ms"); XCTAssertLessThan(worst, limit, name)
+        }
+        let n = w.columns.joined().count
+        w.appeared(w.ids[n - 1])
+        try await longestStop("2 万枚のあとの読み足し(最長の停止)", 1000) { w.columns.joined().count > n }
+        try f.publish(posts.dropLast(), pasted: [:])
+        await f.model.reloadIndex()
+        try await longestStop("2 万枚のあとの索引の読み直し(最長の停止)", 2000) { false || w.ids.count == 49_999 && w.isSettled }
     }
 
     func testRenderWall() async throws {
@@ -180,11 +274,11 @@ final class WallTests: XCTestCase {
         let size = CGSize(width: 1440, height: 900)
         try await snap.renderLoaded(window(), size: size, name: "mac-wall-light.png")
         try await snap.renderLoaded(window(), size: size, name: "mac-wall-dark.png", dark: true)
-        f.model.wall.open = F.id(3)
+        f.model.wall.open(F.id(3))
         try await snap.renderLoaded(window(), size: size, name: "mac-wall-open-light.png")
-        f.model.wall.open = F.id(4)
+        f.model.wall.open(F.id(4))
         try await snap.renderLoaded(window(), size: size, name: "mac-wall-open-text-light.png")
-        f.model.wall.open = nil
+        f.model.wall.close()
         XCTAssertEqual(NoNetwork.asked, 0, "手元に写しがあれば、通信しない")
         f.model.go(to: .collection(F.ui))
         try await f.settle()

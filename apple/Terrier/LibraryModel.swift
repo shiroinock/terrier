@@ -58,6 +58,7 @@ final class LibraryModel {
             .appendingPathComponent("dev.shiroinock.terrier")
         wall = WallModel(pictures: pictures ?? PictureStore(dir: self.cacheDir.appendingPathComponent("images")), defaults: defaults)
         root = RootResolver.resolve(env: env, configFile: configFile, saved: defaults.string(forKey: "root"))
+        wall.resolvePath = { [weak self] in self?.status.redirects[$0] ?? $0 }
         status.refresh = { [weak self] in await self?.refreshStatus() }
     }
 

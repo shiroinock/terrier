@@ -11,7 +11,7 @@ struct PostPanel: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.45).contentShape(Rectangle()).onTapGesture { wall.open = nil }
+            Color.black.opacity(0.45).contentShape(Rectangle()).onTapGesture { wall.close() }
                 .accessibilityHidden(true)
             HStack(spacing: 0) {
                 if cell.images.isEmpty {
@@ -84,7 +84,7 @@ struct PostPanel: View {
                     Link(cell.handle == nil ? "元のページを開く" : "X で開く", destination: u).buttonStyle(.bordered)
                 }
                 Spacer()
-                Button("閉じる") { wall.open = nil }.keyboardShortcut(.cancelAction)
+                Button("閉じる") { wall.close() }.keyboardShortcut(.cancelAction)
             }
         }
         .padding(20).foregroundStyle(Lievre.text)
@@ -95,7 +95,7 @@ struct PostPanel: View {
         shown = 0
         full = nil
         guard cell.isCut || cell.handle == nil, let root = model.root else { return }
-        let path = cell.item.path
+        let path = wall.resolvePath(cell.item.path)
         let body = await Task.detached(priority: .userInitiated) { try? ItemStore.load(root: root, path: path).body }.value
         guard !Task.isCancelled, let body else { return }
         let text = cell.isCut ? Self.section("本文", of: body) ?? body : body
@@ -137,9 +137,9 @@ struct BookPicker: View {
                 .toggleStyle(.checkbox)
             }
             HStack {
-                TextField("", text: $title, prompt: Text("新しいスクラップブックの名前")).textFieldStyle(.roundedBorder).onSubmit(create)
+                TextField("", text: $title, prompt: Text("新しいスクラップブックの名前")).textFieldStyle(.roundedBorder).onSubmit(create).disabled(wall.creating)
                     .accessibilityLabel("新しいスクラップブックの名前")
-                Button("作る", action: create).disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("作る", action: create).disabled(wall.creating || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
     }

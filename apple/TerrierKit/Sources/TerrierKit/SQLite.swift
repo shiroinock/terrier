@@ -41,7 +41,8 @@ public final class SQLiteDB {
 
     public init(path: String) throws {
         var handle: OpaquePointer?
-        let rc = sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY, nil)
+        // FULLMUTEX: 1 つの接続を、画面と裏の仕事の両方から使う(OS の SQLite は、指定しないと同時に使えない)
+        let rc = sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil)
         if rc != SQLITE_OK {
             let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "code \(rc)"
             sqlite3_close(handle)
