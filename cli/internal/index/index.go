@@ -22,6 +22,7 @@ import (
 
 	"github.com/shiroinock/terrier/cli/internal/doc"
 	"github.com/shiroinock/terrier/cli/internal/telemetry"
+	"github.com/shiroinock/terrier/cli/internal/xpost"
 	_ "modernc.org/sqlite"
 )
 
@@ -321,7 +322,7 @@ func build(o Options) (*Result, error) {
 	idxDir := filepath.Join(o.Root, "index")
 	prev := readManifest(filepath.Join(idxDir, "manifest.json"))
 	res.Generation = prev.Generation
-	unchanged := res.Reread == 0 && res.Removed == 0 && prev.Generation > 0 &&
+	unchanged := res.Reread == 0 && res.Removed == 0 && prev.Generation > 0 && prev.LibrarySchema == librarySchemaVersion &&
 		fileExists(filepath.Join(idxDir, "library.sqlite")) && fileExists(filepath.Join(idxDir, "fulltext.sqlite"))
 
 	conflicts := findConflicts(all)
@@ -350,7 +351,7 @@ func build(o Options) (*Result, error) {
 		return res, tx.Commit()
 	}
 
-	if o.MinInterval > 0 && prev.Generation > 0 {
+	if o.MinInterval > 0 && prev.Generation > 0 && prev.LibrarySchema == librarySchemaVersion {
 		if t, err := time.Parse(time.RFC3339, prev.BuiltAt); err == nil && time.Since(t) < o.MinInterval {
 			return res, nil // too soon: the work state is not committed, so this is retried
 		}
@@ -384,7 +385,9 @@ func build(o Options) (*Result, error) {
 	man := Manifest{
 		Version:    1,
 		Generation: res.Generation,
-		BuiltAt:    time.Now().UTC().Format(time.RFC3339),
+
+		LibrarySchema: librarySchemaVersion,
+		BuiltAt:       time.Now().UTC().Format(time.RFC3339),
 		Counts: map[string]int{"items": res.Items, "collections": res.Collections, "conflicts": res.Conflicts,
 			"capture_failed": res.CaptureFailed},
 		Ingest:    prev.Ingest,
@@ -412,11 +415,14 @@ func build(o Options) (*Result, error) {
 
 // Manifest is index/manifest.json.
 type Manifest struct {
-	Version    int                 `json:"version"`
-	Generation int                 `json:"generation"`
-	BuiltAt    string              `json:"built_at"`
-	Counts     map[string]int      `json:"counts"`
-	Files      map[string]FileInfo `json:"files"`
+	Version    int    `json:"version"`
+	Generation int    `json:"generation"`
+	BuiltAt    string `json:"built_at"`
+	// LibrarySchema is the shape of library.sqlite. When it is not the one this CLI writes, the next
+	// build publishes again even though no file changed.
+	LibrarySchema int                 `json:"library_schema,omitempty"`
+	Counts        map[string]int      `json:"counts"`
+	Files         map[string]FileInfo `json:"files"`
 	// Ingest is written by `terrier ingest` and carried over by index builds.
 	Ingest json.RawMessage `json:"ingest,omitempty"`
 	// Summarize is written by `terrier summarize` and carried over the same way.
@@ -534,6 +540,10 @@ func openFresh(path string) (*sql.DB, error) {
 	return db, nil
 }
 
+// librarySchemaVersion goes up when librarySchema or what is put into it changes. Tables and columns are
+// only added: an app that is older than the index keeps working. 2: cards.
+const librarySchemaVersion = 2
+
 const librarySchema = `
 CREATE TABLE items (
   id TEXT PRIMARY KEY, path TEXT NOT NULL, type TEXT, title TEXT, url TEXT, site TEXT, status TEXT,
@@ -554,6 +564,7 @@ CREATE TABLE collections (
   created TEXT, updated TEXT, excerpt TEXT
 );
 CREATE TABLE collection_parents (collection_id TEXT NOT NULL, parent_id TEXT NOT NULL, PRIMARY KEY(collection_id, parent_id)) WITHOUT ROWID;
+CREATE TABLE cards (item_id TEXT PRIMARY KEY, text TEXT, images TEXT, quote_author TEXT, quote_text TEXT) WITHOUT ROWID;
 CREATE TABLE conflicts (id TEXT, kind TEXT NOT NULL, paths TEXT, detail TEXT);
 CREATE VIRTUAL TABLE items_fts USING fts5(title, url, tags, excerpt, tokenize='trigram');
 `
@@ -607,6 +618,9 @@ func writeLibrary(path string, all []row, conflicts []conflict) error {
 			nullStr(m.Published), nullStr(m.Thumbnail), r.Excerpt, nullStr(m.Capture.State), watch, vid, ch, chn, dur, sh); err != nil {
 			return err
 		}
+		if err := writeCard(tx, r); err != nil {
+			return err
+		}
 		for _, c := range m.Collections {
 			if _, err := tx.Exec(`INSERT OR IGNORE INTO item_collections VALUES(?,?)`, r.ID, c); err != nil {
 				return err
@@ -632,6 +646,36 @@ func writeLibrary(path string, all []row, conflicts []conflict) error {
 	}
 	_, err = db.Exec(`PRAGMA user_version=1`)
 	return err
+}
+
+// writeCard keeps what the app shows of a post of X on its wall, taken from "## 本文" only: the excerpt
+// has the person's notes and the summary in it, and only the first picture is in the frontmatter. A
+// post that is gone has no pictures here, because its text was replaced.
+func writeCard(tx *sql.Tx, r row) error {
+	if !xpost.IsPostURL(r.Meta.URL) {
+		return nil
+	}
+	section, _ := doc.SectionText(r.Body, "本文")
+	c := xpost.ParseBody(section)
+	images := c.Images
+	if images == nil {
+		images = []string{}
+	}
+	ij, err := json.Marshal(images)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO cards VALUES(?,?,?,?,?)`, r.ID, cut(c.Text, 600), string(ij), nullStr(c.QuoteAuthor), nullStr(cut(c.QuoteText, 300)))
+	return err
+}
+
+// cut keeps the first n characters. A cut text ends with "…".
+func cut(s string, n int) string {
+	rs := []rune(s)
+	if len(rs) <= n {
+		return s
+	}
+	return strings.TrimSpace(string(rs[:n])) + "…"
 }
 
 func writeFulltext(path string, all []row) error {

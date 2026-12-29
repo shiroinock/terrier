@@ -59,6 +59,7 @@ sqlite3 index/library.sqlite "select rowid, title from items_fts where items_fts
 sqlite3 index/fulltext.sqlite "select id from fts where fts match 'Transformer'"                # 本文
 ```
 
+- `cards` は、X の投稿の「## 本文」から取り出した、アプリのカード用の中身(`text` は先頭 600 字・`images` は画像の URL の JSON の並び・`quote_author`・`quote_text`)。
 - 全文索引の `fts` は trigram なので、3 字未満の語は効かない。2 字以下は `library.sqlite` の題・タグへの `LIKE` を使う。
 - 索引は CLI が作る。ファイルを編集したあとの反映は `terrier index build`。
 
