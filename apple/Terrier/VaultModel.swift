@@ -39,6 +39,8 @@ final class VaultModel {
     /// 写したままの束を使っている:数を人に見せ、合っていれば封をする
     private(set) var imported: VaultStore.Imported?
     private(set) var sealing = false
+    /// 要らなくなったファイルを片付けられなかった
+    private(set) var untidy = false
     /// 閉じた画面に出す知らせ
     private(set) var message: String?
     private(set) var trial: String?
@@ -140,14 +142,14 @@ final class VaultModel {
     func openWithTouchID() async {
         guard let store = enrolled, state == .closed else { return }
         let id = store.envelope.vaultID, quick = self.quick
-        await start(store) {
+        await start(store, touchID: true) {
             var d = try quick.unlock(id, reason: "保管庫を開く")
             defer { d.resetBytes(in: 0..<d.count) }
             return try VaultKey(vaultID: id, master: d)
         }
     }
 
-    private func start(_ store: VaultStore, _ unlock: @escaping @Sendable () throws -> VaultKey) async {
+    private func start(_ store: VaultStore, touchID: Bool = false, _ unlock: @escaping @Sendable () throws -> VaultKey) async {
         token += 1
         let token = self.token, seen = remembered(store)
         let opening = Opening()
@@ -159,7 +161,8 @@ final class VaultModel {
                 let key = try unlock()
                 try opening.check()
                 let c = store.open(key, remembered: seen)
-                if c.isWrongKey { throw VaultQuickKeyError.needsRecovery }
+                // Recovery Key は、鍵を包んだものと照らし済み。それで 1 つも開けないのは、ファイルのほうが壊れている(開いて知らせる)
+                if touchID, c.isWrongKey { throw VaultQuickKeyError.needsRecovery }
                 try opening.check()
                 // できなくても(読むだけの置き場・容量の不足)、眺められるようにする
                 let tidy = Self.tidy(store, c, key)
@@ -176,7 +179,7 @@ final class VaultModel {
             show(contents, library)
             folder = library.roots.first
             state = .open
-            if !tidy { message = "保管庫のファイルを整理できなかった(置き場に書けない・空きが足りないなど)。眺めることはできる" }
+            untidy = !tidy
             touch()
             watchIdle()
             watchInputs()
@@ -196,21 +199,26 @@ final class VaultModel {
 
     /// 写したままの束を、鍵付きの束に置き換える。人が数を確かめてから押す
     func seal() async {
-        guard state == .open, canSeal, !sealing, let store, let key else { return }
+        guard state == .open, canSeal, !sealing, let store, let key, let confirmed = imported else { return }
         sealing = true
+        message = nil
         let token = self.token, seen = remembered(store)
-        let done = await Task.detached(priority: .userInitiated) { () -> Bool in
-            do { return try key.use { k in
+        let failed = await Task.detached(priority: .userInitiated) { () -> String? in
+            key.use { k -> String? in
                 let c = store.open(k, remembered: seen)
-                guard c.needsSealing else { return true }
-                try store.compact(c, key: k)
-                return true
-            } ?? false } catch { return false }
+                guard c.needsSealing else { return nil }
+                // 見せた数と違うものに、封をしない
+                guard c.imported == confirmed, !c.problems.mayBeStale else { return "数を見せたあとに、置き場の中身が変わった。もう一度確かめてから封をする" }
+                do { try store.compact(c, key: k); return nil } catch {
+                    // 束は書けていて、前のファイルの片付けだけができなかったのなら、封はできている(片付けは、次に開いたときにまた試す)
+                    return store.open(k, remembered: seen).needsSealing ? "封をできなかった(置き場に書けない・空きが足りないなど)。写したものは、そのまま残っている" : nil
+                }
+            } ?? nil
         }.value
         sealing = false
         guard token == self.token else { return }
-        if !done { message = "封をできなかった(置き場に書けない・空きが足りないなど)。写したものは、そのまま残っている" }
         await reload()
+        if token == self.token { message = failed }
     }
 
     private func show(_ c: VaultStore.Contents, _ l: VaultLibrary) {
@@ -239,16 +247,15 @@ final class VaultModel {
         reloading = true
         let token = self.token, seen = remembered(store)
         let r = await Task.detached(priority: .userInitiated) {
-            key.use { k -> (VaultStore.Contents, VaultLibrary) in
+            key.use { k -> (VaultStore.Contents, VaultLibrary, Bool) in
                 let c = store.open(k, remembered: seen)
-                _ = Self.tidy(store, c, k)
-                return (c, VaultLibrary(c))
+                return (c, VaultLibrary(c), Self.tidy(store, c, k))
             }
         }.value
         reloading = false
         let again = reloadAgain
         reloadAgain = false
-        if token == self.token, let r { show(r.0, r.1) }
+        if token == self.token, let r { show(r.0, r.1); untidy = !r.2 }
         if again { await reload() }
     }
 
@@ -269,6 +276,7 @@ final class VaultModel {
         library = nil
         problems = .init()
         imported = nil
+        untidy = false
         selection = nil
         folder = nil
         search = ""

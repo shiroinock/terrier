@@ -135,7 +135,10 @@ final class VaultModelTests: XCTestCase {
         await m.open(recovery: code)
         XCTAssertEqual(m.state, .open); XCTAssertEqual(m.library?.entries.isEmpty, false)
         await m.seal()
-        XCTAssertNotNil(m.message); XCTAssertNotNil(m.imported); XCTAssertEqual(m.library?.entries.isEmpty, false)
+        XCTAssertTrue(m.message?.contains("封をできなかった") ?? false); XCTAssertNotNil(m.imported); XCTAssertEqual(m.library?.entries.isEmpty, false)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
+        await m.seal()
+        XCTAssertNil(m.message, "うまくいったら、前の知らせを残さない"); XCTAssertNil(m.imported)
     }
 
     /// 読めない保管庫が隣にあっても、開けるものを開く
@@ -146,6 +149,40 @@ final class VaultModelTests: XCTestCase {
         XCTAssertEqual([m.state], [.closed]); XCTAssertEqual(m.otherVaults, 1)
         await m.open(recovery: code)
         XCTAssertEqual(m.state, .open)
+    }
+
+    /// 正しい Recovery Key なら、ファイルが壊れていても開いて、壊れていると知らせる
+    func testADamagedImportIsNotBlamedOnTheKey() async throws {
+        try makeVault()
+        try Data("壊れた".utf8).write(to: root.appendingPathComponent("vault/sample/import.vault"))
+        let m = model(); m.look(root: root)
+        await m.open(recovery: code)
+        XCTAssertEqual(m.state, .open); XCTAssertEqual(m.problems.damagedFiles, ["import.vault"]); XCTAssertFalse(m.canSeal)
+    }
+
+    /// 数を見せたあとに中身が変わったら、封をしない
+    func testSealsOnlyWhatWasShown() async throws {
+        let m = try await opened(), imp = root.appendingPathComponent("vault/sample/import.vault")
+        var j = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: imp)) as? [String: Any])
+        j["records"] = Array(try XCTUnwrap(j["records"] as? [Any]).dropLast())
+        try JSONSerialization.data(withJSONObject: j).write(to: imp)
+        await m.seal()
+        XCTAssertNotNil(m.message); XCTAssertEqual(m.imported?.records, 6)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: imp.path))
+    }
+
+    /// 封はできて、前のファイルの片付けだけができなかった
+    func testSealedEvenIfTidyingFails() async throws {
+        let m = try await opened(), dir = root.appendingPathComponent("vault/sample"), fm = FileManager.default
+        try fm.createDirectory(at: dir.appendingPathComponent("base"), withIntermediateDirectories: true)
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path) }
+        await m.seal()
+        XCTAssertNil(m.imported); XCTAssertNil(m.message); XCTAssertTrue(m.untidy)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        await m.reload()
+        XCTAssertFalse(m.untidy)
+        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("import.vault").path))
     }
 
     /// 控えの鍵が、いまの保管庫と合わない

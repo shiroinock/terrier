@@ -114,7 +114,7 @@ private struct VaultBrowser: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VaultNotices(problems: vault.problems, unknown: library.unknown.count, message: vault.message)
+            VaultNotices(problems: vault.problems, unknown: library.unknown.count, untidy: vault.untidy, message: vault.message)
             if let i = vault.imported { VaultSeal(vault: vault, imported: i) }
             HStack(spacing: 0) {
                 VaultFolders(vault: vault, library: library).frame(width: 220)
@@ -320,6 +320,7 @@ private struct VaultSeal: View {
 private struct VaultNotices: View {
     let problems: VaultStore.Problems
     let unknown: Int
+    let untidy: Bool
     let message: String?
 
     private var lines: [String] {
@@ -332,6 +333,7 @@ private struct VaultNotices: View {
         if !p.damagedRecords.isEmpty { out.append("暗号の合わない記録が \(p.damagedRecords.count) 件ある。") }
         if !p.missingBlobs.isEmpty { out.append("見当たらない画像が \(p.missingBlobs.count) 枚ある。") }
         if unknown > 0 { out.append("形の分からない記録が \(unknown) 件ある(消していない)。") }
+        if untidy { out.append("要らなくなったファイルを片付けられなかった(置き場に書けないなど)。眺めることはできる。次に開いたときに、また試す。") }
         if let message { out.append(message) }
         return out
     }
