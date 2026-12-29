@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	_ "modernc.org/sqlite"
@@ -50,8 +51,9 @@ type record struct {
 }
 
 type blob struct {
-	ID       string `json:"id"`
-	ByteSize int64  `json:"byte_size"`
+	ID         string `json:"id"`
+	ByteSize   int64  `json:"byte_size"`
+	OwnerToken string `json:"owner_token"` // 持ち主の資料。鍵が無いと、どれかは分からない
 }
 
 type body struct {
@@ -181,8 +183,8 @@ func verifyCopy(dir string, b *body, sums map[string]string) error {
 	if err := json.Unmarshal(raw, &back); err != nil {
 		return err
 	}
-	if len(back.Records) != len(b.Records) {
-		return errors.New("写した記録の数が合わない")
+	if back.VaultID != b.VaultID || len(back.Records) != len(b.Records) || !slices.Equal(back.Blobs, b.Blobs) {
+		return errors.New("写した記録か画像の一覧が、元と違う")
 	}
 	for i := range back.Records {
 		if back.Records[i] != b.Records[i] {
@@ -296,14 +298,14 @@ func readDB(path string) (envelope []byte, b *body, err error) {
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
-	at, err := db.Query(`SELECT id, byte_size FROM vault_attachments WHERE vault_id = ? ORDER BY id`, b.VaultID)
+	at, err := db.Query(`SELECT id, byte_size, owner_token FROM vault_attachments WHERE vault_id = ? ORDER BY id`, b.VaultID)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer at.Close()
 	for at.Next() {
 		var a blob
-		if err := at.Scan(&a.ID, &a.ByteSize); err != nil {
+		if err := at.Scan(&a.ID, &a.ByteSize, &a.OwnerToken); err != nil {
 			return nil, nil, err
 		}
 		if !safeName.MatchString(a.ID) {

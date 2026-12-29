@@ -97,6 +97,9 @@ func TestRun(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(root, "vault/v-1/import.vault")); !strings.HasPrefix(string(b), want) {
 		t.Errorf("import.vault: %s", b)
 	}
+	if b, _ := os.ReadFile(filepath.Join(root, "vault/v-1/import.vault")); !strings.HasSuffix(string(b), `"blobs":[{"id":"img-1","byte_size":5,"owner_token":"o"}]}`) {
+		t.Errorf("画像の一覧: %s", b)
+	}
 	if b, _ := os.ReadFile(filepath.Join(root, "vault/v-1/key.json")); string(b) != `{"version":1,"vault_id":"v-1"}` {
 		t.Errorf("key.json: %s", b)
 	}
