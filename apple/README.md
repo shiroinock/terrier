@@ -6,6 +6,14 @@
 - `Shortcuts/`: iPhone・Mac のショートカット。
 - `project.yml`: xcodegen の定義。`Terrier.xcodeproj` はコミットしない。
 
+## 入れる
+
+```sh
+nix run github:shiroinock/terrier#install-app      # 手元のチェックアウトなら nix run .#install-app
+```
+
+この Mac の Xcode で組み、`~/Applications/Terrier.app` に入れる(新しくするときも同じ)。署名は ad-hoc なので、組み直すと macOS からは別のアプリに見え、フォルダへの許可をもう一度聞かれることがある。
+
 ## 作る・試験する
 
 Xcode(27.x)が要る。署名は ad-hoc(Sign to Run Locally)まで。Apple Developer のアカウントやプロビジョニングは使わない。
