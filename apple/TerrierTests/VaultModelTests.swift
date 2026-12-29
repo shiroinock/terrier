@@ -356,6 +356,60 @@ final class VaultModelTests: XCTestCase {
         XCTAssertNil(m.draft); XCTAssertNil(m.message); XCTAssertEqual(m.library?.entries["n1"]?.title, "直した題")
     }
 
+    /// 保存の途中で閉じても、保存できた書きかけを「まだ保存していない」と戻さない
+    func testClosingDuringASave() async throws {
+        let m = try await editable(), file = tmp.appendingPathComponent("state/sample.draft"), fm = FileManager.default
+        m.add(folder: false)
+        m.draft?.title = "途中で閉じる"
+        let d = try XCTUnwrap(m.draft)
+        async let saving: Void = m.save()
+        while !m.busy { await Task.yield() }
+        m.close()
+        await saving
+        await m.openWithTouchID()
+        XCTAssertNil(m.draft); XCTAssertFalse(fm.fileExists(atPath: file.path))
+        XCTAssertEqual(m.library?.entries[d.id]?.title, "途中で閉じる"); XCTAssertEqual(m.library?.entries[d.id]?.hasOtherVersions, false)
+        // アプリが終わって、控えだけが残ったとき
+        m.close()
+        try d.sealed(VaultKey(vaultID: "sample", master: master)).write(to: file)
+        await m.openWithTouchID()
+        XCTAssertNil(m.draft); XCTAssertFalse(fm.fileExists(atPath: file.path))
+    }
+
+    /// カンマの入ったタグを、欄を開いただけで割らない
+    func testOpeningTheFormKeepsTags() async throws {
+        let m = try await editable()
+        await m.edit("n1")
+        m.draft?.tags = ["東京、大阪", "a, b"]
+        try await SnapshotTests().renderLoaded(TagsField(tags: Binding(get: { m.draft?.tags ?? [] }, set: { m.draft?.tags = $0 })), size: CGSize(width: 400, height: 60), name: "mac-vault-tags.png")
+        XCTAssertEqual(m.draft?.tags, ["東京、大阪", "a, b"])
+    }
+
+    /// 控えを書けないときは、人が閉じようとしても閉じない。ロックでは閉じて、失ったことを知らせる
+    func testADraftThatCannotBeKept() async throws {
+        let m = try await editable(), state = tmp.appendingPathComponent("state").path, fm = FileManager.default
+        await m.edit("n1")
+        m.draft?.title = "控えられない"
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: state)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: state) }
+        m.closeByPerson()
+        XCTAssertEqual(m.state, .open); XCTAssertEqual(m.draft?.title, "控えられない"); XCTAssertNotNil(m.message)
+        m.close()
+        XCTAssertEqual(m.state, .closed); XCTAssertTrue(m.message?.contains("控えられなかった") ?? false)
+    }
+
+    /// 詰め直しを書けなかったら、捨てたとは言わない
+    func testAFailedPurgeIsNotCalledDone() async throws {
+        let m = try await editable(), base = root.appendingPathComponent("vault/sample/base").path, fm = FileManager.default
+        await m.delete(try XCTUnwrap(m.library?.entries["n2"]))
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: base)
+        await m.purge()
+        XCTAssertFalse(m.waitingToPurge); XCTAssertTrue(m.message?.contains("書けなかった") ?? false)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: base)
+        await m.purge()
+        XCTAssertTrue(m.message?.contains("捨てた") ?? false)
+    }
+
     func testTrialUsesAFakeKeyOnly() async throws {
         let m = model()
         await m.tryTouchID()

@@ -252,14 +252,14 @@ private struct VaultDetail: View {
 
 private struct VaultToolbar: ToolbarContent {
     let vault: VaultModel
-    private enum Ask: Identifiable { case delete(VaultLibrary.Entry), takeOut(VaultLibrary.Entry), purge; var id: Int { switch self { case .delete: 0; case .takeOut: 1; case .purge: 2 } } }
+    private enum Ask: Identifiable { case delete(VaultLibrary.Entry), takeOut(VaultLibrary.Entry), purge, discard; var id: Int { switch self { case .delete: 0; case .takeOut: 1; case .purge: 2; case .discard: 3 } } }
     @State private var ask: Ask?
 
     var body: some ToolbarContent {
         ToolbarItemGroup {
             if vault.draft != nil {
-                Button("取り消し") { vault.cancelEdit() }.keyboardShortcut(.cancelAction).disabled(vault.busy)
-                Button("保存") { Task { await vault.save() } }.keyboardShortcut("s", modifiers: .command).disabled(!vault.isDirty || vault.busy)
+                Button("取り消し") { if vault.isDirty { ask = .discard } else { vault.cancelEdit() } }.keyboardShortcut(.cancelAction).disabled(vault.busy)
+                Button("保存") { Task { await vault.save() } }.keyboardShortcut("s", modifiers: .command).disabled(!vault.isDirty || vault.busy || vault.loadingPictures)
             } else {
                 Menu {
                     Button("メモ・リンク") { vault.add(folder: false) }
@@ -275,11 +275,12 @@ private struct VaultToolbar: ToolbarContent {
                     Button("前の版と消したものを捨てる…") { ask = .purge }
                 } label: { Label("ほかの操作", systemImage: "ellipsis.circle") }.disabled(!vault.canEdit)
             }
-            Button { vault.close() } label: { Label("閉じる", systemImage: "lock") }.help("保管庫を閉じる(書きかけは、暗号化して控える)")
+            Button { vault.closeByPerson() } label: { Label("閉じる", systemImage: "lock") }.help("保管庫を閉じる(書きかけは、暗号化して控える)")
                 .confirmationDialog(title, isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }), presenting: ask) { a in
                     switch a {
                     case .delete(let e): Button("消す", role: .destructive) { Task { await vault.delete(e) } }
                     case .takeOut(let e): Button("暗号を外して、外に出す", role: .destructive) { Task { await vault.takeOut(e) } }
+                    case .discard: Button("書きかけを捨てる", role: .destructive) { vault.cancelEdit() }
                     case .purge: Button("捨てる", role: .destructive) { Task { await vault.purge() } }
                     }
                     Button("やめる", role: .cancel) {}
@@ -291,6 +292,7 @@ private struct VaultToolbar: ToolbarContent {
         switch ask {
         case .delete: "この資料を消す?"
         case .takeOut: "この資料を、保管庫の外に出す?"
+        case .discard: "書きかけを捨てる?"
         case .purge, nil: "前の版と、消したものを捨てる?"
         }
     }
@@ -300,6 +302,7 @@ private struct VaultToolbar: ToolbarContent {
         case .delete: "一覧から消える。暗号文は置き場に残り、鍵があれば読める。無くすには、あとで「前の版と消したものを捨てる」を選ぶ。"
         case .takeOut(let e): "題・URL・本文・タグ・画像が、暗号化しないファイルとして置き場に書かれる。AI からも、置き場を読めるほかのアプリからも読め、iCloud にもそのまま上がる。"
             + (e.markdown.contains("nou://item/") ? "本文の中の、ほかの資料へのリンクの文字も、そのまま出る。" : "") + "保管庫からは消える。フォルダの名前は出さない。"
+        case .discard: "保存していない直しが無くなる。"
         case .purge: "直す前の版と、消した資料・画像の暗号文を、置き場から消す。この操作は戻せない。iCloud の「最近削除した項目」や、バックアップには残ることがある。nou と、~/nou-export の書き出しには触らない。"
         }
     }
@@ -359,7 +362,8 @@ private struct VaultEditForm: View {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(draft.pictures, id: \.id) { p in row(p.filename) { d.wrappedValue.pictures.removeAll { $0.id == p.id } } }
                             ForEach(draft.added) { p in row(p.filename + "(足す)") { d.wrappedValue.added.removeAll { $0.id == p.id } } }
-                            Button("画像を選ぶ…") { picking = true }
+                            Button("画像を選ぶ…") { picking = true }.disabled(vault.loadingPictures)
+                            if vault.loadingPictures { ProgressView().controlSize(.small) }
                             Text("足した画像は暗号化して写す。元のファイルは、そのまま残る。").font(.caption).foregroundStyle(Lievre.muted)
                         }
                     }

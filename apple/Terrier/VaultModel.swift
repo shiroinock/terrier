@@ -42,6 +42,8 @@ final class VaultModel {
     /// 書きかけ。閉じるときは、保管庫の鍵で暗号化してこの Mac の中に控え、次に開いたときに戻す
     var draft: VaultDraft?
     private(set) var busy = false
+    /// 足す画像を読んでいる(読み終えるまで、保存を待ってもらう)
+    private(set) var loadingPictures = false
     /// 詰め直したが、前のファイルはまだ消していない(iCloud に上がるのを待っている)
     private(set) var waitingToPurge = false
     /// 要らなくなったファイルを片付けられなかった
@@ -173,7 +175,8 @@ final class VaultModel {
                 try opening.check()
                 // できなくても(読むだけの置き場・容量の不足)、眺められるようにする
                 let tidy = Self.tidy(store, c, key)
-                let draft = (try? Data(contentsOf: kept)).flatMap { try? VaultDraft(sealed: $0, key: key) }
+                var draft = (try? Data(contentsOf: kept)).flatMap { try? VaultDraft(sealed: $0, key: key) }
+                if draft?.isSaved(in: c) == true { draft = nil; try? FileManager.default.removeItem(at: kept) }
                 return (VaultKeyHolder(key), c, VaultLibrary(c), tidy, draft)
             }
         }.value
@@ -273,8 +276,13 @@ final class VaultModel {
         if again { await reload() }
     }
 
+    /// 人が閉じるとき。書きかけを控えられなければ、閉じない(ロックなどでは、控えられなくても閉じる)
+    func closeByPerson() {
+        if keepDraft() { close() } else { message = "書きかけを控えられないので、閉じていない(空きが足りないなど)。保存するか、取り消してから閉じる" }
+    }
+
     func close() {
-        keepDraft()
+        let kept = keepDraft()
         token += 1
         closings += 1
         if opening != nil { quick.cancel() }
@@ -301,7 +309,7 @@ final class VaultModel {
         search = ""
         tag = nil
         trial = nil
-        message = nil
+        message = kept ? nil : "閉じるときに、書きかけを控えられなかった(空きが足りないなど)。保存していない分は残っていない"
         pictures.removeAllObjects()
         if state == .open || state == .opening { state = .closed }
     }
@@ -317,6 +325,7 @@ final class VaultModel {
         case VaultEditError.changed: return "別の Mac で直されていた。読み直したので、確かめてからもう一度"
         case VaultEditError.notSealed: return "写したものに封をしてから直せる"
         case VaultEditError.badPicture: return "画像は JPEG・PNG・WebP・GIF・AVIF の、1 枚 10MB まで"
+        case VaultEditError.pictureGone(let name): return "画像「\(name)」は、書いているあいだに別の Mac で捨てられた。この画像を外してから保存する"
         case VaultEditError.pictureMissing: return "開けない画像がある(iCloud からまだ落ちてきていないかもしれない)ので、外に出さなかった"
         case VaultError.unsupported: return "この版のアプリでは開けない保管庫"
         case VaultQuickKeyError.cancelled: return nil
@@ -336,7 +345,7 @@ final class VaultModel {
 
     func edit(_ id: String) async {
         guard canEdit, let r = await work({ try $0.draft(id, $1) }) else { return }
-        if case .success(let d) = r, draft == nil { begin(d) } else { report(r) }
+        if case .success(let d) = r { if draft == nil { begin(d) } } else { await reload(); report(r) }
     }
 
     func cancelEdit() {
@@ -349,14 +358,20 @@ final class VaultModel {
     var isDirty: Bool { draft != nil && draft != draftAtStart }
 
     func save() async {
-        guard let d = draft, !busy, let store else { return }
+        guard let d = draft, !busy, !loadingPictures, let store else { return }
         let kept = draftFile(store.envelope.vaultID)
         // 保存しているあいだに画面のロックで閉じても、書けたのなら控えは要らない。書けなければ残る
-        guard let r = await work({ e, c in
+        let r = await work({ e, c in
             let two = try e.save(d, after: c)
             try? FileManager.default.removeItem(at: kept)
             return two
-        }, afterClosing: { ok in if ok { try? FileManager.default.removeItem(at: kept) } }) else { return }
+        }, afterClosing: { ok in
+            guard ok else { return }
+            if self.draft == nil { try? FileManager.default.removeItem(at: kept) }
+            // 保存が終わる前に開き直して、控えから戻していた
+            if self.draft?.token == d.token { self.cancelEdit(); self.message = nil; Task { await self.reload() } }
+        })
+        guard let r else { return }
         if case .success(let two) = r {
             draft = nil
             draftAtStart = nil
@@ -380,11 +395,11 @@ final class VaultModel {
 
     /// 普通の資料にして、保管庫の外へ出す
     func takeOut(_ e: VaultLibrary.Entry) async {
-        guard canEdit, let root, let r = await work({ try $0.takeOut(e, root: root, after: $1) }) else { return }
+        guard canEdit, let root, let key, let r = await work({ try $0.takeOut(e, root: root, after: $1, stillOpen: { key.use { _ in true } ?? false }) }) else { return }
         await reload()
         report(r)
         if case .success(let (_, removed)) = r {
-            message = removed ? "普通の資料にして、外に出した。次に索引を作り直したあと、一覧に出る" : "普通の資料は書けたが、保管庫の側を消せなかった。両方にある"
+            message = removed ? "普通の資料にして、外に出した。次に索引を作り直したあと、一覧に出る" : "普通の資料は書けたが、保管庫の側にも残っている(消せなかったか、別の Mac の直しが届いた)。両方にある"
         }
     }
 
@@ -398,10 +413,8 @@ final class VaultModel {
             Result { try key.use { k -> Bool in
                 let c = store.open(k, remembered: seen)
                 guard !c.needsSealing else { throw VaultEditError.notSealed }
-                do { try store.compact(c, key: k) } catch VaultError.incomplete { throw VaultError.incomplete } catch {
-                    // 詰め直しはできて、片付けだけができなかったのなら、次に開いたときにまた試す
-                    guard store.open(k, remembered: seen).hasLeftovers else { throw error }
-                }
+                // 詰め直しはできて、片付けだけができなかったのなら、次に開いたときにまた試す
+                do { try store.compact(c, key: k) } catch VaultError.leftovers {}
                 return store.open(k, remembered: seen).hasLeftovers
             } ?? false }
         }.value
@@ -414,13 +427,18 @@ final class VaultModel {
     }
 
     func addPictures(_ urls: [URL]) async {
+        guard !loadingPictures else { return }
+        let token = draft?.token
+        loadingPictures = true
+        defer { loadingPictures = false }
         let made = await Task.detached(priority: .userInitiated) {
             urls.map { u -> VaultDraft.NewPicture? in
                 let size = (try? u.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? .max
                 return size > 10 << 20 ? nil : (try? Data(contentsOf: u)).flatMap { try? VaultDraft.NewPicture(filename: u.lastPathComponent, data: $0) }
             }
         }.value
-        guard draft != nil else { return }
+        // 読んでいるあいだに、別の書きかけに替わっていたら足さない
+        guard let token, draft?.token == token else { return }
         draft?.added += made.compactMap { $0 }
         message = made.contains { $0 == nil } ? Self.text(VaultEditError.badPicture) : nil
     }
@@ -453,10 +471,10 @@ final class VaultModel {
     private func draftFile(_ id: String) -> URL { stateDir.appendingPathComponent("\(id).draft") }
 
     /// 書きかけを、保管庫の鍵で暗号化して控える(画面のロックや、触らないで閉じたときに失わないため)
-    private func keepDraft() {
-        guard let draft, isDirty, let store, let key else { return }
+    private func keepDraft() -> Bool {
+        guard let draft, isDirty, let store, let key else { return true }
         try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try? key.use { try draft.sealed($0).write(to: draftFile(store.envelope.vaultID), options: .atomic) }
+        do { try key.use { try draft.sealed($0).write(to: draftFile(store.envelope.vaultID), options: .atomic) }; return true } catch { return false }
     }
 
     // MARK: 触らないでいたら閉じる
@@ -478,7 +496,7 @@ final class VaultModel {
             while !Task.isCancelled {
                 guard let self else { return }
                 let left = self.idleLimit - Date().timeIntervalSince(self.lastUse)
-                if left <= 0 { self.close(); self.message = "しばらく触らなかったので閉じた"; return }
+                if left <= 0 { self.close(); self.message = self.message ?? "しばらく触らなかったので閉じた"; return }
                 try? await Task.sleep(for: .seconds(max(0.05, min(left, 30))))
             }
         }

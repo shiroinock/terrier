@@ -10,6 +10,7 @@ public enum VaultEditError: Error, Equatable {
     case badPicture
     case pictureMissing     // 画像を開けないので、外に出せない
     case isFolder
+    case pictureGone(String) // 書いているあいだに、別の Mac で画像が捨てられた
 }
 
 /// 書きかけの資料。元の中身も一緒に持つので、書いているあいだに別の Mac の直しが届いても、何から直したかが分かる。
@@ -71,6 +72,13 @@ public struct VaultDraft: Codable, Equatable, Sendable {
         (replaces, base, type, before) = (e.heads, d, v.type, folders)
     }
 
+    /// この書きかけは、もう保存されている(保存の途中で閉じて、控えだけが残った)
+    public func isSaved(in contents: VaultStore.Contents) -> Bool {
+        guard let r = contents.records[id] else { return false }
+        return ([r.current] + r.others).contains { $0.plaintext.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }?[Self.mark] as? String == token.uuidString }
+    }
+    fileprivate static let mark = "terrier_save"
+
     // MARK: 閉じるときの控え
 
     private static let sealName = "draft"
@@ -126,7 +134,10 @@ public struct VaultEditor: Sendable {
         }
         if j["collection_kind"] == nil { j["collection_kind"] = d.isFolder ? "normal" : NSNull() }
         j["updated_at"] = when
+        j[VaultDraft.mark] = d.token.uuidString
 
+        // 書いているあいだに別の Mac で外され、捨てられた画像を、あるように書かない(前から見当たらないものは、そのまま残す)
+        if let lost = d.pictures.first(where: { store.lacksBlob($0.id) && !contents.problems.missingBlobs.contains($0.id) }) { throw VaultEditError.pictureGone(lost.filename) }
         // 画像:形の分からないものは残す
         let keep = Set(d.pictures.map(\.id))
         var pictures = (j["attachments"] as? [[String: Any]] ?? []).filter { a in VaultLibrary.picture(a).map { keep.contains($0.id) } ?? true }
@@ -152,7 +163,7 @@ public struct VaultEditor: Sendable {
             placed.forEach(store.discardUnusedBlob)
             throw error
         }
-        return !d.isNew && Set(contents.records[d.id]?.heads ?? []) != Set(d.replaces)
+        return Set(contents.records[d.id]?.heads ?? []) != Set(d.replaces)
     }
 
     public func delete(_ e: VaultLibrary.Entry, now: Date = Date(), after contents: VaultStore.Contents) throws {
@@ -165,23 +176,31 @@ public struct VaultEditor: Sendable {
         try check(e, contents)
         guard let r = contents.records[e.id], let v = ([r.current] + r.others).first(where: { $0.dot == c.id }) else { throw VaultEditError.changed }
         guard let d = v.plaintext else { return try remove(e.id, contents, now) }
-        try store.write([.init(id: e.id, type: v.type, plaintext: d, replaces: r.heads)], by: writer, at: now, after: contents, key: key)
+        // 本文のリンクの記録も、選んだ版の本文に合わせる
+        let text = ((try? JSONSerialization.jsonObject(with: d)) as? [String: Any])?[v.type == "clip" ? "note" : "markdown"] as? String ?? ""
+        let drafts = [VaultStore.Draft(id: e.id, type: v.type, plaintext: d, replaces: r.heads)] + (try links(e.id, text, VaultLibrary(contents), contents, now))
+        try store.write(drafts, by: writer, at: now, after: contents, key: key)
     }
 
     // MARK: 外に出す
 
     /// 普通の資料として置き場に書き、書いたものが読めたら、保管庫からは消す。
+    /// - Parameter stillOpen: 平文を書く直前に聞く。待っているあいだに保管庫が閉じられていたら、書かない
     /// - Returns: 書いたファイル(置き場からの相対パス)と、保管庫から消せたか
-    public func takeOut(_ e: VaultLibrary.Entry, root: URL, now: Date = Date(), after contents: VaultStore.Contents) throws -> (path: String, removed: Bool) {
+    public func takeOut(_ e: VaultLibrary.Entry, root: URL, now: Date = Date(), after contents: VaultStore.Contents, stillOpen: () -> Bool = { true }) throws -> (path: String, removed: Bool) {
         try check(e, contents)
         guard !e.isFolder else { throw VaultEditError.isFolder }
         // 画像が 1 枚でも開けなければ、何も書かない
         let pictures = try e.pictures.map { p -> (VaultLibrary.Picture, Data) in
-            guard let c = try? store.blob(p.id), let d = try? key.openAttachment(id: p.id, itemID: e.id, nonce: p.nonce, ciphertext: c) else { throw VaultEditError.pictureMissing }
+            // 落ちてきていなければ、取り寄せを頼んで戻る(ここで待たない)
+            guard store.hasBlob(p.id), let c = try? store.blob(p.id), let d = try? key.openAttachment(id: p.id, itemID: e.id, nonce: p.nonce, ciphertext: c) else { throw VaultEditError.pictureMissing }
             return (p, d)
         }
+        guard stillOpen() else { throw VaultEditError.changed }
         let path = try PlainItem.write(e, pictures, root: root, now: now)
-        do { try remove(e.id, contents, now); return (path, true) } catch { return (path, false) }
+        do { try remove(e.id, contents, now) } catch { return (path, false) }
+        // 書いているあいだに別の Mac の直しが届いていたら、保管庫にも残っている
+        return (path, VaultLibrary(store.open(key, remembered: contents.clock)).entries[e.id] == nil)
     }
 
     // MARK: 内部
@@ -210,37 +229,41 @@ public struct VaultEditor: Sendable {
         let l = VaultLibrary(c)
         guard l.entries[id]?.isFolder != true || (l.children[id] ?? []).isEmpty else { throw VaultEditError.notEmpty }
         guard let r = c.records[id] else { throw VaultEditError.changed }
-        let drafts = [VaultStore.Draft(id: id, type: r.current.type, plaintext: nil, replaces: r.heads)] + relations(c).filter { $0.from == id || $0.to == id }.map(gone)
-        try store.write(drafts, by: writer, at: now, after: c, key: key)
+        // 関係の記録は消さない:指す先が無いものは画面に出ず、別の Mac の直しを選んで戻したときに、元のフォルダに戻れる
+        try store.write([.init(id: id, type: r.current.type, plaintext: nil, replaces: r.heads)], by: writer, at: now, after: c, key: key)
     }
 
     private func relations(of d: VaultDraft, old: [(parent: String, archived: Bool, order: Double)], _ l: VaultLibrary, _ c: VaultStore.Contents, _ now: Date) throws -> [VaultStore.Draft] {
         let have = relations(c)
         var out: [VaultStore.Draft] = []
-        func add(_ from: String, _ to: String, _ kind: String, position: Any = NSNull(), archived: Bool = false) throws {
-            let id = key.relationID(owner: d.id, source: from, target: to, type: kind)
-            let j: [String: Any] = ["owner_item_id": d.id, "source_item_id": from, "target_item_id": to, "relation_type": kind, "position": position,
-                                    "status": kind == "contains" ? (archived ? "archived" : "inbox") : NSNull(), "archived_at": archived ? VaultStore.stamp(now) : NSNull(),
-                                    "updated_at_ms": Int(now.timeIntervalSince1970 * 1000)]
-            out.append(.init(id: id, type: "item_relation", plaintext: try JSONSerialization.data(withJSONObject: j), replaces: c.records[id]?.heads ?? []))
-        }
-
         // 外したフォルダだけを外し、足したフォルダだけを足す(書いているあいだに、別の Mac で足された・外されたものを戻さない)
         let inside = have.filter { $0.kind == "contains" && $0.to == d.id }
         out += inside.filter { d.before.contains($0.from) && !d.folders.contains($0.from) }.map(gone)
         for f in Set(d.folders).sorted() where l.entries[f] != nil && !inside.contains(where: { $0.from == f }) {
             let o = old.first { $0.parent == f }
             guard o != nil || !d.before.contains(f) else { continue }
-            try add(f, d.id, "contains", position: o.map { Int($0.order) } ?? NSNull(), archived: o?.archived ?? false)
+            out.append(try relation(d.id, f, d.id, "contains", position: o.map { Int($0.order) } ?? NSNull(), archived: o?.archived ?? false, c, now))
         }
 
-        // 本文のリンクは、いまの本文に合わせる
-        let marks = d.markdown.components(separatedBy: "nou://item/").dropFirst().map { String($0.prefix { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) }
-        let targets = Set(marks).filter { $0 != d.id && l.entries[$0] != nil }
-        let pointing = have.filter { $0.kind == "references" && $0.from == d.id }
-        out += pointing.filter { !targets.contains($0.to) }.map(gone)
-        for t in targets.sorted() where !pointing.contains(where: { $0.to == t }) { try add(d.id, t, "references") }
-        return out
+        return out + (try links(d.id, d.markdown, l, c, now))
+    }
+
+    private func relation(_ owner: String, _ from: String, _ to: String, _ kind: String, position: Any = NSNull(), archived: Bool = false, _ c: VaultStore.Contents, _ now: Date) throws -> VaultStore.Draft {
+        let id = key.relationID(owner: owner, source: from, target: to, type: kind)
+        let j: [String: Any] = ["owner_item_id": owner, "source_item_id": from, "target_item_id": to, "relation_type": kind, "position": position,
+                                "status": kind == "contains" ? (archived ? "archived" : "inbox") : NSNull(), "archived_at": archived ? VaultStore.stamp(now) : NSNull(),
+                                "updated_at_ms": Int(now.timeIntervalSince1970 * 1000)]
+        return .init(id: id, type: "item_relation", plaintext: try JSONSerialization.data(withJSONObject: j), replaces: c.records[id]?.heads ?? [])
+    }
+
+    /// 本文のリンクの記録を、本文に合わせる
+    private func links(_ id: String, _ markdown: String, _ l: VaultLibrary, _ c: VaultStore.Contents, _ now: Date) throws -> [VaultStore.Draft] {
+        let marks = markdown.components(separatedBy: "nou://item/").dropFirst().map { String($0.prefix { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) }
+        let targets = Set(marks).filter { $0 != id && l.entries[$0] != nil }
+        let pointing = relations(c).filter { $0.kind == "references" && $0.from == id }
+        // 指す先がいま見えないだけのもの(消した・まだ届いていない)は、本文に残っていれば外さない
+        return pointing.filter { !marks.contains($0.to) }.map(gone)
+            + (try targets.sorted().filter { t in !pointing.contains { $0.to == t } }.map { try relation(id, id, $0, "references", c, now) })
     }
 
     /// 同じ名前のタグは、保管庫の中で同じ ID を使う
@@ -282,7 +305,7 @@ enum PlainItem {
         // CLI に、元のページを取りに行かせない
         if type == "clip" { front += ["capture:", "  state: skipped", "  at: null", "  error: null"] }
         front.append("related: []")
-        var parts = [e.markdown.trimmingCharacters(in: .newlines)].filter { !$0.isEmpty }
+        var parts = [plain(e.markdown.trimmingCharacters(in: .newlines), demoting: type == "clip")].filter { !$0.isEmpty }
         parts += names.map { "![](<\(stem)/\($0)>)" }
         let body = parts.isEmpty ? "" : (type == "clip" ? "## メモ\n\n" : "") + parts.joined(separator: "\n\n") + "\n"
         guard var f = MarkdownFile(parsing: "---\n" + front.joined(separator: "\n") + "\n---\n" + body) else { throw ItemStoreError.notAnItem(stem) }
@@ -307,6 +330,21 @@ enum PlainItem {
             throw error
         }
         return "\(dir)/\(stem).md"
+    }
+
+    /// CLI は「## 本文」などの見出しの下を自分で書き直すので、人が書いた #・## は 2 つ下げる(CLI の doc.demote と同じ決まり)。
+    /// 閉じていないコードの囲みは、うしろに足す画像まで飲み込まないように閉じる
+    private static func plain(_ s: String, demoting: Bool) -> String {
+        var fence: String?
+        var out = s.components(separatedBy: "\n").map { l -> String in
+            let t = l.drop { $0.isWhitespace }
+            if let f = fence { if t.hasPrefix(f) { fence = nil }; return l }
+            if let f = ["```", "~~~"].first(where: { t.hasPrefix($0) }) { fence = f; return l }
+            let marks = t.prefix { $0 == "#" }.count, next = t.dropFirst(marks).first
+            return demoting && (1...2).contains(marks) && (next == nil || next!.isWhitespace) ? "##" + t : l
+        }
+        if let fence { out.append(fence) }
+        return out.joined(separator: "\n")
     }
 
     private static func put(_ d: Data, _ url: URL) throws {

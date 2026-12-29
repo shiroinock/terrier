@@ -137,6 +137,8 @@ final class VaultEditorTests: XCTestCase {
         XCTAssertThrowsError(try m.edit.takeOut(e, root: root, after: m.now)) { XCTAssertEqual($0 as? VaultEditError, .pictureMissing) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("items").path))
         try FileManager.default.moveItem(at: away, to: blob)
+        XCTAssertThrowsError(try m.edit.takeOut(e, root: root, after: m.now, stillOpen: { false }), "閉じたあとは、平文を書かない")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("items").path)); XCTAssertNotNil(m.library.entries[d.id])
         let out = try m.edit.takeOut(e, root: root, after: m.now)
         XCTAssertTrue(out.removed); XCTAssertNil(m.library.entries[d.id])
         let u = root.appendingPathComponent(out.path), text = try String(contentsOf: u, encoding: .utf8), f = try XCTUnwrap(MarkdownFile(parsing: text))
@@ -147,6 +149,51 @@ final class VaultEditorTests: XCTestCase {
         for p in pics { XCTAssertEqual(try Data(contentsOf: u.deletingPathExtension().appendingPathComponent(p)), png); XCTAssertTrue(f.body.contains("/\(p)>)")) }
         XCTAssertFalse(text.contains(d.id))
         if let keep = ProcessInfo.processInfo.environment["TERRIER_KEEP_TAKEOUT"] { try FileManager.default.copyItem(at: root, to: URL(fileURLWithPath: keep)) }
+    }
+
+    /// 消した版と直した版から直したほうを選ぶと、元のフォルダ・リンクに戻る。知らない種類の関係も失わない
+    func testChoosingBringsBackThePlaceAndLinks() throws {
+        let a = try mac([("f", "item", ["title": "フォルダ", "is_collection": true]), ("t", "item", ["title": "先"]), ("i", "item", ["title": "元", "markdown": "nou://item/t"]),
+                         ("r1", "item_relation", ["source_item_id": "f", "target_item_id": "i", "relation_type": "contains"]),
+                         ("r2", "item_relation", ["source_item_id": "i", "target_item_id": "t", "relation_type": "references"]),
+                         ("r3", "item_relation", ["source_item_id": "t", "target_item_id": "i", "relation_type": "まだ知らない関係"])]), b = try Mac(a.store.dir)
+        var mine = try b.edit.draft("i", b.now); mine.title = "直した"
+        try a.edit.delete(XCTUnwrap(a.library.entries["i"]), after: a.now)
+        XCTAssertNil(a.library.children["f"])
+        try b.edit.save(mine, after: b.now)
+        try a.edit.choose(XCTUnwrap(a.library.choices["i"]?.first { $0.entry != nil }), of: XCTUnwrap(a.library.entries["i"]), after: a.now)
+        XCTAssertEqual(a.library.parents["i"], ["f"]); XCTAssertEqual(a.library.references["i"], ["t"]); XCTAssertNotNil(a.now.records["r3"]?.current.plaintext)
+
+        // 片方がリンクを足し、もう片方が古い本文で保存した。足したほうを選ぶ
+        var x = try a.edit.draft("i", a.now), y = try b.edit.draft("i", b.now)
+        x.markdown += " nou://item/f"; y.title = "題だけ"
+        try a.edit.save(x, after: a.now); try b.edit.save(y, after: b.now)
+        try a.edit.choose(XCTUnwrap(a.library.choices["i"]?.first { $0.entry?.title == "直した" }), of: XCTUnwrap(a.library.entries["i"]), after: a.now)
+        XCTAssertEqual(Set(a.library.references["i"] ?? []), ["t", "f"])
+    }
+
+    /// 書いているあいだに、別の Mac が画像を外して捨てた
+    func testAPictureThrownAwayMeanwhile() throws {
+        let m = try mac()
+        var d = VaultDraft(folder: false, in: nil); d.title = "資料"; d.added = [try .init(filename: "a.png", data: png)]
+        try m.edit.save(d, after: m.now)
+        var mine = try m.edit.draft(d.id, m.now); mine.title = "直した"
+        try m.change(d.id) { $0.pictures = [] }
+        try m.store.compact(m.now, key: m.key)
+        XCTAssertThrowsError(try m.edit.save(mine, after: m.now)) { XCTAssertEqual($0 as? VaultEditError, .pictureGone("a.png")) }
+        mine.pictures = []
+        XCTAssertTrue(try m.edit.save(mine, after: m.now))
+    }
+
+    /// 人が書いた見出しを、CLI が書き直す場所と取り違えさせない
+    func testTakeOutDemotesHeadings() throws {
+        let m = try mac()
+        var d = VaultDraft(folder: false, in: nil)
+        d.url = "https://example.com/a"; d.markdown = "## 本文\n人が書いた\n### 小見出し\n#タグ\n```\n# コード"; d.added = [try .init(filename: "a.png", data: png)]
+        try m.edit.save(d, after: m.now)
+        let out = try m.edit.takeOut(XCTUnwrap(m.library.entries[d.id]), root: root, after: m.now)
+        let f = try XCTUnwrap(MarkdownFile(parsing: String(contentsOf: root.appendingPathComponent(out.path), encoding: .utf8)))
+        XCTAssertTrue(f.body.hasPrefix("## メモ\n\n#### 本文\n人が書いた\n### 小見出し\n#タグ\n```\n# コード\n```\n\n![]("), f.body)
     }
 
     func testPicturesAreCheckedByContent() throws {

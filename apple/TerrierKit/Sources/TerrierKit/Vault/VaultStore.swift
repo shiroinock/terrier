@@ -327,6 +327,9 @@ public struct VaultStore: Sendable {
         return try out.get()
     }
 
+    /// 画像の暗号文が、手元にも iCloud にも無い
+    func lacksBlob(_ id: String) -> Bool { !Self.isSafeName(id) || Self.state(blobURL(id), fetch: false) == .absent }
+
     /// 画像の暗号文が手元にあるか。落ちてきていなければ、取り寄せを頼む
     public func hasBlob(_ id: String) -> Bool { Self.isSafeName(id) && Self.state(blobURL(id)) == .here }
 
@@ -394,7 +397,7 @@ public struct VaultStore: Sendable {
         let back = try JSONDecoder().decode(Base.self, from: key.openFile(Data(contentsOf: dir.appendingPathComponent(name)), name: name))
         guard back.records.count == kept.count, back.blobs.count == base.blobs.count, back.covers == base.covers else { throw VaultError.damaged(name) }
 
-        try sweep(open(key, remembered: covers), key: key)
+        do { try sweep(open(key, remembered: covers), key: key) } catch { throw VaultError.leftovers }
     }
 
     /// 詰め直して要らなくなったファイルを消す。新しい束が iCloud に上がるまでは、何も消さずに戻る

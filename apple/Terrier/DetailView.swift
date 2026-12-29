@@ -205,6 +205,8 @@ struct TagsField: View {
             .textFieldStyle(.roundedBorder)
             .onAppear { if !started { text = tags.joined(separator: ", "); started = true } }
             .onChange(of: text) { _, new in
+                // 欄を開いただけなら、カンマの入ったタグを割らない
+                guard new != tags.joined(separator: ", ") else { return }
                 // 欄を開いただけで(文字を直していないのに)タグを書き換えない
                 let parsed = EditableItem.parseTags(new)
                 if parsed != tags { tags = parsed }
