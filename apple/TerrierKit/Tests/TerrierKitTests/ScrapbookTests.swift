@@ -113,6 +113,12 @@ final class ScrapbookTests: XCTestCase {
         XCTAssertEqual(try ix.collectionIDs(itemIDs: ["a", "b", "c"]), ["a": ["k1", "k2"], "c": ["k1"]])
     }
 
+    func testTheIndexCanBeReadFromManyThreadsAtOnce() throws {
+        let ix = try index((0..<200).map { ("i\($0)", "u", "s", "2026-12-01T09:00:00+09:00") })
+        let ids = try ix.itemIDs(filter: .all)
+        DispatchQueue.concurrentPerform(iterations: 200) { _ in XCTAssertEqual((try? ix.items(ids: ids))?.count, 200) }
+    }
+
     func testCards() throws {
         XCTAssertFalse(try index([]).hasCards(), "古い CLI の索引")
         try FileManager.default.removeItem(at: tmp.appendingPathComponent("ix.sqlite"))

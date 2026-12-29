@@ -17,6 +17,8 @@ final class LibraryModel {
     private(set) var selection: String?
     let editor = ItemEditor()
     let status = StatusModel()
+    /// X のブックマークとスクラップブックを、カードで並べる画面
+    let wall: WallModel
     enum Screen: Equatable { case items, conflicts, ingest }
     /// 3 ペインの代わりに出す画面(衝突・取り込みの状況)。変えるのは `show(_:)` だけ
     private(set) var screen: Screen = .items
@@ -49,11 +51,14 @@ final class LibraryModel {
     /// - Parameter configFile: CLI と同じ設定ファイル。試験では nil か一時のパスを渡す(実の設定を読まない)。
     init(cacheDir: URL? = nil, defaults: UserDefaults = .standard, env: [String: String] = ProcessInfo.processInfo.environment,
          configFile: URL? = RootResolver.defaultConfigFile(env: ProcessInfo.processInfo.environment,
-                                                           home: FileManager.default.homeDirectoryForCurrentUser)) {
+                                                           home: FileManager.default.homeDirectoryForCurrentUser),
+         pictures: PictureStore? = nil) {
         self.defaults = defaults
         self.cacheDir = cacheDir ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("dev.shiroinock.terrier")
+        wall = WallModel(pictures: pictures ?? PictureStore(dir: self.cacheDir.appendingPathComponent("images")), defaults: defaults)
         root = RootResolver.resolve(env: env, configFile: configFile, saved: defaults.string(forKey: "root"))
+        wall.resolvePath = { [weak self] in self?.status.redirects[$0] ?? $0 }
         status.refresh = { [weak self] in await self?.refreshStatus() }
     }
 
@@ -101,6 +106,25 @@ final class LibraryModel {
             }
             span.end()
         }
+    }
+
+    /// カードの壁で見せる絞り込みか(ほかは、一覧と閲覧の 2 ペイン)
+    func isWall(_ f: ItemFilter) -> Bool {
+        switch f {
+        case .xPosts: return true
+        case .collection(let id): return wall.isBook(id)
+        default: return false
+        }
+    }
+
+    /// サイドバーで選んだ。直している途中の資料があるうちは、壁へ移らない(閲覧の画面ごと消えるため)。
+    func go(to f: ItemFilter) {
+        if isWall(f), editor.isDirty {
+            editor.notice = .failed("未保存の変更がある。保存か取り消しをしてから、別の画面へ移る")
+            return
+        }
+        filter = f
+        show(.items)
     }
 
     /// 画面を切り替える。直している途中の資料があるうちは離れない(未保存の変更を失わないため)。
@@ -168,7 +192,7 @@ final class LibraryModel {
             }
         }
         walk(tree)
-        return out
+        return out + wall.books
     }
 
     /// 編集・保存の操作。保存できたら、索引が追いつくまでの間、一覧に変更を重ねる。
@@ -245,6 +269,7 @@ final class LibraryModel {
         index = nil; loadedSum = nil; failedKey = nil; manifest = nil; loadProblem = nil; queryProblem = nil
         counts = Counts(); tree = []; tags = []; items = []; hasMore = false; selection = nil
         screen = .items; status.reset()
+        wall.update(index: nil, root: root)
         await reloadIndex()
     }
 
@@ -302,6 +327,7 @@ final class LibraryModel {
             failedKey = nil
             loadProblem = nil
             refreshSide()
+            wall.update(index: l.index, root: root)
             reloadItems()
             Task { await refreshStatus() }
         case .failed(let m, let message, let key):
@@ -332,6 +358,12 @@ final class LibraryModel {
 
     func reloadItems() {
         guard let index else { items = []; hasMore = false; return }
+        if isWall(filter) {
+            items = []; hasMore = false; queryProblem = nil
+            if selection != nil { select(nil) }
+            wall.show(filter: filter, search: search)
+            return
+        }
         do {
             items = overlay(try index.items(filter: filter, search: search, limit: Self.pageSize))
             hasMore = items.count == Self.pageSize
@@ -364,6 +396,7 @@ final class LibraryModel {
     }
 
     private func collectionTitle(_ id: String) -> String? {
+        if let b = wall.books.first(where: { $0.id == id }) { return b.title }
         func find(_ nodes: [CollectionNode]) -> String? {
             for n in nodes {
                 if n.collection.id == id { return n.collection.title }

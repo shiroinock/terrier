@@ -1,7 +1,7 @@
 import Foundation
 
 /// 一覧用の索引(library.sqlite)の読み出し。
-/// SQLite の接続は読み出しだけで、OS の SQLite は直列(serialized)で動くので、スレッドをまたいで渡してよい。
+/// SQLite の接続は読み出しだけで、直列(serialized)で開いているので、スレッドをまたいで渡してよい。
 public final class LibraryIndex: @unchecked Sendable {
     public let manifest: Manifest
     private let db: SQLiteDB
@@ -212,9 +212,17 @@ public final class LibraryIndex: @unchecked Sendable {
         }
     }
 
-    /// 複数の親を持つコレクションは、それぞれの親の下に出す。親の見つからないものはルートに置く。
+    /// コレクションごとの資料の数
+    public func collectionCounts() throws -> [String: Int] {
+        let rows = try db.query("""
+            SELECT c.collection_id, COUNT(*) FROM item_collections c JOIN items i ON i.id = c.item_id GROUP BY c.collection_id
+            """, []) { ($0.text(0) ?? "", $0.int(1) ?? 0) }
+        return Dictionary(rows, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// スクラップブックは入れない(サイドバーでは別の節に出す)。複数の親を持つコレクションは、それぞれの親の下に出す。親の見つからないものはルートに置く。
     public func collectionTree() throws -> [CollectionNode] {
-        Self.tree(from: try collections())
+        Self.tree(from: try collections().filter { $0.kind != "scrapbook" })
     }
 
     static func tree(from rows: [CollectionRow]) -> [CollectionNode] {

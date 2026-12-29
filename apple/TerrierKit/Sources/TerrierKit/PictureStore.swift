@@ -23,6 +23,15 @@ public actor PictureStore {
         case notAnImage
         case recentlyFailed      // さっき取れなかった(しばらく聞き直さない)
         case removed             // 取っているあいだに、投稿の中身が消えた
+
+        /// しばらくすれば、取れるかもしれない
+        public var mayPass: Bool {
+            switch self {
+            case .recentlyFailed: return true
+            case .badResponse(let c): return c == 429 || c >= 500
+            default: return false
+            }
+        }
     }
 
     private struct Entry { var picture: Picture; var bytes: Int; var used: Date }
