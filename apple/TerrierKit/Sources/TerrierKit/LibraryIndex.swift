@@ -18,8 +18,8 @@ public final class LibraryIndex: @unchecked Sendable {
         i.excerpt, i.capture_state, i.watch_state, i.video_id, i.channel_name, i.duration, i.shorts
         """
 
-    /// 絞り込みと検索の組み合わせで、新しい順に返す。
-    public func items(filter: ItemFilter, search: String = "", limit: Int = 500, offset: Int = 0) throws -> [Item] {
+    /// 絞り込みと検索を SQL の FROM と WHERE にする。
+    private static func condition(_ filter: ItemFilter, _ search: String) -> (sql: String, binds: [SQLiteDB.Bind]) {
         var wheres: [String] = []
         var binds: [SQLiteDB.Bind] = []
         switch filter {
@@ -28,6 +28,14 @@ public final class LibraryIndex: @unchecked Sendable {
         case .unwatched: wheres.append("i.type = 'video' AND i.watch_state = 'unwatched' AND i.status = 'inbox'")
         case .watched: wheres.append("i.type = 'video' AND i.watch_state = 'watched'")
         case .archived: wheres.append("i.status = 'archived'")
+        case .xPosts:
+            // 投稿の形は CLI(internal/urlnorm)と同じ。問い合わせ(?url=…)の中の URL は見ない。
+            // プロフィールなど、投稿でない x.com のページは入れない
+            let path = "substr(i.url, 1, instr(i.url || '?', '?') - 1)"
+            wheres.append("""
+                i.site IN ('x.com', 'www.x.com', 'mobile.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com')
+                AND (\(path) GLOB '*/status/[0-9]*' OR \(path) GLOB '*/statuses/[0-9]*')
+                """)
         case .collection(let id):
             wheres.append("i.id IN (SELECT item_id FROM item_collections WHERE collection_id = ?)")
             binds.append(.text(id))
@@ -45,7 +53,7 @@ public final class LibraryIndex: @unchecked Sendable {
                 binds.append(.text("\"" + q.replacingOccurrences(of: "\"", with: "\"\"") + "\""))
             } else {
                 // 2 字以下は題・URL・タグへの LIKE に落とす
-                let like = "%" + Self.escapeLike(q) + "%"
+                let like = "%" + escapeLike(q) + "%"
                 wheres.append("""
                     (i.title LIKE ? ESCAPE '\\' OR i.url LIKE ? ESCAPE '\\'
                      OR i.id IN (SELECT item_id FROM item_tags WHERE tag LIKE ? ESCAPE '\\'))
@@ -54,12 +62,48 @@ public final class LibraryIndex: @unchecked Sendable {
             }
         }
         let whereSQL = wheres.isEmpty ? "" : "WHERE " + wheres.joined(separator: " AND ")
-        let sql = "SELECT \(Self.itemColumns) FROM \(from) \(whereSQL) ORDER BY julianday(i.created) DESC, i.id DESC LIMIT ? OFFSET ?"
+        return ("FROM \(from) \(whereSQL)", binds)
+    }
+
+    private static let newestFirst = "ORDER BY julianday(i.created) DESC, i.id DESC"
+
+    /// 絞り込みと検索の組み合わせで、新しい順に返す。
+    public func items(filter: ItemFilter, search: String = "", limit: Int = 500, offset: Int = 0) throws -> [Item] {
+        var (cond, binds) = Self.condition(filter, search)
+        let sql = "SELECT \(Self.itemColumns) \(cond) \(Self.newestFirst) LIMIT ? OFFSET ?"
         binds += [.int(limit), .int(offset)]
         var rows = try db.query(sql, binds, Self.itemRow)
         let tags = try tagsFor(ids: rows.map(\.id))
         for i in rows.indices { rows[i].tags = tags[rows[i].id] ?? [] }
         return rows
+    }
+
+    /// 絞り込みに合う資料の ID だけを、`items` と同じ順で全部返す。
+    /// 数万件を眺める画面は、並びをこれで決めて、見えているところの中身だけを `items(ids:)` で読む
+    /// (OFFSET で奥を読むと、奥ほど遅くなる)。
+    public func itemIDs(filter: ItemFilter, search: String = "") throws -> [String] {
+        let (cond, binds) = Self.condition(filter, search)
+        return try db.query("SELECT i.id \(cond) \(Self.newestFirst)", binds) { $0.text(0) ?? "" }
+    }
+
+    /// ID で中身を読む。順は渡した順。索引に無い ID は飛ばす。
+    public func items(ids: [String]) throws -> [Item] {
+        guard !ids.isEmpty else { return [] }
+        let marks = ids.map { _ in "?" }.joined(separator: ",")
+        let rows = try db.query("SELECT \(Self.itemColumns) FROM items i WHERE i.id IN (\(marks))", ids.map { .text($0) }, Self.itemRow)
+        let tags = try tagsFor(ids: ids)
+        var byID: [String: Item] = [:]
+        for var r in rows { r.tags = tags[r.id] ?? []; byID[r.id] = r }
+        return ids.compactMap { byID[$0] }
+    }
+
+    /// 資料が入っているコレクションの ID(資料の ID ごと)。
+    public func collectionIDs(itemIDs ids: [String]) throws -> [String: [String]] {
+        guard !ids.isEmpty else { return [:] }
+        let marks = ids.map { _ in "?" }.joined(separator: ",")
+        let rows = try db.query("SELECT item_id, collection_id FROM item_collections WHERE item_id IN (\(marks)) ORDER BY collection_id",
+                                ids.map { .text($0) }) { ($0.text(0) ?? "", $0.text(1) ?? "") }
+        return Dictionary(grouping: rows, by: \.0).mapValues { $0.map(\.1) }
     }
 
     /// その場所のファイルを指す資料が、索引にあるか。問い合わせに失敗したときは「ある」を返す

@@ -84,6 +84,8 @@ public enum ItemFilter: Hashable, Sendable {
     case unwatched
     case watched
     case archived
+    /// X の投稿(取り込んだブックマークと、共有した投稿の URL)
+    case xPosts
     case collection(String)
     case tag(String)
 }

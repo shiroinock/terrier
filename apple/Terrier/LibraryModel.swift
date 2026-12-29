@@ -357,6 +357,7 @@ final class LibraryModel {
         case .unwatched: return "未視聴"
         case .watched: return "視聴済み"
         case .archived: return "アーカイブ"
+        case .xPosts: return "X のブックマーク"
         case .tag(let t): return "#\(t)"
         case .collection(let id): return collectionTitle(id) ?? "コレクション"
         }
