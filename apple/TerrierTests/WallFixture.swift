@@ -144,6 +144,15 @@ struct WallFixture {
         try await settle()
     }
 
+    /// 幅を変えたあとの、並べ直しが済むまで待つ
+    func rearranged() async throws {
+        for _ in 0..<300 {
+            try await Task.sleep(for: .milliseconds(20))
+            if !model.wall.isMoving { return }
+        }
+        XCTFail("並べ直しが終わらない")
+    }
+
     func settle() async throws {
         for _ in 0..<100 {
             try await Task.sleep(for: .milliseconds(20))

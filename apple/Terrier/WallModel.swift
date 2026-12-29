@@ -7,6 +7,8 @@ import TerrierKit
 struct WallCell: Identifiable, Hashable {
     let item: Item
     let text: String
+    /// カードに出す文。行の数が限られるので、空の行に場所を使わない
+    let brief: String
     let images: [URL]
     let quoteAuthor: String?
     let quoteText: String?
@@ -35,11 +37,32 @@ struct WallCell: Identifiable, Hashable {
             author = item.channelName ?? item.site ?? "メモ"
             handle = nil
         }
+        brief = Self.brief(text, keepParagraphs: images.isEmpty)
         func cut(_ s: String?, _ n: Int) -> Bool { s.map { $0.hasSuffix("…") && $0.unicodeScalars.count > n * 9 / 10 } ?? false }
         isCut = card != nil && (cut(text, 600) || cut(quoteText, 300))
         var h = Hasher()
         h.combine(text); h.combine(quoteText); h.combine(quoteAuthor); h.combine(images.isEmpty)
         shape = h.finalize()
+    }
+
+    /// 前後の空きと、見えない字だけの行を落とす。文だけのカードでは、段落の間の空きを 1 行だけ残す
+    static func brief(_ s: String, keepParagraphs: Bool) -> String {
+        // 字の無い行:空白のほか、幅の無い字・点字の空白・ハングルの埋め草など
+        let blank = CharacterSet.whitespacesAndNewlines.union(.controlCharacters).union(CharacterSet(charactersIn: "\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}\u{FE0E}\u{FE0F}\u{2800}\u{3164}\u{FFA0}\u{115F}\u{1160}"))
+        var out: [String] = [], gap = false
+        for line in s.components(separatedBy: .newlines) {
+            if line.unicodeScalars.allSatisfy(blank.contains) { gap = !out.isEmpty; continue }
+            if gap, keepParagraphs { out.append("") }
+            gap = false
+            out.append(line.trimmingCharacters(in: .whitespaces))
+        }
+        return out.joined(separator: "\n")
+    }
+
+    /// 丸の中の字:名前の、はじめの文字か数字(記号や飾りで始まる名前もあるので)
+    var initial: String {
+        let c = author.first { $0.isLetter || $0.isNumber } ?? author.first { !$0.isWhitespace } ?? "?"
+        return String(c).uppercased()
     }
 
     /// 自動の題は「名前 (@user): 冒頭」。人が題を変えていたら、URL の @user を使う
@@ -59,7 +82,7 @@ struct WallCell: Identifiable, Hashable {
 @Observable
 final class WallModel {
     static let page = 60
-    static let gap: CGFloat = 16
+    nonisolated static let gap: CGFloat = 16
     static let widths: ClosedRange<Double> = 200...440
 
     private(set) var ids: [String] = []
@@ -77,14 +100,20 @@ final class WallModel {
     private(set) var opened: WallCell?
     private(set) var creating = false
     var onlyUnpasted = false { didSet { if oldValue != onlyUnpasted { opened = nil; reload(keepPlace: false) } } }
-    /// カードの幅。窓の幅を変えても、変わるのは列の数だけ(高さを測り直さないため)
-    var cardWidth: Double {
+    /// つまみで決める、カードの幅の目安。実際の幅は、列が端から端までちょうど埋まるように決める
+    var targetWidth: Double {
         didSet {
-            guard oldValue != cardWidth else { return }
-            defaults.set(cardWidth, forKey: "wall.cardWidth")
-            place()
+            guard oldValue != targetWidth else { return }
+            defaults.set(targetWidth, forKey: "wall.cardWidth")
+            if width > 0 { settle(after: .milliseconds(60)) }
         }
     }
+    /// いまのカードの幅。窓の幅が変わっているあいだは、列の数と高さをそのままに、これだけが変わる
+    private(set) var cardWidth: CGFloat = 280
+    /// 中身の高さ
+    private(set) var contentHeight: CGFloat = 0
+    /// 描くカード(見えている所と、その少し先)
+    private(set) var shown: [String] = []
 
     let pictures: PictureStore
     private let defaults: UserDefaults
@@ -96,9 +125,16 @@ final class WallModel {
     private var loading = false
     private var wantsMore = false
     private var token = 0
+    struct Spot: Equatable { var column: Int, y: CGFloat, picture: CGFloat, height: CGFloat }
+    private var width: CGFloat = 0
+    /// 高さを測ってある幅。`cardWidth` と違うのは、幅が変わっている途中だけ
+    private(set) var layoutWidth: CGFloat = 280
     private var columnCount = 1
     private var ends: [CGFloat] = []
-    private var spot: [String: (column: Int, height: CGFloat)] = [:]
+    private(set) var spot: [String: Spot] = [:]
+    @ObservationIgnored let scroller = WallScroller()
+    @ObservationIgnored private var settling: Task<Void, Never>?
+    @ObservationIgnored private var shownFor: ClosedRange<CGFloat> = 0...0
     private var members: [String: Set<String>] = [:]
     /// 索引にまだ出ていない、入れる・外すの変更
     private struct Pending {
@@ -122,7 +158,8 @@ final class WallModel {
         self.pictures = pictures
         self.defaults = defaults
         let w = defaults.double(forKey: "wall.cardWidth")
-        cardWidth = Self.widths.contains(w) ? w : 280
+        targetWidth = Self.widths.contains(w) ? w : 280
+        scroller.moved = { [weak self] in self?.scrolled() }
     }
 
     var isEmpty: Bool { ids.isEmpty }
@@ -167,6 +204,7 @@ final class WallModel {
     }
 
     private func accept(_ item: Item, _ books: Set<String>) {
+        defer { reheight(item.id) }
         members[item.id] = books
         if let p = pending[item.id], p.running == 0, let saved = p.saved, let u = Self.date(item.updated), u >= saved { pending[item.id] = nil }
     }
@@ -199,7 +237,7 @@ final class WallModel {
         loading = false
         wantsMore = false
         let want = keepPlace ? max(loaded, Self.page) : Self.page
-        if !keepPlace { generation += 1; cells = [:]; clearPlaces() }
+        if !keepPlace { generation += 1; cells = [:]; clearPlaces(); scroller.scroll(to: 0) }
         loaded = 0
         guard let index else { ids = []; cells = [:]; clearPlaces(); return }
         do {
@@ -223,9 +261,10 @@ final class WallModel {
         load(want, replace: true)
     }
 
-    /// 終わりに近いカードが見えた
-    func appeared(_ id: String) {
-        guard loaded > 0, loaded < ids.count, ids[max(0, loaded - 24)..<loaded].contains(id) else { return }
+    /// 終わりに近いカードが見えたら、続きを読む
+    private func readAhead() {
+        guard loaded > 0, loaded < ids.count, !shown.isEmpty else { return }
+        guard !Set(ids[max(0, loaded - 24)..<loaded]).isDisjoint(with: shown) else { return }
         if loading { wantsMore = true } else { load(Self.page, replace: false) }
     }
 
@@ -261,7 +300,7 @@ final class WallModel {
             if replace { cells = Dictionary(uniqueKeysWithValues: fresh.map { ($0.id, $0) }) } else { for c in fresh { cells[c.id] = c } }
             if replace, !columns.isEmpty { keepPlaces(fresh.map(\.id)) } else { append(fresh.map(\.id)) }
             loading = false
-            if wantsMore { wantsMore = false; if loaded < ids.count { load(Self.page) } }
+            if wantsMore { wantsMore = false; if loaded < ids.count { load(Self.page) } } else { readAhead() }
         }
     }
 
@@ -269,71 +308,211 @@ final class WallModel {
 
     // MARK: 並べる
 
-    func resize(width: CGFloat) {
-        let n = max(1, Int((width - Self.gap) / (cardWidth + Self.gap)))
-        guard n != columnCount else { return }
-        columnCount = n
-        place()
+    /// 画像を開く大きさ。幅が少し変わるたびに開き直さないように、段にする
+    private(set) var pixels = 640
+
+    /// 列の数。目安の幅にいちばん近くなる数にする。`current` があれば、境目では今の数を保つ(少しの動きで行ったり来たりしない)
+    static func columns(in width: CGFloat, target: CGFloat, current: Int? = nil) -> Int {
+        let ideal = (width - gap) / (target + gap)
+        if let current, abs(ideal - CGFloat(current)) < 0.6 { return max(1, current) }
+        return max(1, Int(ideal.rounded()))
     }
 
-    private func clearPlaces() { columns = []; ends = []; spot = [:] }
+    /// 列が端から端まで埋まる幅
+    nonisolated static func fill(_ width: CGFloat, columns n: Int) -> CGFloat { max(80, (width - gap * CGFloat(n + 1)) / CGFloat(n)) }
+
+    /// 画面の幅が変わった。動いているあいだは、置いた列と高さのまま幅だけを合わせ、止まってから 1 回だけ並べ直す
+    func resize(width w: CGFloat) {
+        guard w > 0, abs(w - width) >= 0.5 else { return }
+        let first = width == 0
+        width = w
+        if first {
+            columnCount = Self.columns(in: w, target: targetWidth)
+            cardWidth = Self.fill(w, columns: columnCount)
+            layoutWidth = cardWidth
+            place()
+        } else {
+            cardWidth = Self.fill(w, columns: columnCount)
+            settle(after: .milliseconds(140))
+        }
+    }
+
+    /// 幅が変わっている途中か、並べ直すのを待っている
+    @ObservationIgnored private(set) var isMoving = false
+
+    private func settle(after wait: Duration) {
+        settling?.cancel()
+        isMoving = true
+        settling = Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled else { return }
+            await self?.rearrange()
+            if !Task.isCancelled { self?.isMoving = false }
+        }
+    }
+
+    /// 新しい幅での高さを、画面を止めないように少しずつ測り、そろったら 1 回で並べ直す
+    private func rearrange() async {
+        let n = Self.columns(in: width, target: targetWidth, current: columnCount), w = Self.fill(width, columns: n)
+        guard n != columnCount || w != layoutWidth else { return }
+        if textHeights.count > 60_000 { textHeights = textHeights.filter { $0.key.width == Self.key(layoutWidth) } }
+        var from = 0
+        while from < loaded {
+            let start = Date()
+            while from < min(loaded, ids.count), Date().timeIntervalSince(start) < 0.006 {
+                if let c = cells[ids[from]] { _ = textHeight(c, width: w) }
+                from += 1
+            }
+            try? await Task.sleep(for: .milliseconds(4))
+            guard !Task.isCancelled else { return }
+        }
+        keepingView(animated: true) {
+            columnCount = n
+            layoutWidth = w
+            cardWidth = w
+            place()
+        }
+    }
+
+    /// 並べ直しても、いちばん上に見えているカードを同じ高さに保つ
+    private func keepingView(animated: Bool, _ change: () -> Void) {
+        guard let seen = scroller.visible, seen.minY > Self.gap, let (id, y) = topCard(seen) else {
+            withAnimation(animated ? Self.motion : nil) { change(); showCards() }
+            return
+        }
+        let before = spot, wasShown = shown
+        change()
+        guard let now = spot[id]?.y else { showCards(); return }
+        let target = min(max(0, seen.minY + now - y), max(0, contentHeight - seen.height)), move = target - seen.minY
+        guard animated, Self.motion != nil else { scroller.scroll(to: target); showCards(at: target); return }
+        // まず、見た目を変えずに全体をずらしてスクロールの場所を合わせ、そこから新しい場所へ動かす
+        let after = spot
+        var none = Transaction()
+        none.disablesAnimations = true
+        withTransaction(none) {
+            for i in wasShown { if var s = before[i] { s.y += move; spot[i] = s } }
+            scroller.scroll(to: target)
+        }
+        withAnimation(Self.motion) { spot = after; showCards(at: target) }
+    }
+
+    static var motion: Animation? { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.22) }
+
+    private func topCard(_ seen: CGRect) -> (String, CGFloat)? {
+        shown.compactMap { i in spot[i].map { (i, $0.y, $0.y + $0.height) } }.filter { $0.2 > seen.minY && $0.1 < seen.maxY }
+            .min { ($0.1 < seen.minY ? seen.minY - $0.1 : $0.1 - seen.minY, $0.0) < ($1.1 < seen.minY ? seen.minY - $1.1 : $1.1 - seen.minY, $1.0) }.map { ($0.0, $0.1) }
+    }
+
+    /// カードを置く場所
+    func frame(_ id: String) -> CGRect {
+        guard let s = spot[id] else { return .zero }
+        return CGRect(x: Self.gap + CGFloat(s.column) * (cardWidth + Self.gap), y: s.y, width: cardWidth, height: s.height)
+    }
+
+    func pictureHeight(_ id: String) -> CGFloat { spot[id]?.picture ?? 0 }
+
+    private func scrolled() {
+        guard let v = scroller.visible else { return }
+        // 描いてある所の端に近づいたときだけ、描くカードを選び直す
+        guard v.minY - 200 < shownFor.lowerBound || v.maxY + 200 > shownFor.upperBound else { return }
+        showCards()
+    }
+
+    private func showCards(at top: CGFloat? = nil) {
+        let v = scroller.visible ?? CGRect(x: 0, y: 0, width: width, height: 1200)
+        let y = top ?? v.minY, reach = max(400, v.height * 0.5)
+        shownFor = (y <= reach ? -.greatestFiniteMagnitude : y - reach)...(y + v.height + reach)
+        var out: [String] = []
+        for col in columns {
+            // 列の中は上から順なので、はじめの 1 枚を二分して探す
+            var lo = 0, hi = col.count
+            while lo < hi { let m = (lo + hi) / 2; if let s = spot[col[m]], s.y + s.height < shownFor.lowerBound { lo = m + 1 } else { hi = m } }
+            while lo < col.count, let s = spot[col[lo]], s.y <= shownFor.upperBound { out.append(col[lo]); lo += 1 }
+        }
+        if out != shown { shown = out }
+        readAhead()
+    }
+
+    private func clearPlaces() { columns = []; ends = []; spot = [:]; shown = []; contentHeight = 0 }
 
     private func place() {
-        clearPlaces()
+        let p = min(1200, Int((layoutWidth * 2 / 320).rounded(.up)) * 320)
+        if p != pixels { pixels = p }
+        columns = Array(repeating: [], count: columnCount)
+        ends = Array(repeating: Self.gap, count: columnCount)
+        spot = [:]
         append(ids.prefix(loaded).filter { cells[$0] != nil })
     }
 
     private func append(_ new: [String]) {
         var cols = columns
-        if cols.count != columnCount { cols = Array(repeating: [], count: columnCount); ends = Array(repeating: 0, count: columnCount) }
+        if cols.count != columnCount { cols = Array(repeating: [], count: columnCount); ends = Array(repeating: Self.gap, count: columnCount) }
         for id in new where spot[id] == nil {
             let c = ends.indices.min { ends[$0] < ends[$1] }!
             cols[c].append(id)
             put(id, in: c)
         }
         columns = cols
+        contentHeight = ends.max() ?? 0
+        showCards()
     }
 
     private func put(_ id: String, in c: Int) {
-        let h = height(id) + Self.gap
-        spot[id] = (c, h)
-        ends[c] += h
+        let (p, h) = heights(id)
+        spot[id] = Spot(column: c, y: ends[c], picture: p, height: h)
+        ends[c] += h + Self.gap
     }
 
     /// 読み直したあと、残っているカードは置いた列のままにし、新しいものだけを足す(新しい投稿は上へ)
     private func keepPlaces(_ now: [String]) {
-        let left = Set(now)
-        for (id, s) in spot where !left.contains(id) { ends[s.column] -= s.height; spot[id] = nil }
-        var cols = columns.map { $0.filter { left.contains($0) } }
-        let first = now.firstIndex { spot[$0] != nil } ?? 0
-        var added = Array(repeating: [String](), count: cols.count)
-        for (i, id) in now[..<first].enumerated() {
-            added[i % cols.count].append(id)
-            put(id, in: i % cols.count)
+        keepingView(animated: false) {
+            let left = Set(now), old = spot
+            var cols = columns.map { $0.filter { left.contains($0) } }
+            let first = now.firstIndex { old[$0] != nil } ?? 0
+            var added = Array(repeating: [String](), count: cols.count)
+            for (i, id) in now[..<first].enumerated() { added[i % cols.count].append(id) }
+            for c in cols.indices { cols[c] = added[c] + cols[c] }
+            columns = cols
+            spot = [:]
+            ends = Array(repeating: Self.gap, count: cols.count)
+            for c in cols.indices { for id in cols[c] { put(id, in: c) } }
+            append(now)
         }
-        for c in cols.indices where !added[c].isEmpty { cols[c] = added[c] + cols[c] }
-        columns = cols
-        append(now)
     }
 
-    func pictureHeight(_ cell: WallCell) -> CGFloat {
-        guard let first = cell.images.first else { return 0 }
-        let aspect = cell.images.count > 1 ? 1.4 : min(3, max(0.5, aspects[first] ?? 1.33))
-        return (cardWidth / aspect).rounded()
+    /// 1 枚の高さが変わった(画像の大きさが分かった・貼ったスクラップブックの名前が付いた):同じ列の、下のカードをずらす
+    private func reheight(_ id: String) {
+        guard let s = spot[id] else { return }
+        let (p, h) = heights(id)
+        guard h != s.height || p != s.picture else { return }
+        spot[id]?.picture = p
+        spot[id]?.height = h
+        ends[s.column] += h - s.height
+        if let i = columns[s.column].firstIndex(of: id) { for below in columns[s.column][(i + 1)...] { spot[below]?.y += h - s.height } }
+        contentHeight = ends.max() ?? 0
+        showCards()
     }
 
-    func height(_ id: String) -> CGFloat {
-        guard let cell = cells[id] else { return 0 }
-        return pictureHeight(cell) + textHeight(cell)
+    /// 画像の部分と、カード全体の高さ
+    private func heights(_ id: String) -> (picture: CGFloat, all: CGFloat) {
+        guard let cell = cells[id] else { return (0, 0) }
+        var p: CGFloat = 0
+        if let first = cell.images.first {
+            let aspect = cell.images.count > 1 ? 1.4 : min(3, max(0.5, aspects[first] ?? 1.33))
+            p = (layoutWidth / aspect).rounded()
+        }
+        return (p, p + textHeight(cell, width: layoutWidth))
     }
 
-    /// 文の部分は、出すものと同じ部品で高さを測る(1 枚 1 回)
-    private func textHeight(_ cell: WallCell) -> CGFloat {
+    private static func key(_ w: CGFloat) -> Int { Int((w * 10).rounded()) }
+
+    /// 文の部分は、出すものと同じ部品で高さを測る(1 枚・1 つの幅につき 1 回)
+    private func textHeight(_ cell: WallCell, width w: CGFloat) -> CGFloat {
         let chips = !bookNames(of: cell.id).isEmpty
-        let key = HeightKey(id: cell.id, shape: cell.shape, width: Int(cardWidth), chips: chips)
+        let key = HeightKey(id: cell.id, shape: cell.shape, width: Self.key(w), chips: chips)
         if let h = textHeights[key] { return h }
-        ruler.rootView = AnyView(CardText(cell: cell, books: chips ? ["本"] : []).frame(width: cardWidth))
-        let h = ruler.sizeThatFits(in: CGSize(width: cardWidth, height: .greatestFiniteMagnitude)).height.rounded(.up)
+        ruler.rootView = AnyView(CardText(cell: cell, books: chips ? ["本"] : []).frame(width: w))
+        let h = ruler.sizeThatFits(in: CGSize(width: w, height: .greatestFiniteMagnitude)).height.rounded(.up)
         textHeights[key] = h
         return h
     }
@@ -341,10 +520,7 @@ final class WallModel {
     func learned(_ url: URL, aspect: Double, itemID id: String) {
         guard aspects[url] != aspect else { return }
         aspects[url] = aspect
-        guard let s = spot[id] else { return }
-        let h = height(id) + Self.gap
-        ends[s.column] += h - s.height
-        spot[id] = (s.column, h)
+        reheight(id)
     }
 
     // MARK: スクラップブック
@@ -380,6 +556,7 @@ final class WallModel {
         p.orders[book] = mine
         p.running += 1
         pending[id] = p
+        reheight(id)
         changedSinceOpen = true
         problem = nil
         let path = resolvePath(cell.item.path), previous = saving[id]
@@ -406,6 +583,7 @@ final class WallModel {
                 problem = "「\(cell.author)」の資料を保存できなかった: \(e)"
             }
             pending[id] = p.running == 0 && p.changes.isEmpty ? nil : p
+            reheight(id)
         }
         saving[id] = t
         return t
