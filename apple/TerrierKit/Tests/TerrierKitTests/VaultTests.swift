@@ -233,6 +233,7 @@ final class VaultTests: XCTestCase {
     func testCompactingRemovesPicturesNobodyPointsAt() throws {
         let s = try makeStore(), k = try key()
         let old = try Data(contentsOf: s.dir.appendingPathComponent("import.vault"))
+        try s.compact(s.open(k), key: k)
         try add(s, "img-3", to: "b")
         try add(s, "img-2", to: "b")   // img-3 を外して img-2 にした
         try edit(s, s.open(k), "a", nil, on: mac1)
@@ -287,6 +288,21 @@ final class VaultTests: XCTestCase {
             XCTAssertEqual(try pictures(s), keep ? ["img-1"] : [])
             XCTAssertTrue(s.open(k).problems.isEmpty)
         }
+    }
+
+    func testTheFirstSealKeepsPicturesOfLivingItems() throws {
+        let s = try makeStore(), k = try key()
+        try edit(s, s.open(k), "a", "画像を指さない形", on: mac1, pictured: false)
+        try s.compact(s.open(k), key: k)
+        XCTAssertEqual(try pictures(s), ["img-1"])
+        try s.compact(s.open(k), key: k)
+        XCTAssertEqual(try pictures(s), [], "2 回目からは、指していない画像を消す")
+    }
+
+    func testNothingIsWrittenBeforeTheKeyIsKnownToFit() throws {
+        let s = try makeStore(), wrong = try VaultKey(vaultID: "vault-sample", master: Data(repeating: 9, count: 32)), imp = s.dir.appendingPathComponent("import.vault")
+        try FileManager.default.moveItem(at: imp, to: s.dir.appendingPathComponent(".import.vault.icloud"))
+        XCTAssertThrowsError(try edit(s, s.open(wrong), "z", "x", on: mac1, key: wrong)) { XCTAssertEqual($0 as? VaultError, .incomplete) }
     }
 
     func testAPictureNeedsItsItem() throws {
@@ -360,6 +376,7 @@ final class VaultTests: XCTestCase {
 
     func testAPictureRemovedLongAgoIsNotMissed() throws {
         let s = try makeStore(), k = try key()
+        try s.compact(s.open(k), key: k)
         try edit(s, s.open(k), "a", "外した", on: mac1, pictured: false)
         try s.compact(s.open(k), key: k)
         XCTAssertEqual(try pictures(s), [])
