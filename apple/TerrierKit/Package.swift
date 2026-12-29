@@ -13,7 +13,7 @@ let package = Package(
             name: "TerrierKitTests",
             dependencies: ["TerrierKit"],
             exclude: ["Fixtures/make.sh"],
-            resources: [.copy("Fixtures/library")]
+            resources: [.copy("Fixtures/library"), .copy("Fixtures/vault-vectors.json")]
         ),
     ]
 )

@@ -1,0 +1,236 @@
+import CryptoKit
+import XCTest
+@testable import TerrierKit
+
+/// 鍵も中身も作り物。見本(vault-vectors.json)は、nou の実装に作り物の鍵を渡して作った
+final class VaultTests: XCTestCase {
+    private struct Vectors: Decodable {
+        struct Rec: Decodable { let id, record_type, nonce, ciphertext, plaintext: String }
+        struct Att: Decodable { let id, item_id, owner_token, nonce, ciphertext, plaintext: String }
+        struct Rel: Decodable { let owner, source, target, type, id: String }
+        let recovery_code, master_key: String
+        let envelope: VaultEnvelope
+        let record: Rec
+        let attachment: Att
+        let relation: Rel
+    }
+
+    private func vectors() throws -> Vectors {
+        try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: XCTUnwrap(Bundle.module.url(forResource: "vault-vectors", withExtension: "json"))))
+    }
+
+    private func key() throws -> VaultKey {
+        let v = try vectors()
+        return try VaultKey(envelope: v.envelope, recovery: VaultRecoveryCode(v.recovery_code))
+    }
+
+    // MARK: 暗号
+
+    func testNouVectors() throws {
+        let v = try vectors(), k = try key()
+        XCTAssertEqual(k.withMaster { Data($0) }, Data(base64URL: v.master_key))
+        let r = v.record
+        XCTAssertEqual(try k.openRecord(id: r.id, type: r.record_type, nonce: r.nonce, ciphertext: r.ciphertext), Data(r.plaintext.utf8))
+        let again = try k.sealRecord(id: r.id, type: r.record_type, plaintext: Data(r.plaintext.utf8), nonce: AES.GCM.Nonce(data: XCTUnwrap(Data(base64URL: r.nonce))))
+        XCTAssertEqual(again.ciphertext, r.ciphertext, "同じ nonce なら、nou と同じ暗号文になる")
+        let a = v.attachment
+        XCTAssertEqual(k.ownerToken(itemID: a.item_id), a.owner_token)
+        XCTAssertEqual(try k.openAttachment(id: a.id, itemID: a.item_id, nonce: a.nonce, ciphertext: XCTUnwrap(Data(base64URL: a.ciphertext))), Data(base64URL: a.plaintext))
+        let e = v.relation
+        XCTAssertEqual(k.relationID(owner: e.owner, source: e.source, target: e.target, type: e.type), e.id)
+    }
+
+    func testCiphertextIsBoundToItsPlace() throws {
+        let r = try vectors().record, a = try vectors().attachment, k = try key()
+        XCTAssertThrowsError(try k.openRecord(id: "other", type: r.record_type, nonce: r.nonce, ciphertext: r.ciphertext))
+        XCTAssertThrowsError(try k.openRecord(id: r.id, type: "folder", nonce: r.nonce, ciphertext: r.ciphertext))
+        XCTAssertThrowsError(try k.openAttachment(id: a.id, itemID: "other", nonce: a.nonce, ciphertext: XCTUnwrap(Data(base64URL: a.ciphertext))))
+        let f = try k.sealFile(Data("x".utf8), name: "changes/a.vault")
+        XCTAssertEqual(try k.openFile(f, name: "changes/a.vault"), Data("x".utf8))
+        XCTAssertThrowsError(try k.openFile(f, name: "changes/b.vault"))
+    }
+
+    func testRecoveryCode() throws {
+        let v = try vectors()
+        XCTAssertNoThrow(try VaultRecoveryCode("  \(v.recovery_code)\n"))
+        for bad in ["", "nou-v1.x", "nou-v2.vault-sample.AAAA", "nou-v1.vault-sample.AAAA", "nou-v1..\(v.master_key)", v.recovery_code + "="] {
+            XCTAssertThrowsError(try VaultRecoveryCode(bad), bad) { XCTAssertEqual($0 as? VaultError, .badRecoveryCode) }
+        }
+        for wrong in ["nou-v1.vault-sample.\(v.master_key)", v.recovery_code.replacingOccurrences(of: "vault-sample", with: "another")] {
+            XCTAssertThrowsError(try VaultKey(envelope: v.envelope, recovery: VaultRecoveryCode(wrong))) { XCTAssertEqual($0 as? VaultError, .wrongRecoveryKey) }
+        }
+    }
+
+    func testKeysDoNotPrintThemselves() throws {
+        let c = try VaultRecoveryCode(vectors().recovery_code), k = try key()
+        var out = ""
+        dump(c, to: &out); dump(k, to: &out)
+        out += "\(c) \(k) \(String(reflecting: c)) \(String(reflecting: k))"
+        XCTAssertFalse(out.contains("SymmetricKey"), out)
+    }
+
+    // MARK: 置き場
+
+    /// 記録 2 つ・消した印 1 つ・画像 1 枚を、写した形で置く
+    private func makeStore() throws -> VaultStore {
+        let v = try vectors(), k = try key()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("vault-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let dir = root.appendingPathComponent("vault/vault-sample")
+        try VaultStore.place(JSONEncoder().encode(v.envelope), at: dir.appendingPathComponent("key.json"))
+        let rows = try [("a", "item", "作り物 A", 0), ("b", "folder", "作り物 B", 0), ("gone", "item", "消したもの", 1)].map { id, type, text, dead -> [String: Any] in
+            let s = try k.sealRecord(id: id, type: type, plaintext: Data(text.utf8))
+            return ["id": id, "record_type": type, "nonce": s.nonce, "ciphertext": s.ciphertext, "crypto_version": 1, "schema_version": 1, "tombstone": dead, "updated_at": "2026-01-01T00:00:00Z", "version": 1]
+        }
+        let image = try k.sealAttachment(id: "img-1", itemID: "a", plaintext: Data("画像".utf8)).ciphertext
+        try VaultStore.place(image, at: dir.appendingPathComponent("blobs/img-1"))
+        let body: [String: Any] = ["format": "terrier-vault-import-1", "vault_id": "vault-sample", "records": rows, "blobs": [["id": "img-1", "byte_size": image.count]]]
+        try VaultStore.place(JSONSerialization.data(withJSONObject: body), at: dir.appendingPathComponent("import.vault"))
+        return try XCTUnwrap(VaultStore.all(root: root).first)
+    }
+
+    private func text(_ c: VaultStore.Contents, _ id: String) -> String? { c.records[id]?.current.plaintext.map { String(decoding: $0, as: UTF8.self) } }
+
+    private func edit(_ s: VaultStore, _ c: VaultStore.Contents, _ id: String, _ text: String?, on device: String, at: TimeInterval = 0) throws {
+        try s.write([.init(id: id, type: "item", plaintext: text.map { Data($0.utf8) }, replaces: c.records[id].map { [$0.current.dot] } ?? [])],
+                    device: device, at: Date(timeIntervalSince1970: 1_800_000_000 + at), after: c, key: key())
+    }
+
+    private func files(_ s: VaultStore, _ sub: String) throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: s.dir.appendingPathComponent(sub), includingPropertiesForKeys: nil)
+    }
+
+    func testReadAddEditDelete() throws {
+        let s = try makeStore(), k = try key()
+        var c = s.open(k)
+        XCTAssertEqual(c.problems, .init())
+        XCTAssertEqual([text(c, "a"), text(c, "b"), text(c, "gone")], ["作り物 A", "作り物 B", nil])
+        try edit(s, c, "a", "直した", on: "mac1"); c = s.open(k)
+        try edit(s, c, "new", "足した", on: "mac1"); c = s.open(k)
+        try edit(s, c, "new", nil, on: "mac1"); c = s.open(k)
+        XCTAssertEqual([text(c, "a"), text(c, "new")], ["直した", nil])
+        XCTAssertNotNil(c.records["new"])
+        XCTAssertEqual(c.clock, ["import": 1, "mac1": 3])
+        XCTAssertTrue(c.problems.isEmpty)
+    }
+
+    func testTwoMacsEditingTheSameRecordKeepsBoth() throws {
+        let s = try makeStore(), k = try key(), before = s.open(k)
+        try edit(s, before, "a", "Mac 1 の版", on: "mac1", at: 0)
+        try edit(s, before, "a", "Mac 2 の版", on: "mac2", at: 10)
+        var c = s.open(k)
+        let r = try XCTUnwrap(c.records["a"])
+        XCTAssertEqual(text(c, "a"), "Mac 2 の版")
+        XCTAssertEqual(r.others.map { String(decoding: $0.plaintext!, as: UTF8.self) }, ["Mac 1 の版"])
+        try s.write([.init(id: "a", type: "item", plaintext: Data("選んだ版".utf8), replaces: [r.current.dot] + r.others.map(\.dot))], device: "mac1", after: c, key: k)
+        c = s.open(k)
+        XCTAssertEqual(text(c, "a"), "選んだ版")
+        XCTAssertEqual(c.records["a"]?.others.count, 0)
+    }
+
+    func testNoticesWhatHasNotArrived() throws {
+        let s = try makeStore(), k = try key()
+        try edit(s, s.open(k), "a", "1", on: "mac1")
+        let first = try XCTUnwrap(files(s, "changes").first)
+        try edit(s, s.open(k), "b", "2", on: "mac2")
+        let all = s.open(k)
+        let keep = try Data(contentsOf: first)
+
+        // mac2 の変更だけが届いた:mac1 の変更があることを、mac2 の番号から知る
+        try FileManager.default.removeItem(at: first)
+        var c = s.open(k)
+        XCTAssertEqual(c.problems.missing, [.init(device: "mac1", n: 1)])
+        XCTAssertTrue(c.problems.mayBeStale)
+        XCTAssertThrowsError(try s.compact(c, key: k)) { XCTAssertEqual($0 as? VaultError, .incomplete) }
+
+        // 身代わりのファイルだけがある
+        let stand = first.deletingLastPathComponent().appendingPathComponent(".\(first.lastPathComponent).icloud")
+        try Data().write(to: stand)
+        c = s.open(k)
+        XCTAssertEqual(c.problems.waiting, ["changes/\(first.lastPathComponent)"])
+        try FileManager.default.removeItem(at: stand)
+
+        // どちらも届いていなくても、前に見た番号から分かる
+        for f in try files(s, "changes") { try FileManager.default.removeItem(at: f) }
+        XCTAssertTrue(s.open(k).problems.isEmpty)
+        XCTAssertEqual(s.open(k, remembered: all.clock).problems.missing.count, 2)
+
+        try keep.write(to: first)
+        try FileManager.default.removeItem(at: s.dir.appendingPathComponent("import.vault"))
+        XCTAssertTrue(s.open(k).problems.missing.contains(.init(device: "import", n: 1)))
+    }
+
+    func testCountsWhatCannotBeRead() throws {
+        let s = try makeStore(), k = try key()
+        try edit(s, s.open(k), "b", "x", on: "mac1")
+        let change = try XCTUnwrap(files(s, "changes").first)
+        var d = try Data(contentsOf: change); d[d.count - 1] ^= 1; try d.write(to: change)
+        let imp = s.dir.appendingPathComponent("import.vault")
+        var j = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: imp)) as? [String: Any])
+        var rows = try XCTUnwrap(j["records"] as? [[String: Any]]); rows[0]["record_type"] = "folder"; j["records"] = rows
+        try JSONSerialization.data(withJSONObject: j).write(to: imp)
+        try Data("短い".utf8).write(to: s.dir.appendingPathComponent("blobs/img-1"))
+        let c = s.open(k)
+        XCTAssertEqual(c.problems.damagedFiles, ["changes/\(change.lastPathComponent)"])
+        XCTAssertEqual(c.problems.damagedRecords, ["a"])
+        XCTAssertEqual(c.problems.missingBlobs, ["img-1"])
+        XCTAssertEqual(text(c, "b"), "作り物 B", "読めるものは出す")
+    }
+
+    func testCompactingReallyRemovesOldVersions() throws {
+        let s = try makeStore(), k = try key()
+        let old = try Data(contentsOf: s.dir.appendingPathComponent("import.vault"))
+        let before = s.open(k)
+        try edit(s, before, "a", "直した", on: "mac1")
+        try edit(s, s.open(k), "b", nil, on: "mac1")
+        let deletion = try files(s, "changes").map { ($0, try Data(contentsOf: $0)) }
+        try s.compact(s.open(k), key: k)
+        XCTAssertEqual(try files(s, "changes").count, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: s.dir.appendingPathComponent("import.vault").path))
+        var c = s.open(k)
+        XCTAssertTrue(c.problems.isEmpty)
+        XCTAssertEqual(c.records.mapValues { String(decoding: $0.current.plaintext ?? Data(), as: UTF8.self) }, ["a": "直した"])
+
+        // 詰め直す前のファイルが iCloud から戻ってきても、生き返らない
+        try old.write(to: s.dir.appendingPathComponent("import.vault"))
+        for (u, d) in deletion { try d.write(to: u) }
+        c = s.open(k)
+        XCTAssertEqual(Set(c.records.keys), ["a"])
+        XCTAssertEqual(text(c, "a"), "直した")
+
+        // 詰め直しを知らない Mac が、前の版を直していた:その変更は残る
+        try edit(s, before, "a", "別の Mac の直し", on: "mac2", at: 5)
+        c = s.open(k)
+        XCTAssertEqual(Set([c.records["a"]!.current.plaintext, c.records["a"]!.others.first?.plaintext]), [Data("直した".utf8), Data("別の Mac の直し".utf8)])
+        try s.compact(c, key: k)
+        XCTAssertEqual(try files(s, "base").count, 1)
+        XCTAssertEqual(s.open(k).records["a"]?.others.count, 1)
+    }
+
+    func testNothingReadableIsLeftOnDisk() throws {
+        let s = try makeStore(), k = try key()
+        try s.write([.init(id: "secret-id", type: "folder", plaintext: Data("ひみつの題".utf8), replaces: [])], device: "mac1", after: s.open(k), key: k)
+        for f in try files(s, "changes") {
+            let d = try Data(contentsOf: f)
+            for w in ["ひみつの題", "secret-id", "folder", "mac1"] { XCTAssertNil(d.range(of: Data(w.utf8)), w) }
+            XCTAssertNotNil(UUID(uuidString: f.deletingPathExtension().lastPathComponent))
+        }
+        XCTAssertThrowsError(try s.blob("../key.json"))
+    }
+
+    func testAChangeIsNeverOverwritten() throws {
+        let s = try makeStore(), u = s.dir.appendingPathComponent("changes/x.vault")
+        try VaultStore.place(Data("1".utf8), at: u)
+        XCTAssertThrowsError(try VaultStore.place(Data("2".utf8), at: u))
+        XCTAssertEqual(try Data(contentsOf: u), Data("1".utf8))
+    }
+
+    func testLargeVaultOpensQuickly() throws {
+        let s = try makeStore(), k = try key()
+        let body = Data(String(repeating: "あ", count: 700).utf8)
+        try s.write((0..<20_000).map { .init(id: "r\($0)", type: "item", plaintext: body, replaces: []) }, device: "mac1", after: s.open(k), key: k)
+        let t = Date()
+        XCTAssertEqual(s.open(k).records.count, 20_003)
+        print("MEASURE 2 万件を開く \(Int(Date().timeIntervalSince(t) * 1000)) ms(デバッグ)")
+    }
+}
