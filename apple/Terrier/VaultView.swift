@@ -204,6 +204,7 @@ private struct VaultDetail: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text(verbatim: entry.title).font(.title2.weight(.semibold)).foregroundStyle(Lievre.text).textSelection(.enabled)
+                if entry.isFolder { Button { vault.go(to: entry.id) } label: { Label("このフォルダを開く", systemImage: "folder") } }
                 if let u = entry.url {
                     if let link = URL(string: u), ["http", "https"].contains(link.scheme?.lowercased()) { Link(destination: link) { Text(verbatim: u).lineLimit(2) }.font(.callout) } else { Text(verbatim: u).font(.callout).textSelection(.enabled) }
                 }

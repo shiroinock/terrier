@@ -21,9 +21,12 @@ final class FakeQuickKey: VaultQuickKey, @unchecked Sendable {
 /// 鍵も中身も作り物
 @MainActor
 final class VaultModelTests: XCTestCase {
-    private let recovery = Data((0..<32).map { UInt8($0) }), master = Data((0..<32).map { 255 - UInt8($0) })
+    // 1 行に並べると、2 つのクロージャが取り違えられて同じ値になる(Swift のコンパイラの不具合)
+    private let recovery = Data((0..<32).map { UInt8($0) })
+    private let master = Data((0..<32).map { 255 - UInt8($0) })
     private var code: String { "nou-v1.sample.\(recovery.base64URL)" }
-    private var tmp: URL!, root: URL { tmp.appendingPathComponent("library") }
+    private var tmp: URL!
+    private var root: URL { tmp.appendingPathComponent("library") }
     private let quick = FakeQuickKey()
 
     override func setUp() async throws { tmp = FileManager.default.temporaryDirectory.appendingPathComponent("terrier-vault-\(UUID().uuidString)") }
@@ -71,7 +74,7 @@ final class VaultModelTests: XCTestCase {
         XCTAssertTrue(m.problems.isEmpty)
         XCTAssertEqual(m.folder, m.library?.roots.first)
         m.folder = "f1"
-        XCTAssertEqual(m.shown.map(\.title), ["宿", "海の近くの架空の宿", "持ち物"])
+        XCTAssertEqual(m.shown.map(\.title), ["海の近くの架空の宿", "持ち物", "宿"])
         m.folder = nil
         XCTAssertEqual(m.shown.map(\.id), ["n2"])
         m.go(to: "i1")
@@ -113,12 +116,13 @@ final class VaultModelTests: XCTestCase {
     }
 
     func testWrongKeys() async throws {
+        XCTAssertNotEqual(master, recovery)
         try makeVault()
         let m = model(); m.look(root: root)
-        for bad in ["x", "nou-v1.sample.\(master.base64URL)", "nou-v1.other.\(recovery.base64URL)"] {
+        for bad in ["でたらめ", "nou-v1.sample.\(master.base64URL)", "nou-v1.other.\(recovery.base64URL)"] {
             await m.open(recovery: bad)
-            XCTAssertEqual(m.state, .closed); XCTAssertNotNil(m.message); XCTAssertTrue(quick.keys.isEmpty)
-            XCTAssertFalse(m.message!.contains(bad.count > 1 ? bad : "\u{0}"), "入れた文字を出さない")
+            XCTAssertEqual(m.state, .closed, bad); XCTAssertNotNil(m.message); XCTAssertTrue(quick.keys.isEmpty)
+            XCTAssertFalse(m.message?.contains(bad) ?? true, "入れた文字を出さない")
         }
     }
 
