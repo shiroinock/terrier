@@ -6,6 +6,7 @@ public enum VaultError: Error, Equatable {
     case wrongRecoveryKey         // 別の保管庫のもの、または違う鍵
     case unsupported(String)      // 知らない版・方式
     case damaged(String)          // 読めない・書き換えられている
+    case wrongVault               // 別の保管庫の鍵・中身を渡した
     case incomplete               // 足りないファイルがあるので、できない
 }
 
