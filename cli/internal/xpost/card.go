@@ -4,6 +4,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/shiroinock/terrier/cli/internal/urlnorm"
 )
 
 // Card is what a small card shows of a post. It is read back from the text that Body wrote.
@@ -20,12 +22,8 @@ var (
 	dayOnly   = regexp.MustCompile(`^投稿: \d{4}-\d{2}-\d{2}$`)
 	quoteHead = regexp.MustCompile(`^> \*\*引用:\*\*(.*)$`)
 	quoteDay  = regexp.MustCompile(`\s*· \d{4}-\d{2}-\d{2}$`)
-	postURL   = regexp.MustCompile(`(?i)^https?://((www|mobile)\.)?(x|twitter)\.com/[^?#]+/status/\d+`)
 	escaped   = regexp.MustCompile("\\\\([!-/:-@\\[-`{-~])")
 )
-
-// IsPostURL reports whether the address is one of a post on X.
-func IsPostURL(raw string) bool { return postURL.MatchString(raw) }
 
 // ParseBody takes the "## 本文" section of a post apart, from the end: the closing lines, the quoted
 // post, the pictures. What is left is the text. Something that a person changed by hand just stays in
@@ -61,7 +59,7 @@ func ParseBody(section string) Card {
 			for _, l := range lines[start+1:] {
 				q = append(q, strings.TrimPrefix(strings.TrimPrefix(l, ">"), " "))
 			}
-			if n := len(q); n > 0 && IsPostURL(q[n-1]) {
+			if n := len(q); n > 0 && urlnorm.IsXPost(q[n-1]) {
 				q = q[:n-1]
 			}
 			c.QuoteText = strings.TrimSpace(strings.Join(q, "\n"))

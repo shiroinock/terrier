@@ -46,14 +46,3 @@ func TestParseBodyOfOtherText(t *testing.T) {
 		t.Errorf("%#v", got)
 	}
 }
-
-func TestIsPostURL(t *testing.T) {
-	for raw, want := range map[string]bool{
-		"https://x.com/a/status/12": true, "https://mobile.twitter.com/a/status/12?s=20": true, "https://x.com/i/web/status/12": true,
-		"https://x.com/a": false, "https://example.com/x.com/a/status/12": false, "": false,
-	} {
-		if IsPostURL(raw) != want {
-			t.Errorf("%q", raw)
-		}
-	}
-}

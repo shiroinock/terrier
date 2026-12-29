@@ -22,6 +22,7 @@ import (
 
 	"github.com/shiroinock/terrier/cli/internal/doc"
 	"github.com/shiroinock/terrier/cli/internal/telemetry"
+	"github.com/shiroinock/terrier/cli/internal/urlnorm"
 	"github.com/shiroinock/terrier/cli/internal/xpost"
 	_ "modernc.org/sqlite"
 )
@@ -652,7 +653,7 @@ func writeLibrary(path string, all []row, conflicts []conflict) error {
 // has the person's notes and the summary in it, and only the first picture is in the frontmatter. A
 // post that is gone has no pictures here, because its text was replaced.
 func writeCard(tx *sql.Tx, r row) error {
-	if !xpost.IsPostURL(r.Meta.URL) {
+	if !urlnorm.IsXPost(r.Meta.URL) {
 		return nil
 	}
 	section, _ := doc.SectionText(r.Body, "本文")
