@@ -18,6 +18,7 @@ xcodebuild -project Terrier.xcodeproj -scheme Terrier -destination 'platform=mac
 (cd TerrierKit && swift test)                          # Kit だけ。Nix の外(普通のシェル)で流す
 ```
 
+- アプリの試験は、アプリの中で流れるが、本物の画面は立てない(窓を出さず、設定にある置き場も読まない。`TerrierApp.swift` の `Entry`)。
 - 置き場は、`$TERRIER_ROOT`、`~/.config/terrier/config.toml` の `root`、アプリで選んだ場所(⇧⌘O)の順で決める。既定は無い(本物の iCloud のフォルダを、うっかり読まないため)。iCloud コンテナの権限は Developer 署名を使うときに足すので、いまはパスで指定する。
 - 一覧と検索は、manifest の sha256 と合った `library.sqlite` を `~/Library/Caches/dev.shiroinock.terrier/` に写して開く(置き場の上の SQLite は直接開かない)。manifest の世代が変わると読み直す(5 秒ごとに見る)。
 - 画面の書き出し: `TEST_RUNNER_TERRIER_SNAPSHOT_DIR=<フォルダ> xcodebuild … test` で、見本の置き場(`TerrierKit/Tests/TerrierKitTests/Fixtures/library`、一時フォルダに写して使う)を描いた PNG が出る。画面収録の権限は使わない。
