@@ -315,6 +315,39 @@ final class WallTests: XCTestCase {
         for col in w.columns { for (a, b) in zip(col, col.dropFirst()) { XCTAssertEqual(w.frame(b).minY - w.frame(a).maxY, WallModel.gap, accuracy: 0.01) } }
     }
 
+    /// 幅を変えているところに索引の読み直し・画像の大きさ・貼り付けが重なっても、壁は空にならず、重ならない
+    func testReloadsAndPicturesWhileResizing() async throws {
+        let sample = F.sample(), posts = (0..<240).map { sample[$0 % sample.count] }
+        let f = try F(self, posts: posts, pasted: [:], pictures: false)
+        try await f.openWall()
+        let w = f.model.wall
+        w.load(180); try await f.settle()
+        w.scroller.pretend = CGRect(x: 0, y: 2500, width: 1208, height: 900)
+        let top = try XCTUnwrap(w.shown.filter { w.frame($0).maxY > 2500 }.min { abs(w.frame($0).minY - 2500) < abs(w.frame($1).minY - 2500) })
+        let at = w.frame(top).minY - 2500, one = try XCTUnwrap(w.shown.first { w.cells[$0]?.images.count == 1 }), tall = w.frame(one).height
+        try f.publish(posts, pasted: [:])
+        w.resize(width: 900)
+        w.learned(try XCTUnwrap(w.cells[one]?.images.first), aspect: 0.6, itemID: one)
+        XCTAssertEqual(w.frame(one).height, tall, "動いているあいだは、高さを変えない")
+        await f.model.reloadIndex()
+        for _ in 0..<60 { XCTAssertFalse(w.columns.joined().isEmpty); XCTAssertGreaterThan(w.scroller.pretend!.minY, 500); try await Task.sleep(for: .milliseconds(10)) }
+        try await f.rearranged()
+        XCTAssertEqual(w.columns.count, 3)
+        XCTAssertEqual(w.columns.joined().count, 240)
+        XCTAssertEqual(w.frame(top).minY - w.scroller.pretend!.minY, at, accuracy: 1)
+        XCTAssertGreaterThan(w.pictureHeight(one), w.cardWidth * 1.5)
+        for col in w.columns { for (a, b) in zip(col, col.dropFirst()) { XCTAssertEqual(w.frame(b).minY - w.frame(a).maxY, WallModel.gap, accuracy: 0.01) } }
+    }
+
+    func testManyColumnsStillFitWhileNarrowing() async throws {
+        let f = try F(self, posts: (0..<40).map { F.Post(text: "作り物 \($0)") }, pasted: [:])
+        f.model.wall.targetWidth = 200
+        try await f.openWall(width: 1900)
+        let w = f.model.wall
+        w.resize(width: 720)
+        XCTAssertEqual(w.columns.compactMap(\.first).map { w.frame($0).maxX }.max()!, 720 - WallModel.gap, accuracy: 0.01)
+    }
+
     func testBlankLinesTakeNoRoom() {
         XCTAssertEqual(WallCell.brief("一言。\n\n", keepParagraphs: false), "一言。")
         XCTAssertEqual(WallCell.brief("一言。\n\u{200B}\n \u{3000}\n続き", keepParagraphs: false), "一言。\n続き")

@@ -12,6 +12,7 @@ struct WallCell: Identifiable, Hashable {
     let images: [URL]
     let quoteAuthor: String?
     let quoteText: String?
+    let briefQuote: String?
     let author: String
     let handle: String?
 
@@ -38,6 +39,7 @@ struct WallCell: Identifiable, Hashable {
             handle = nil
         }
         brief = Self.brief(text, keepParagraphs: images.isEmpty)
+        briefQuote = quoteText.map { Self.brief($0, keepParagraphs: false) }
         func cut(_ s: String?, _ n: Int) -> Bool { s.map { $0.hasSuffix("…") && $0.unicodeScalars.count > n * 9 / 10 } ?? false }
         isCut = card != nil && (cut(text, 600) || cut(quoteText, 300))
         var h = Hasher()
@@ -134,7 +136,7 @@ final class WallModel {
     private(set) var spot: [String: Spot] = [:]
     @ObservationIgnored let scroller = WallScroller()
     @ObservationIgnored private var settling: Task<Void, Never>?
-    @ObservationIgnored private var shownFor: ClosedRange<CGFloat> = 0...0
+    @ObservationIgnored private var shownFor: [ClosedRange<CGFloat>] = []
     private var members: [String: Set<String>] = [:]
     /// 索引にまだ出ていない、入れる・外すの変更
     private struct Pending {
@@ -196,7 +198,7 @@ final class WallModel {
         guard let index else { return }
         let ids = Array(Set(pending.keys).union(opened.map { [$0.id] } ?? []))
         guard !ids.isEmpty, let items = try? index.items(ids: ids), let now = try? index.collectionIDs(itemIDs: ids) else { return }
-        for it in items { accept(it, Set(now[it.id] ?? [])) }
+        for it in items { accept(it, Set(now[it.id] ?? [])); reheight(it.id) }
         if let o = opened {
             let card = needsNewIndex ? nil : (try? index.cards(ids: [o.id]))?[o.id]
             opened = items.first { $0.id == o.id }.map { WallCell(item: $0, card: card) }
@@ -204,7 +206,6 @@ final class WallModel {
     }
 
     private func accept(_ item: Item, _ books: Set<String>) {
-        defer { reheight(item.id) }
         members[item.id] = books
         if let p = pending[item.id], p.running == 0, let saved = p.saved, let u = Self.date(item.updated), u >= saved { pending[item.id] = nil }
     }
@@ -239,7 +240,7 @@ final class WallModel {
         let want = keepPlace ? max(loaded, Self.page) : Self.page
         if !keepPlace { generation += 1; cells = [:]; clearPlaces(); scroller.scroll(to: 0) }
         loaded = 0
-        guard let index else { ids = []; cells = [:]; clearPlaces(); return }
+        guard let index else { ids = []; cells = [:]; replacing = false; clearPlaces(); return }
         do {
             var list = try index.itemIDs(filter: filter, search: search)
             if case .collection(let book) = filter {
@@ -271,7 +272,8 @@ final class WallModel {
     func load(_ n: Int, replace: Bool = false) {
         guard let index else { return }
         let part = Array(ids[loaded..<min(ids.count, loaded + n)])
-        guard !part.isEmpty else { cells = [:]; clearPlaces(); return }
+        guard !part.isEmpty else { replacing = false; cells = [:]; clearPlaces(); return }
+        if replace { replacing = true }
         let token = self.token, withCards = !needsNewIndex, pictures = self.pictures, known = aspects
         loading = true
         Task {
@@ -287,6 +289,7 @@ final class WallModel {
             guard token == self.token else { return }
             guard case .success(let (items, fresh)) = r else {
                 loading = false
+                if replace { replacing = false; loaded = min(ids.count, columns.reduce(0) { $0 + $1.count }) }   // 前の並びのまま続ける
                 if case .failure(let e) = r { problem = "索引を読めなかった: \(e)" }
                 return
             }
@@ -300,6 +303,7 @@ final class WallModel {
             if replace { cells = Dictionary(uniqueKeysWithValues: fresh.map { ($0.id, $0) }) } else { for c in fresh { cells[c.id] = c } }
             if replace, !columns.isEmpty { keepPlaces(fresh.map(\.id)) } else { append(fresh.map(\.id)) }
             loading = false
+            replacing = false
             if wantsMore { wantsMore = false; if loaded < ids.count { load(Self.page) } } else { readAhead() }
         }
     }
@@ -319,7 +323,7 @@ final class WallModel {
     }
 
     /// 列が端から端まで埋まる幅
-    nonisolated static func fill(_ width: CGFloat, columns n: Int) -> CGFloat { max(80, (width - gap * CGFloat(n + 1)) / CGFloat(n)) }
+    nonisolated static func fill(_ width: CGFloat, columns n: Int) -> CGFloat { max(1, (width - gap * CGFloat(n + 1)) / CGFloat(n)) }
 
     /// 画面の幅が変わった。動いているあいだは、置いた列と高さのまま幅だけを合わせ、止まってから 1 回だけ並べ直す
     func resize(width w: CGFloat) {
@@ -339,15 +343,25 @@ final class WallModel {
 
     /// 幅が変わっている途中か、並べ直すのを待っている
     @ObservationIgnored private(set) var isMoving = false
+    /// 動いているあいだに高さの変わったカード。止まってから直す
+    @ObservationIgnored private var late: Set<String> = []
+    /// 索引を読み直していて、`loaded` がまだ戻っていない
+    @ObservationIgnored private var replacing = false
 
     private func settle(after wait: Duration) {
         settling?.cancel()
         isMoving = true
         settling = Task { [weak self] in
             try? await Task.sleep(for: wait)
+            // 窓の端をつかんだまま止まっているあいだと、索引を読み直しているあいだは待つ
+            while !Task.isCancelled, let self, self.scroller.isDragging || self.replacing { try? await Task.sleep(for: .milliseconds(50)) }
             guard !Task.isCancelled else { return }
             await self?.rearrange()
-            if !Task.isCancelled { self?.isMoving = false }
+            guard !Task.isCancelled, let self else { return }
+            self.isMoving = false
+            let late = self.late
+            self.late = []
+            for id in late { self.reheight(id) }
         }
     }
 
@@ -365,6 +379,11 @@ final class WallModel {
             }
             try? await Task.sleep(for: .milliseconds(4))
             guard !Task.isCancelled else { return }
+        }
+        // 測っているあいだに、索引の読み直しが始まった。済むまで待って、測り直す
+        guard !replacing else {
+            while replacing { try? await Task.sleep(for: .milliseconds(50)); if Task.isCancelled { return } }
+            return await rearrange()
         }
         keepingView(animated: true) {
             columnCount = n
@@ -412,22 +431,27 @@ final class WallModel {
     func pictureHeight(_ id: String) -> CGFloat { spot[id]?.picture ?? 0 }
 
     private func scrolled() {
-        guard let v = scroller.visible else { return }
         // 描いてある所の端に近づいたときだけ、描くカードを選び直す
-        guard v.minY - 200 < shownFor.lowerBound || v.maxY + 200 > shownFor.upperBound else { return }
+        guard scroller.allVisible.contains(where: { v in !shownFor.contains { v.minY - 200 >= $0.lowerBound && v.maxY + 200 <= $0.upperBound } }) else { return }
         showCards()
     }
 
     private func showCards(at top: CGFloat? = nil) {
-        let v = scroller.visible ?? CGRect(x: 0, y: 0, width: width, height: 1200)
-        let y = top ?? v.minY, reach = max(400, v.height * 0.5)
-        shownFor = (y <= reach ? -.greatestFiniteMagnitude : y - reach)...(y + v.height + reach)
-        var out: [String] = []
+        var seen = scroller.allVisible.map { ($0.minY, $0.height) }
+        if let top, let v = scroller.visible { seen = seen.filter { $0.0 != v.minY } + [(top, v.height)] }
+        if seen.isEmpty { seen = [(0, 1200)] }
+        shownFor = seen.map { y, h in
+            let reach = max(400, h * 0.5)
+            return (y <= reach ? -.greatestFiniteMagnitude : y - reach)...(y + h + reach)
+        }
+        var out: [String] = [], had = Set<String>()
         for col in columns {
-            // 列の中は上から順なので、はじめの 1 枚を二分して探す
-            var lo = 0, hi = col.count
-            while lo < hi { let m = (lo + hi) / 2; if let s = spot[col[m]], s.y + s.height < shownFor.lowerBound { lo = m + 1 } else { hi = m } }
-            while lo < col.count, let s = spot[col[lo]], s.y <= shownFor.upperBound { out.append(col[lo]); lo += 1 }
+            for part in shownFor {
+                // 列の中は上から順なので、はじめの 1 枚を二分して探す
+                var lo = 0, hi = col.count
+                while lo < hi { let m = (lo + hi) / 2; if let s = spot[col[m]], s.y + s.height < part.lowerBound { lo = m + 1 } else { hi = m } }
+                while lo < col.count, let s = spot[col[lo]], s.y <= part.upperBound { if had.insert(col[lo]).inserted { out.append(col[lo]) }; lo += 1 }
+            }
         }
         if out != shown { shown = out }
         readAhead()
@@ -483,6 +507,7 @@ final class WallModel {
     /// 1 枚の高さが変わった(画像の大きさが分かった・貼ったスクラップブックの名前が付いた):同じ列の、下のカードをずらす
     private func reheight(_ id: String) {
         guard let s = spot[id] else { return }
+        guard !isMoving else { late.insert(id); return }
         let (p, h) = heights(id)
         guard h != s.height || p != s.picture else { return }
         spot[id]?.picture = p

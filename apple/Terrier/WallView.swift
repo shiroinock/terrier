@@ -149,7 +149,7 @@ struct CardText: View, Equatable {
                 Text(verbatim: cell.brief).font(textOnly ? .title3 : .callout).lineSpacing(textOnly ? 3 : 1)
                     .foregroundStyle(Lievre.text).lineLimit(textOnly ? 9 : 2).multilineTextAlignment(.leading)
             }
-            if let q = cell.quoteText {
+            if let q = cell.briefQuote {
                 VStack(alignment: .leading, spacing: 5) {
                     if let a = cell.quoteAuthor { Text(verbatim: a).font(.caption).foregroundStyle(Lievre.muted).lineLimit(1) }
                     Text(verbatim: q).font(.callout).foregroundStyle(Lievre.text).lineLimit(textOnly ? 6 : 3).multilineTextAlignment(.leading)

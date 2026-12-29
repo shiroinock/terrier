@@ -79,4 +79,26 @@ final class WallMotionTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(doc.frame.width, width - WallScroller.lane - 0.5)
         }
     }
+
+    /// 同じ壁を 2 つの窓で開いても、どちらの見えている所にもカードがある
+    func testTwoWindows() async throws {
+        let f = try WallFixture(self, posts: (0..<600).map { .init(text: "作り物 \($0)") })
+        try await f.openWall()
+        let w = f.model.wall
+        w.load(500); try await f.settle()
+        let wins = (0..<2).map { _ in
+            let win = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1208, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+            win.contentView = NSHostingView(rootView: WallView(model: f.model, wall: w))
+            win.contentView?.layoutSubtreeIfNeeded()
+            return win
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(w.scroller.allVisible.count, 2)
+        for y in [4000.0, 0, 6000] {
+            w.scroller.scroll(to: y)
+            try await Task.sleep(for: .milliseconds(100))
+            for v in w.scroller.allVisible { XCTAssertTrue(w.shown.contains { w.frame($0).intersects(CGRect(x: 0, y: v.midY - 100, width: 400, height: 200)) }) }
+        }
+        _ = wins
+    }
 }
