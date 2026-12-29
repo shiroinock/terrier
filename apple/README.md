@@ -2,6 +2,9 @@
 
 - `TerrierKit/`: 2 つのアプリが共有する Swift Package(索引 `library.sqlite` の読み出し、manifest、置き場の解決、日時の整形)。外部の依存は無い(SQLite は OS のもの)。
 - `Terrier/`: Mac アプリ(SwiftUI。作っている途中)。X のブックマークをカードで並べる壁と、気に入ったものを入れるスクラップブック(`Wall*.swift`・`PostPanel.swift`)、サイドバー(受信箱・すべて・未視聴・視聴済み・アーカイブ・コレクションのツリー・タグ)、一覧、検索、資料の表示。
+
+  ![X のブックマークの壁(投稿と画像は作り物)](docs/wall-light.png)
+
 - `TerrierTests/`: アプリの試験(画面の書き出しを含む)。
 - `Shortcuts/`: iPhone・Mac のショートカット。
 - `project.yml`: xcodegen の定義。`Terrier.xcodeproj` はコミットしない。
