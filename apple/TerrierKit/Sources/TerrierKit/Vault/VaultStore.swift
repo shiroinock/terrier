@@ -56,10 +56,13 @@ public struct VaultStore: Sendable {
         public let current: Version
         /// 別の Mac が同時に直した版。人が選ぶまで残す
         public let others: [Version]
+        /// いまある版の全部。直す・消す・選ぶときは、これを `Draft.replaces` に渡す(片方だけを直すなら、その版の `dot`)
+        public let heads: [Dot]
     }
 
     /// 開いたときに見つかった、足りないもの・読めないもの。空でなければ、画面に出す
     public struct Problems: Equatable, Sendable {
+        public init() {}
         /// iCloud から、まだ落ちてきていないファイル
         public var waiting: [String] = []
         /// あるはずなのに見当たらない変更
@@ -90,9 +93,8 @@ public struct VaultStore: Sendable {
         /// nou から写したままの束を使っている。この束は鍵で守られていない(消した印や、行の有無を書き換えられても気付けない)ので、
         /// 初めて開いたときに `compact` で鍵付きの束に置き換える
         public var needsSealing = false
-        fileprivate var drops: Set<Drop> = []
-        fileprivate var settled: Set<Drop> = []
         fileprivate var lost: Set<Dot> = []
+        fileprivate var replaced: Set<Mark> = []
         fileprivate var gone: Set<String> = []
         fileprivate var files: [URL] = []
         fileprivate var dir: URL?
@@ -123,12 +125,10 @@ public struct VaultStore: Sendable {
         let id: String
         let byteSize: Int
         let owner: String
-        var dot: Dot?
-        enum CodingKeys: String, CodingKey { case id, dot, byteSize = "byte_size", owner = "owner_token" }
+        enum CodingKeys: String, CodingKey { case id, byteSize = "byte_size", owner = "owner_token" }
     }
 
-    /// 資料から外した画像。外したときに見えていた印だけを指すので、あとから足し直した同じ画像は残る
-    fileprivate struct Drop: Codable, Hashable, Sendable { let id: String, dot: Dot }
+    fileprivate struct Mark: Codable, Hashable, Sendable { let id: String, dot: Dot }
 
     fileprivate struct Sealed: Codable, Sendable {
         var id, type: String
@@ -139,11 +139,12 @@ public struct VaultStore: Sendable {
         var at: String
     }
 
-    private struct Change: Codable { var dot: Dot; var clock: Clock; var records: [Sealed]; var blobs: [BlobRef]; var drops: [Drop] }
-    /// `blobs` と `drops` は、暗号文を消したあとも残す(消しそこねたら、次の詰め直しで消せるように)。
-    /// `settled` は、`drops` のうち、もう暗号文を消したもの。`gone` は、記録ごと消した資料の印。
-    /// `lost` は、`covers` の中で、届かないまま人が諦めた番号(束には入っていない。あとから届いたら使う)
-    private struct Base: Codable { var covers: Clock; var clock: Clock; var records: [Sealed]; var blobs: [BlobRef]; var drops: [Drop]; var settled: [Drop]; var gone: [String]; var lost: [Dot] }
+    private struct Change: Codable { var dot: Dot; var clock: Clock; var records: [Sealed]; var blobs: [BlobRef] }
+    /// - blobs: 暗号文を消したあとも残す(消しそこねたら、次の詰め直しで消せるように)
+    /// - gone: 記録ごと消した資料の印
+    /// - lost: `covers` の中で、届かないまま人が諦めた番号(束には入っていない。あとから届いたら使う)
+    /// - replaced: `lost` の版のうち、もう別の版に替わっていたもの(届いても、古い版として扱う)
+    private struct Base: Codable { var covers, clock: Clock; var records: [Sealed]; var blobs: [BlobRef]; var gone: [String]; var lost: [Dot]; var replaced: [Mark] }
 
     /// nou から写したもの。写すときは鍵を使わないので、この束だけは、記録の種類と ID が外からも読める(nou の D1 と同じ)
     private struct Import: Codable {
@@ -191,16 +192,16 @@ public struct VaultStore: Sendable {
 
     /// - Parameter remembered: 前にこの Mac で見えていた番号。置き場が巻き戻っていたら気付ける
     public func open(_ key: VaultKey, remembered: Clock = [:]) -> Contents {
-        guard key.vaultID == envelope.vaultID else { return Contents(problems: Problems(damagedFiles: ["key.json"])) }
+        guard key.vaultID == envelope.vaultID else { var c = Contents(); c.problems.damagedFiles = ["key.json"]; return c }
         var out = Contents()
         out.dir = dir
         var bases: [Base] = [], changes: [Change] = []
         for name in names("base", &out.problems) + names("changes", &out.problems) {
             guard let d = read(name, &out.problems) else { continue }
-            out.files.append(dir.appendingPathComponent(name))
             do {
                 let plain = try key.openFile(d, name: name)
                 if name.hasPrefix("base/") { bases.append(try JSONDecoder().decode(Base.self, from: plain)) } else { changes.append(try JSONDecoder().decode(Change.self, from: plain)) }
+                out.files.append(dir.appendingPathComponent(name))
             } catch { out.problems.damagedFiles.append(name) }
         }
         var covers: Clock = [:]
@@ -210,20 +211,18 @@ public struct VaultStore: Sendable {
         for c in changes { if byDot.updateValue(c, forKey: c.dot) != nil { out.problems.damagedFiles.append("changes(番号の重なり)") } }
 
         var sealed = bases.flatMap(\.records) + changes.flatMap(\.records)
-        var blobs = bases.flatMap(\.blobs) + changes.flatMap { c in c.blobs.map { var b = $0; b.dot = c.dot; return b } }
-        out.drops = Set(bases.flatMap(\.drops) + changes.flatMap(\.drops))
-        out.settled = Set(bases.flatMap(\.settled))
+        var blobs = bases.flatMap(\.blobs) + changes.flatMap(\.blobs)
         out.gone = Set(bases.flatMap(\.gone))
         // ほかの束が中身を持っているなら、失っていない
         out.lost = Set(bases.flatMap(\.lost)).filter { d in !bases.contains { $0.covers[d.writer, default: 0] >= d.n && !$0.lost.contains(d) } }
         var have = Set(changes.map(\.dot))
         if Self.state(dir.appendingPathComponent("import.vault")) != .absent {
             if let d = read("import.vault", &out.problems) {
-                out.files.append(dir.appendingPathComponent("import.vault"))
                 if let i = try? JSONDecoder().decode(Import.self, from: d), i.format == "terrier-vault-import-1", i.vault_id == key.vaultID {
                     have.insert(.imported)
+                    out.files.append(dir.appendingPathComponent("import.vault"))
                     out.needsSealing = covers[Dot.imported.writer, default: 0] < 1
-                    blobs += i.blobs.map { var b = $0; b.dot = .imported; return b }
+                    blobs += i.blobs
                     for r in i.records {
                         if r.crypto_version != 1 || r.schema_version != 1 { out.problems.damagedRecords.append(r.id); continue }
                         sealed.append(Sealed(id: r.id, type: r.record_type, nonce: r.nonce, ciphertext: r.ciphertext, tombstone: r.tombstone != 0,
@@ -244,14 +243,15 @@ public struct VaultStore: Sendable {
         out.lost.subtract(have)
 
         // 束が含めたはずなのに、その束に無い版は、詰め直しで消したもの
-        struct Mark: Hashable { let id: String, dot: Dot }
         let inBase = bases.map { b in (b.covers, Set(b.records.map { Mark(id: $0.id, dot: $0.dot) }), Set(b.lost)) }
         var versions: [String: [Dot: Sealed]] = [:]
         for s in sealed where inBase.allSatisfy({ $0.0[s.dot.writer, default: 0] < s.dot.n || $0.2.contains(s.dot) || $0.1.contains(Mark(id: s.id, dot: s.dot)) }) {
             versions[s.id, default: [:]][s.dot] = s
         }
+        out.replaced = Set(bases.flatMap(\.replaced) + sealed.flatMap { s in s.parents.map { Mark(id: s.id, dot: $0) } })
+        let before = Dictionary(grouping: out.replaced, by: \.id).mapValues { Set($0.map(\.dot)) }
         for (id, all) in versions {
-            let replaced = Set(all.values.flatMap(\.parents))
+            let replaced = before[id] ?? []
             var heads: [Version] = []
             for s in all.values where !replaced.contains(s.dot) {
                 var plain: Data?
@@ -262,7 +262,7 @@ public struct VaultStore: Sendable {
             }
             heads.sort { ($0.at, $0.dot.writer, $0.dot.n) > ($1.at, $1.dot.writer, $1.dot.n) }
             // どの版も消した印なら、決めることは無い
-            if let first = heads.first { out.records[id] = Record(current: first, others: heads.contains { $0.plaintext != nil } ? Array(heads.dropFirst()) : []) }
+            if let first = heads.first { out.records[id] = Record(current: first, others: heads.contains { $0.plaintext != nil } ? Array(heads.dropFirst()) : [], heads: heads.map(\.dot)) }
         }
         out.blobs = Array(Set(blobs))
         for (id, size) in inUse(out, key) {
@@ -290,45 +290,39 @@ public struct VaultStore: Sendable {
         return try out.get()
     }
 
-    /// 使っている画像(ID → 大きさ)
+    /// 使っている画像(ID → 大きさ)。持ち主の資料の、いまある版のどれかが指しているもの。
+    /// 知らない持ち主の画像は、記録がまだ届いていないだけかもしれないので、使っていることにする
     private func inUse(_ c: Contents, _ key: VaultKey) -> [String: Int] {
-        var alive = Set<String>(), undecided = Set<String>(), dead = c.gone
-        for (id, r) in c.records {
-            let owner = key.ownerToken(itemID: id)
-            if r.current.plaintext == nil, r.others.isEmpty { dead.insert(owner) } else { alive.insert(owner) }
-            if !r.others.isEmpty { undecided.insert(owner) }
+        guard !c.blobs.isEmpty else { return [:] }
+        let owners = Dictionary(c.records.map { (key.ownerToken(itemID: $0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
+        return c.blobs.reduce(into: [:]) { out, b in
+            let used = owners[b.owner].map { r in ([r.current] + r.others).contains { $0.plaintext.map { Self.points($0, at: b.id) } ?? false } } ?? !c.gone.contains(b.owner)
+            if used { out[b.id] = b.byteSize }
         }
-        var out: [String: Int] = [:]
-        for b in c.blobs {
-            // どちらの版にするか決めていない資料の画像は、外してあっても残す(もう消したものは除く)
-            let drop = Drop(id: b.id, dot: b.dot!)
-            if c.drops.contains(drop), !undecided.contains(b.owner) || c.settled.contains(drop) { continue }
-            // 消した資料でも、別の Mac の直しで戻ってきたら使う。知らない持ち主は、記録がまだ届いていないだけかもしれない
-            if dead.contains(b.owner), !alive.contains(b.owner) { continue }
-            out[b.id] = b.byteSize
-        }
-        return out
     }
+
+    /// 画像の ID は長い乱数なので、中身の形によらず、文字があるかだけを見る
+    private static func points(_ plaintext: Data, at blob: String) -> Bool { plaintext.range(of: Data(blob.utf8)) != nil }
 
     // MARK: 書く
 
     /// 1 回の変更を書く(まとめて渡した記録は、全部入るか、全部入らないか)。書いたら、開き直す。
     /// - Parameters:
-    ///   - blobs: 足した画像。先に `writeBlob` で置いておく
-    ///   - droppedBlobs: 資料から外した画像の ID。暗号文は、詰め直したときに消える
+    ///   - blobs: 足した画像。先に `writeBlob` で置き、それを指す資料と同じ変更で書く。
+    ///     資料の中身から外すと、暗号文は次の詰め直しで消える
     @discardableResult
-    public func write(_ drafts: [Draft], blobs: [Blob] = [], droppedBlobs: [String] = [], by writer: Writer, at: Date = Date(), after contents: Contents, key: VaultKey) throws -> Dot {
+    public func write(_ drafts: [Draft], blobs: [Blob] = [], by writer: Writer, at: Date = Date(), after contents: Contents, key: VaultKey) throws -> Dot {
         try check(contents, key)
         guard Set(drafts.map(\.id)).count == drafts.count else { throw VaultError.duplicateID }
+        guard blobs.allSatisfy({ b in drafts.contains { $0.id == b.itemID && $0.plaintext.map { Self.points($0, at: b.id) } ?? false } }) else { throw VaultError.strayPicture }
         let when = Self.stamp(at)
-        let refs = blobs.map { BlobRef(id: $0.id, byteSize: $0.byteSize, owner: key.ownerToken(itemID: $0.itemID), dot: nil) }
-        let drops = contents.blobs.filter { droppedBlobs.contains($0.id) }.map { Drop(id: $0.id, dot: $0.dot!) }
+        let refs = blobs.map { BlobRef(id: $0.id, byteSize: $0.byteSize, owner: key.ownerToken(itemID: $0.itemID)) }
         return try writer.next { dot in
             let records = try drafts.map { d -> Sealed in
                 let box = try d.plaintext.map { try key.sealRecord(id: d.id, type: d.type, plaintext: $0) }
                 return Sealed(id: d.id, type: d.type, nonce: box?.nonce, ciphertext: box?.ciphertext, tombstone: d.plaintext == nil, dot: dot, parents: d.replaces, at: when)
             }
-            _ = try seal(Change(dot: dot, clock: contents.clock, records: records, blobs: refs, drops: drops), in: "changes", key: key)
+            _ = try seal(Change(dot: dot, clock: contents.clock, records: records, blobs: refs), in: "changes", key: key)
         }
     }
 
@@ -352,11 +346,9 @@ public struct VaultStore: Sendable {
                 kept.append(s)
             }
         }
-        let owners = Dictionary(contents.blobs.map { (Drop(id: $0.id, dot: $0.dot!), $0.owner) }, uniquingKeysWith: { a, _ in a })
-        let undecided = Set(contents.records.filter { !$0.value.others.isEmpty }.map { key.ownerToken(itemID: $0.key) })
-        let settled = contents.settled.union(contents.drops.filter { d in owners[d].map { !undecided.contains($0) } ?? true })
-        let base = Base(covers: contents.clock, clock: contents.clock, records: kept, blobs: contents.blobs, drops: Array(contents.drops),
-                        settled: Array(settled), gone: Array(gone), lost: Array(contents.lost.union(p.missing)))
+        let lost = contents.lost.union(p.missing)
+        let base = Base(covers: contents.clock, clock: contents.clock, records: kept, blobs: contents.blobs, gone: Array(gone),
+                        lost: Array(lost), replaced: contents.replaced.filter { lost.contains($0.dot) })
         let name = try seal(base, in: "base", key: key)
         // 前のファイルを消す前に、書いた束が読めることを確かめる
         let back = try JSONDecoder().decode(Base.self, from: key.openFile(Data(contentsOf: dir.appendingPathComponent(name)), name: name))
@@ -366,10 +358,12 @@ public struct VaultStore: Sendable {
         // 確かでないときは画像を残す(次の詰め直しで消せる)
         let now = open(key, remembered: contents.clock)
         let used = inUse(now, key)
-        let dead = now.problems.mayBeStale ? [] : Set(contents.blobs.map(\.id)).filter { used[$0] == nil && Self.isSafeName($0) }.map(blobURL)
+        // 諦めた壊れたファイルは、いまも壊れているときだけ消す(人に聞いているあいだに、直ったものが届くことがある)
+        let broken = Set(contents.problems.damagedFiles).intersection(now.problems.damagedFiles).filter { $0.hasSuffix(".vault") }.map { dir.appendingPathComponent($0) }
+        let dead = !now.problems.waiting.isEmpty || !now.problems.missing.isEmpty || !now.problems.unreadable.isEmpty || !now.problems.damagedRecords.isEmpty ? [] : Set(contents.blobs.map(\.id)).filter { used[$0] == nil && Self.isSafeName($0) }.map(blobURL)
         var failed: Error?
         // iCloud から落ちてきていない身代わりも消す
-        for f in contents.files + dead + dead.map(Self.placeholder) {
+        for f in contents.files + broken + dead + dead.map(Self.placeholder) {
             do { try FileManager.default.removeItem(at: f) } catch CocoaError.fileNoSuchFile {
                 // もう無い(別の Mac も詰め直した)
             } catch { failed = error }

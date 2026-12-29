@@ -7,6 +7,7 @@ public enum VaultError: Error, Equatable {
     case unsupported(String)      // 知らない版・方式
     case damaged(String)          // 読めない・書き換えられている
     case duplicateID              // 1 回の変更に、同じ記録が 2 つある
+    case strayPicture             // 画像を足す変更に、それを指す資料が入っていない
     case wrongVault               // 別の保管庫の鍵・中身を渡した
     case incomplete               // 足りないファイルがあるので、できない
 }

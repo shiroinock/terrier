@@ -80,7 +80,7 @@ final class VaultTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let dir = root.appendingPathComponent("vault/vault-sample")
         try VaultStore.place(JSONEncoder().encode(v.envelope), at: dir.appendingPathComponent("key.json"))
-        let rows = try [("a", "item", "作り物 A", 0), ("b", "folder", "作り物 B", 0), ("gone", "item", "消したもの", 1)].map { id, type, text, dead -> [String: Any] in
+        let rows = try [("a", "item", "作り物 A|img-1", 0), ("b", "folder", "作り物 B", 0), ("gone", "item", "消したもの", 1)].map { id, type, text, dead -> [String: Any] in
             let s = try k.sealRecord(id: id, type: type, plaintext: Data(text.utf8))
             return ["id": id, "record_type": type, "nonce": s.nonce, "ciphertext": s.ciphertext, "crypto_version": 1, "schema_version": 1, "tombstone": dead, "updated_at": "2026-01-01T00:00:00Z", "version": 1]
         }
@@ -92,10 +92,11 @@ final class VaultTests: XCTestCase {
         return s
     }
 
-    private func text(_ c: VaultStore.Contents, _ id: String) -> String? { c.records[id]?.current.plaintext.map { String(decoding: $0, as: UTF8.self) } }
+    private func text(_ c: VaultStore.Contents, _ id: String) -> String? { c.records[id]?.current.plaintext.map(shown) }
+    private func shown(_ d: Data) -> String { String(String(decoding: d, as: UTF8.self).prefix { $0 != "|" }) }
 
-    private func edit(_ s: VaultStore, _ c: VaultStore.Contents, _ id: String, _ text: String?, on writer: VaultStore.Writer, at: TimeInterval = 0) throws {
-        try s.write([.init(id: id, type: "item", plaintext: text.map { Data($0.utf8) }, replaces: c.records[id].map { [$0.current.dot] } ?? [])],
+    private func edit(_ s: VaultStore, _ c: VaultStore.Contents, _ id: String, _ text: String?, on writer: VaultStore.Writer, at: TimeInterval = 0, pictured: Bool = true) throws {
+        try s.write([.init(id: id, type: "item", plaintext: text.map { Data(($0 + (id == "a" && pictured ? "|img-1" : "")).utf8) }, replaces: c.records[id].map(\.heads) ?? [])],
                     by: writer, at: Date(timeIntervalSince1970: 1_800_000_000 + at), after: c, key: key())
     }
 
@@ -124,7 +125,7 @@ final class VaultTests: XCTestCase {
         var c = s.open(k)
         let r = try XCTUnwrap(c.records["a"])
         XCTAssertEqual(text(c, "a"), "Mac 2 の版")
-        XCTAssertEqual(r.others.map { String(decoding: $0.plaintext!, as: UTF8.self) }, ["Mac 1 の版"])
+        XCTAssertEqual(r.others.map { shown($0.plaintext!) }, ["Mac 1 の版"])
         try s.write([.init(id: "a", type: "item", plaintext: Data("選んだ版".utf8), replaces: [r.current.dot] + r.others.map(\.dot))], by: mac1, after: c, key: k)
         c = s.open(k)
         XCTAssertEqual(text(c, "a"), "選んだ版")
@@ -192,7 +193,7 @@ final class VaultTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: s.dir.appendingPathComponent("import.vault").path))
         var c = s.open(k)
         XCTAssertTrue(c.problems.isEmpty)
-        XCTAssertEqual(c.records.mapValues { String(decoding: $0.current.plaintext ?? Data(), as: UTF8.self) }, ["a": "直した"])
+        XCTAssertEqual(c.records.mapValues { shown($0.current.plaintext ?? Data()) }, ["a": "直した"])
 
         // 詰め直す前のファイルが iCloud から戻ってきても、生き返らない
         try old.write(to: s.dir.appendingPathComponent("import.vault"))
@@ -204,7 +205,7 @@ final class VaultTests: XCTestCase {
         // 詰め直しを知らない Mac が、前の版を直していた:その変更は残る
         try edit(s, before, "a", "別の Mac の直し", on: mac2, at: 5)
         c = s.open(k)
-        XCTAssertEqual(Set([c.records["a"]!.current.plaintext, c.records["a"]!.others.first?.plaintext]), [Data("直した".utf8), Data("別の Mac の直し".utf8)])
+        XCTAssertEqual(Set([text(c, "a"), c.records["a"]!.others.first?.plaintext.map(shown)]), ["直した", "別の Mac の直し"])
         try s.compact(c, key: k)
         XCTAssertEqual(try files(s, "base").count, 1)
         XCTAssertEqual(s.open(k).records["a"]?.others.count, 1)
@@ -217,31 +218,29 @@ final class VaultTests: XCTestCase {
         try s.compact(s.open(k), key: k)
         let r = try XCTUnwrap(s.open(k).records["a"])
         XCTAssertNil(r.current.plaintext, "消した印を、黙って落とさない")
-        XCTAssertEqual(r.others.first?.plaintext, Data("直した".utf8))
+        XCTAssertEqual(r.others.first?.plaintext.map(shown), "直した")
         XCTAssertNoThrow(try s.blob("img-1"), "どちらにするか決めるまで、画像も残す")
     }
 
-    func testCompactingRemovesPicturesNobodyOwns() throws {
-        let s = try makeStore(), k = try key()
-        let old = try Data(contentsOf: s.dir.appendingPathComponent("import.vault"))
-        for id in ["img-2", "img-3"] {
-            let c = try k.sealAttachment(id: id, itemID: "b", plaintext: Data(id.utf8)).ciphertext
-            try s.writeBlob(c, id: id)
-            try s.write([], blobs: [.init(id: id, byteSize: c.count, itemID: "b")], by: mac1, after: s.open(k), key: k)
-        }
-        try edit(s, s.open(k), "a", nil, on: mac1)
-        try s.write([], droppedBlobs: ["img-3"], by: mac1, after: s.open(k), key: k)
-        XCTAssertTrue(s.open(k).problems.isEmpty)
-        try s.compact(s.open(k), key: k)
-        XCTAssertEqual(try files(s, "blobs").map(\.lastPathComponent), ["img-2"])
-        try old.write(to: s.dir.appendingPathComponent("import.vault"))
-        XCTAssertTrue(s.open(k).problems.isEmpty, "消した画像を、足りないと言わない")
+    /// 資料 `item` に画像を足す(中身が画像を指す)
+    private func add(_ s: VaultStore, _ id: String, to item: String, text: String = "画像つき") throws {
+        let k = try key(), c = try k.sealAttachment(id: id, itemID: item, plaintext: Data(id.utf8)).ciphertext, now = s.open(k)
+        if (try? s.blob(id)) == nil { try s.writeBlob(c, id: id) }
+        try s.write([.init(id: item, type: "item", plaintext: Data("\(text)|\(id)".utf8), replaces: now.records[item]?.heads ?? [])],
+                    blobs: [.init(id: id, byteSize: c.count, itemID: item)], by: mac1, after: now, key: k)
     }
 
-    private func add(_ s: VaultStore, _ id: String, to item: String) throws {
-        let k = try key(), c = try k.sealAttachment(id: id, itemID: item, plaintext: Data(id.utf8)).ciphertext
-        if (try? s.blob(id)) == nil { try s.writeBlob(c, id: id) }
-        try s.write([], blobs: [.init(id: id, byteSize: c.count, itemID: item)], by: mac1, after: s.open(k), key: k)
+    func testCompactingRemovesPicturesNobodyPointsAt() throws {
+        let s = try makeStore(), k = try key()
+        let old = try Data(contentsOf: s.dir.appendingPathComponent("import.vault"))
+        try add(s, "img-3", to: "b")
+        try add(s, "img-2", to: "b")   // img-3 を外して img-2 にした
+        try edit(s, s.open(k), "a", nil, on: mac1)
+        XCTAssertTrue(s.open(k).problems.isEmpty)
+        try s.compact(s.open(k), key: k)
+        XCTAssertEqual(try pictures(s), ["img-2"])
+        try old.write(to: s.dir.appendingPathComponent("import.vault"))
+        XCTAssertTrue(s.open(k).problems.isEmpty, "消した画像を、足りないと言わない")
     }
 
     private func pictures(_ s: VaultStore) throws -> [String] { try files(s, "blobs").map(\.lastPathComponent).sorted() }
@@ -271,33 +270,72 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual(try pictures(s), [])
     }
 
-    func testDroppedPictures() throws {
+    /// 片方が画像を外し、もう片方が残した:選んだ版が指していれば残る
+    func testPicturesFollowTheChosenVersion() throws {
+        for keep in [true, false] {
+            let s = try makeStore(), k = try key(), before = s.open(k)
+            let mac1 = VaultStore.Writer(), mac2 = VaultStore.Writer()
+            try edit(s, before, "a", "外した", on: mac1, pictured: false)
+            let old = s.open(k)
+            try edit(s, before, "a", "残した", on: mac2, at: 1)
+            try s.compact(old, key: k)   // もう片方が届く前の見え方で詰め直しても
+            XCTAssertEqual(try pictures(s), ["img-1"], "決めるまで残す")
+            try edit(s, s.open(k), "a", "決めた", on: mac1, at: 2, pictured: keep)
+            XCTAssertEqual(s.open(k).records["a"]?.others.count, 0)
+            try s.compact(s.open(k), key: k)
+            XCTAssertEqual(try pictures(s), keep ? ["img-1"] : [])
+            XCTAssertTrue(s.open(k).problems.isEmpty)
+        }
+    }
+
+    func testAPictureNeedsItsItem() throws {
         let s = try makeStore(), k = try key()
-        // 決めていない資料の画像は残し、決めたあとの詰め直しで消す
-        let before = s.open(k)
-        try edit(s, before, "a", "1", on: mac1)
-        try edit(s, before, "a", "2", on: mac2)
-        try s.write([], droppedBlobs: ["img-1"], by: mac1, after: s.open(k), key: k)
-        try s.compact(s.open(k), key: k)
-        XCTAssertEqual(try pictures(s), ["img-1"])
-        let r = try XCTUnwrap(s.open(k).records["a"])
-        try s.write([.init(id: "a", type: "item", plaintext: Data("決めた".utf8), replaces: [r.current.dot] + r.others.map(\.dot))], by: mac1, after: s.open(k), key: k)
-        try s.compact(s.open(k), key: k)
-        XCTAssertEqual(try pictures(s), [])
-        // 外したあと、足し直した画像は残る
-        try add(s, "img-2", to: "b")
-        try s.write([], droppedBlobs: ["img-2"], by: mac1, after: s.open(k), key: k)
-        try add(s, "img-2", to: "b")
-        try s.compact(s.open(k), key: k)
-        XCTAssertEqual(try pictures(s), ["img-2"])
+        XCTAssertThrowsError(try s.write([], blobs: [.init(id: "img-9", byteSize: 1, itemID: "a")], by: mac1, after: s.open(k), key: k)) { XCTAssertEqual($0 as? VaultError, .strayPicture) }
+    }
+
+    func testBringingBackWhatTwoMacsDeleted() throws {
+        let s = try makeStore(), k = try key(), before = s.open(k)
+        try edit(s, before, "a", nil, on: mac1)
+        try edit(s, before, "a", nil, on: mac2)
+        try edit(s, s.open(k), "a", "戻した", on: mac1)
+        XCTAssertEqual(text(s.open(k), "a"), "戻した")
+        XCTAssertEqual(s.open(k).records["a"]?.others.count, 0)
+    }
+
+    /// 諦めた変更があとから届いても、もう替わっていた版なら、戻ってこない
+    func testALostVersionThatWasAlreadyReplaced() throws {
+        for last in [nil, "そのあとの直し"] {
+            let s = try makeStore(), k = try key()
+            let mac1 = VaultStore.Writer(), mac2 = VaultStore.Writer()
+            try edit(s, s.open(k), "a", "途中の版", on: mac1)
+            let f = try XCTUnwrap(files(s, "changes").first), data = try Data(contentsOf: f)
+            try edit(s, s.open(k), "a", last, on: mac2)
+            try FileManager.default.removeItem(at: f)
+            let c = s.open(k)
+            XCTAssertEqual(c.problems.missing.count, 1)
+            // 途中の版が無いので、元の版と並んで見える。人がいまの版に決めてから諦める
+            try edit(s, c, "a", last, on: mac2)
+            try s.compact(s.open(k), key: k, acceptingLoss: true)
+            try data.write(to: f)
+            XCTAssertEqual(text(s.open(k), "a"), last)
+            XCTAssertEqual(s.open(k).records["a"]?.others.count ?? 0, 0)
+            XCTAssertTrue(s.open(k).problems.isEmpty)
+        }
+    }
+
+    func testAFileThatHealedIsKept() throws {
+        let s = try makeStore(), k = try key()
+        try edit(s, s.open(k), "b", "直した", on: mac1)
+        let f = try XCTUnwrap(files(s, "changes").first), good = try Data(contentsOf: f)
+        try Data("壊れた".utf8).write(to: f)
+        let c = s.open(k, remembered: [mac1.id: 1])
+        try good.write(to: f)
+        try s.compact(c, key: k, acceptingLoss: true)
+        XCTAssertEqual(text(s.open(k), "b"), "直した")
     }
 
     func testPicturesOfItemsThatArriveLate() throws {
         let s = try makeStore(), k = try key(), before = s.open(k)
-        // 画像だけが先に届いた
-        try add(s, "img-9", to: "later")
-        try s.compact(s.open(k), key: k)
-        XCTAssertTrue(try pictures(s).contains("img-9"))
         // 消して詰め直したあとに、別の Mac の直しで戻ってきた:画像が無いことを知らせる
         try edit(s, s.open(k), "a", nil, on: mac1)
         try s.compact(s.open(k), key: k)
@@ -335,7 +373,7 @@ final class VaultTests: XCTestCase {
         try edit(s, c, "a", "1 回目", on: mac1)
         try edit(s, c, "a", "2 回目", on: mac1, at: 1)
         let after = s.open(k)
-        XCTAssertEqual([text(after, "a"), after.records["a"]?.others.first.map { String(decoding: $0.plaintext!, as: UTF8.self) }], ["2 回目", "1 回目"])
+        XCTAssertEqual([text(after, "a"), after.records["a"]?.others.first.map { shown($0.plaintext!) }], ["2 回目", "1 回目"])
         XCTAssertTrue(after.problems.isEmpty)
     }
 
@@ -390,11 +428,12 @@ final class VaultTests: XCTestCase {
 
     func testAPictureRemovedLongAgoIsNotMissed() throws {
         let s = try makeStore(), k = try key()
-        try s.write([], droppedBlobs: ["img-1"], by: mac1, after: s.open(k), key: k)
+        try edit(s, s.open(k), "a", "外した", on: mac1, pictured: false)
         try s.compact(s.open(k), key: k)
+        XCTAssertEqual(try pictures(s), [])
         let c = s.open(k)
-        try edit(s, c, "a", "1", on: mac1)
-        try edit(s, c, "a", "2", on: mac2)
+        try edit(s, c, "a", "1", on: mac1, pictured: false)
+        try edit(s, c, "a", "2", on: mac2, pictured: false)
         XCTAssertEqual(s.open(k).records["a"]?.others.count, 1)
         XCTAssertTrue(s.open(k).problems.isEmpty)
     }
