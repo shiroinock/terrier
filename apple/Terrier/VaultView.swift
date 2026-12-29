@@ -155,7 +155,7 @@ private struct VaultBrowser: View {
     }
 
     @ViewBuilder private var detail: some View {
-        if vault.draft != nil { VaultEditForm(vault: vault, library: library) } else if let e = vault.selected { VaultDetail(vault: vault, library: library, entry: e).id(e.id) } else {
+        if vault.draft != nil { VaultEditForm(vault: vault, library: library) } else if let e = vault.target { VaultDetail(vault: vault, library: library, entry: e).id(e.id) } else {
             Text("資料を選ぶ").font(.title3.weight(.semibold)).foregroundStyle(Lievre.muted)
         }
     }
@@ -219,7 +219,7 @@ private struct VaultDetail: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text(verbatim: entry.title).font(.title2.weight(.semibold)).foregroundStyle(Lievre.text).textSelection(.enabled)
-                if entry.isFolder { Button { vault.go(to: entry.id) } label: { Label("このフォルダを開く", systemImage: "folder") } }
+                if entry.isFolder, vault.folder != entry.id { Button { vault.go(to: entry.id) } label: { Label("このフォルダを開く", systemImage: "folder") } }
                 if let u = entry.url {
                     if let link = URL(string: u), ["http", "https"].contains(link.scheme?.lowercased()) { Link(destination: link) { Text(verbatim: u).lineLimit(2) }.font(.callout).help("ブラウザで開く(ブラウザの履歴に残る)") } else { Text(verbatim: u).font(.callout).textSelection(.enabled) }
                 }
@@ -266,11 +266,11 @@ private struct VaultToolbar: ToolbarContent {
                     Button("フォルダ") { vault.add(folder: true) }
                 } label: { Label("足す", systemImage: "plus") }
                     .disabled(!vault.canEdit).help(vault.imported == nil ? "いまのフォルダに足す" : "写したものに封をしてから足せる")
-                Button("編集") { if let e = vault.selected { Task { await vault.edit(e.id) } } }
-                    .keyboardShortcut("e", modifiers: .command).disabled(!vault.canEdit || vault.selected == nil || vault.selected?.hasOtherVersions == true)
+                Button("編集") { if let e = vault.target { Task { await vault.edit(e.id) } } }
+                    .keyboardShortcut("e", modifiers: .command).disabled(!vault.canEdit || vault.target == nil || vault.target?.hasOtherVersions == true)
                 Menu {
-                    Button("保管庫の外に出す…") { ask = vault.selected.map(Ask.takeOut) }.disabled(vault.selected == nil || vault.selected?.isFolder == true || vault.selected?.hasOtherVersions == true)
-                    Button("消す…") { ask = vault.selected.map(Ask.delete) }.disabled(vault.selected == nil)
+                    Button("保管庫の外に出す…") { ask = vault.target.map(Ask.takeOut) }.disabled(vault.target == nil || vault.target?.isFolder == true || vault.target?.hasOtherVersions == true)
+                    Button("消す…") { ask = vault.target.map(Ask.delete) }.disabled(vault.target == nil)
                     Divider()
                     Button("前の版と消したものを捨てる…") { ask = .purge }
                 } label: { Label("ほかの操作", systemImage: "ellipsis.circle") }.disabled(!vault.canEdit)
@@ -290,8 +290,8 @@ private struct VaultToolbar: ToolbarContent {
 
     private var title: String {
         switch ask {
-        case .delete: "この資料を消す?"
-        case .takeOut: "この資料を、保管庫の外に出す?"
+        case .delete(let e): "「\(e.title)」を消す?"
+        case .takeOut(let e): "「\(e.title)」を、保管庫の外に出す?"
         case .discard: "書きかけを捨てる?"
         case .purge, nil: "前の版と、消したものを捨てる?"
         }

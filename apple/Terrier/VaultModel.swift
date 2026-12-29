@@ -70,6 +70,8 @@ final class VaultModel {
     @ObservationIgnored private var key: VaultKeyHolder?
     @ObservationIgnored private var writer = VaultStore.Writer()
     @ObservationIgnored private var draftAtStart: VaultDraft?
+    /// 書いている途中の仕事。閉じても終わりまで行くので、開き直すときは待つ
+    @ObservationIgnored private var writing: Task<Void, Never>?
     @ObservationIgnored private var inputs: Any?
     @ObservationIgnored private var opening: Opening?
     @ObservationIgnored private var reloading = false
@@ -165,6 +167,8 @@ final class VaultModel {
         self.opening = opening
         state = .opening
         message = nil
+        await writing?.value
+        guard token == self.token else { return }
         let r = await Task.detached(priority: .userInitiated) {
             Result { () -> (VaultKeyHolder, VaultStore.Contents, VaultLibrary, Bool, VaultDraft?) in
                 let key = try unlock()
@@ -309,7 +313,8 @@ final class VaultModel {
         search = ""
         tag = nil
         trial = nil
-        message = kept ? nil : "閉じるときに、書きかけを控えられなかった(空きが足りないなど)。保存していない分は残っていない"
+        // スリープなどで続けて呼ばれても、前の知らせを消さない
+        if state == .open || state == .opening { message = kept ? nil : "閉じるときに、書きかけを控えられなかった(空きが足りないなど)。保存していない分は残っていない" }
         pictures.removeAllObjects()
         if state == .open || state == .opening { state = .closed }
     }
@@ -366,10 +371,8 @@ final class VaultModel {
             try? FileManager.default.removeItem(at: kept)
             return two
         }, afterClosing: { ok in
-            guard ok else { return }
-            if self.draft == nil { try? FileManager.default.removeItem(at: kept) }
-            // 保存が終わる前に開き直して、控えから戻していた
-            if self.draft?.token == d.token { self.cancelEdit(); self.message = nil; Task { await self.reload() } }
+            // 開き直していたら、そちらが「もう保存した書きかけ」と見分ける(`isSaved`)
+            if ok, self.state == .closed { try? FileManager.default.removeItem(at: kept) }
         })
         guard let r else { return }
         if case .success(let two) = r {
@@ -449,9 +452,11 @@ final class VaultModel {
         busy = true
         message = nil
         let token = self.token, seen = remembered(store), writer = self.writer
-        let r = await Task.detached(priority: .userInitiated) {
+        let job = Task.detached(priority: .userInitiated) {
             Result { try key.use { k in try body(VaultEditor(store: store, key: k, writer: writer), store.open(k, remembered: seen)) } }
-        }.value
+        }
+        writing = Task { _ = await job.value }
+        let r = await job.value
         guard token == self.token else {
             if case .success(.some) = r { afterClosing(true) } else { afterClosing(false) }
             return nil
@@ -515,6 +520,11 @@ final class VaultModel {
     func isArchived(_ id: String) -> Bool {
         guard let folder, let l = library, search.isEmpty, tag == nil else { return false }
         return l.children[folder]?.first { $0.id == id }?.archived ?? false
+    }
+
+    /// 直す・消す相手。一覧で何も選んでいなければ、開いているフォルダ
+    var target: VaultLibrary.Entry? {
+        selected ?? (search.isEmpty && tag == nil ? folder.flatMap { library?.entries[$0] } : nil)
     }
 
     var selected: VaultLibrary.Entry? { selection.flatMap { library?.entries[$0] } }

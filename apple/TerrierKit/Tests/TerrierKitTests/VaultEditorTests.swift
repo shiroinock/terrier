@@ -185,6 +185,24 @@ final class VaultEditorTests: XCTestCase {
         XCTAssertTrue(try m.edit.save(mine, after: m.now))
     }
 
+    /// 前から見当たらない画像があっても、題は直せる。形の分からない添付があるものは、外に出さない(黙って落とさない)
+    func testOddAttachments() throws {
+        let m = try mac([("i", "item", ["title": "元", "attachments": [["id": "nowhere", "filename": "a.png", "content_type": "image/png", "nonce": "n"]]]),
+                         ("k", "item", ["title": "形が違う", "attachments": [["id": "x"]]])])
+        try m.change("i") { $0.title = "直した" }
+        XCTAssertEqual(m.library.entries["i"]?.pictures.count, 1)
+        XCTAssertThrowsError(try m.edit.takeOut(XCTUnwrap(m.library.entries["k"]), root: root, after: m.now)) { XCTAssertEqual($0 as? VaultEditError, .pictureMissing) }
+        XCTAssertNotNil(m.library.entries["k"])
+    }
+
+    func testTakeOutKeepsTitlesOnOneLine() throws {
+        let m = try mac([("i", "item", ["title": "見出し\u{2028}続き\nもっと", "tags": [["id": "t", "name": "a\u{2029}b"]]])])
+        let out = try m.edit.takeOut(XCTUnwrap(m.library.entries["i"]), root: root, after: m.now)
+        let text = try String(contentsOf: root.appendingPathComponent(out.path), encoding: .utf8)
+        XCTAssertEqual(MarkdownFile(parsing: text)?.scalar("title"), "見出し 続き もっと")
+        XCTAssertFalse(text.unicodeScalars.contains { $0 == "\u{2028}" || $0 == "\u{2029}" })
+    }
+
     /// 人が書いた見出しを、CLI が書き直す場所と取り違えさせない
     func testTakeOutDemotesHeadings() throws {
         let m = try mac()

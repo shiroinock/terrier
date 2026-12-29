@@ -52,6 +52,8 @@ public struct VaultDraft: Codable, Equatable, Sendable {
     fileprivate var base: Data?
     fileprivate var type = "item"
     fileprivate var before: [String] = []
+    /// 書き始めたときから見当たらなかった画像
+    fileprivate var absent: [String] = []
     /// 書きかけどうしを見分ける印
     public private(set) var token = UUID()
 
@@ -96,7 +98,8 @@ public struct VaultEditor: Sendable {
     public init(store: VaultStore, key: VaultKey, writer: VaultStore.Writer) { (self.store, self.key, self.writer) = (store, key, writer) }
 
     public func draft(_ id: String, _ contents: VaultStore.Contents) throws -> VaultDraft {
-        guard let d = VaultDraft(id, contents, VaultLibrary(contents)) else { throw VaultEditError.changed }
+        guard var d = VaultDraft(id, contents, VaultLibrary(contents)) else { throw VaultEditError.changed }
+        d.absent = d.pictures.map(\.id).filter(store.lacksBlob)
         return d
     }
 
@@ -137,7 +140,7 @@ public struct VaultEditor: Sendable {
         j[VaultDraft.mark] = d.token.uuidString
 
         // 書いているあいだに別の Mac で外され、捨てられた画像を、あるように書かない(前から見当たらないものは、そのまま残す)
-        if let lost = d.pictures.first(where: { store.lacksBlob($0.id) && !contents.problems.missingBlobs.contains($0.id) }) { throw VaultEditError.pictureGone(lost.filename) }
+        if let lost = d.pictures.first(where: { store.lacksBlob($0.id) && !d.absent.contains($0.id) }) { throw VaultEditError.pictureGone(lost.filename) }
         // 画像:形の分からないものは残す
         let keep = Set(d.pictures.map(\.id))
         var pictures = (j["attachments"] as? [[String: Any]] ?? []).filter { a in VaultLibrary.picture(a).map { keep.contains($0.id) } ?? true }
@@ -190,7 +193,9 @@ public struct VaultEditor: Sendable {
     public func takeOut(_ e: VaultLibrary.Entry, root: URL, now: Date = Date(), after contents: VaultStore.Contents, stillOpen: () -> Bool = { true }) throws -> (path: String, removed: Bool) {
         try check(e, contents)
         guard !e.isFolder else { throw VaultEditError.isFolder }
-        // 画像が 1 枚でも開けなければ、何も書かない
+        // 画像が 1 枚でも開けなければ(形の分からない添付があっても)、何も書かない
+        let raw = contents.records[e.id]?.current.plaintext.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }?["attachments"] as? [Any] ?? []
+        guard raw.count == e.pictures.count else { throw VaultEditError.pictureMissing }
         let pictures = try e.pictures.map { p -> (VaultLibrary.Picture, Data) in
             // 落ちてきていなければ、取り寄せを頼んで戻る(ここで待たない)
             guard store.hasBlob(p.id), let c = try? store.blob(p.id), let d = try? key.openAttachment(id: p.id, itemID: e.id, nonce: p.nonce, ciphertext: c) else { throw VaultEditError.pictureMissing }
@@ -298,7 +303,9 @@ enum PlainItem {
             names.append(name)
         }
 
-        func line(_ s: String) -> String { MarkdownFile.format(String(String.UnicodeScalarView(s.unicodeScalars.map { $0.properties.generalCategory == .control ? " " : $0 }))) }
+        // 制御文字と、YAML が改行と見る文字(U+2028 など)は、1 行の項目に入れない
+        func clean(_ s: String) -> String { String(String.UnicodeScalarView(s.unicodeScalars.map { $0.properties.generalCategory == .control || $0.properties.isWhitespace ? " " : $0 })) }
+        func line(_ s: String) -> String { MarkdownFile.format(clean(s)) }
         var front = ["id: \(id)", "type: \(type)", "title: \(line(e.title))", "url: \(e.url.map(line) ?? "null")"]
         if let u = e.url { front.append("site: \(URLComponents(string: u)?.host.map { line($0.lowercased()) } ?? "null")") }
         front += ["collections: []", "tags: []", "status: inbox", "archived: null", "created: \(ItemStore.iso(created))", "updated: \(ItemStore.iso(now))"]
@@ -309,16 +316,23 @@ enum PlainItem {
         parts += names.map { "![](<\(stem)/\($0)>)" }
         let body = parts.isEmpty ? "" : (type == "clip" ? "## メモ\n\n" : "") + parts.joined(separator: "\n\n") + "\n"
         guard var f = MarkdownFile(parsing: "---\n" + front.joined(separator: "\n") + "\n---\n" + body) else { throw ItemStoreError.notAnItem(stem) }
-        f.setList("tags", e.tags)
+        f.setList("tags", e.tags.map(clean))
         let text = f.render()
 
         try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         do {
-            if !names.isEmpty { try fm.createDirectory(at: folder, withIntermediateDirectories: false) }
-            for (name, p) in zip(names, pictures) {
-                let u = folder.appendingPathComponent(name)
-                try put(p.1, u)
-                guard try Data(contentsOf: u) == p.1 else { throw CocoaError(.fileWriteUnknown) }
+            if !names.isEmpty {
+                // 途中でアプリが落ちても、画像だけが置き場(iCloud)に残らないように、外でそろえてから移す
+                let tmp = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: folder, create: true)
+                defer { try? fm.removeItem(at: tmp) }
+                let made = tmp.appendingPathComponent(stem)
+                try fm.createDirectory(at: made, withIntermediateDirectories: false)
+                for (name, p) in zip(names, pictures) {
+                    let u = made.appendingPathComponent(name)
+                    try p.1.write(to: u)
+                    guard try Data(contentsOf: u) == p.1 else { throw CocoaError(.fileWriteUnknown) }
+                }
+                try fm.moveItem(at: made, to: folder)
             }
             // 資料のファイルは最後(CLI が、画像のそろわない資料を見ないように)
             try put(Data(text.utf8), file)

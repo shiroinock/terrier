@@ -369,11 +369,45 @@ final class VaultModelTests: XCTestCase {
         await m.openWithTouchID()
         XCTAssertNil(m.draft); XCTAssertFalse(fm.fileExists(atPath: file.path))
         XCTAssertEqual(m.library?.entries[d.id]?.title, "途中で閉じる"); XCTAssertEqual(m.library?.entries[d.id]?.hasOtherVersions, false)
+        // 保存が終わるのを待たずに、すぐ開き直した
+        await m.edit(d.id)
+        m.draft?.title = "すぐ開き直す"
+        async let again: Void = m.save()
+        while !m.busy { await Task.yield() }
+        m.close()
+        await m.openWithTouchID()
+        await again
+        XCTAssertNil(m.draft); XCTAssertEqual(m.library?.entries[d.id]?.title, "すぐ開き直す"); XCTAssertEqual(m.library?.entries[d.id]?.hasOtherVersions, false)
         // アプリが終わって、控えだけが残ったとき
         m.close()
-        try d.sealed(VaultKey(vaultID: "sample", master: master)).write(to: file)
+        let last = try await savedDraft(m, d.id)
+        try last.sealed(VaultKey(vaultID: "sample", master: master)).write(to: file)
         await m.openWithTouchID()
         XCTAssertNil(m.draft); XCTAssertFalse(fm.fileExists(atPath: file.path))
+    }
+
+    /// 保存した書きかけを返して、閉じる
+    private func savedDraft(_ m: VaultModel, _ id: String) async throws -> VaultDraft {
+        await m.openWithTouchID()
+        await m.edit(id)
+        m.draft?.markdown = "もう一度"
+        let d = try XCTUnwrap(m.draft)
+        await m.save()
+        m.close()
+        return d
+    }
+
+    /// いちばん上のフォルダも、一覧で何も選んでいなければ直せる
+    func testTheOpenFolderCanBeEdited() async throws {
+        let m = try await editable()
+        m.folder = "f3"
+        XCTAssertNil(m.selected); XCTAssertEqual(m.target?.id, "f3")
+        await m.edit("f3"); m.draft?.title = "直した書類"; await m.save()
+        XCTAssertEqual(m.target?.title, "直した書類")
+        await m.delete(try XCTUnwrap(m.target))
+        XCTAssertNil(m.library?.entries["f3"])
+        m.search = "旅"
+        XCTAssertNil(m.target)
     }
 
     /// カンマの入ったタグを、欄を開いただけで割らない
@@ -395,6 +429,7 @@ final class VaultModelTests: XCTestCase {
         m.closeByPerson()
         XCTAssertEqual(m.state, .open); XCTAssertEqual(m.draft?.title, "控えられない"); XCTAssertNotNil(m.message)
         m.close()
+        m.close()   // 続けてスリープした
         XCTAssertEqual(m.state, .closed); XCTAssertTrue(m.message?.contains("控えられなかった") ?? false)
     }
 
