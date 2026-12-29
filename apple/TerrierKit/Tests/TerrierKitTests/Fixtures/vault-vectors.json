@@ -1,0 +1,37 @@
+{
+  "about": "作り物の鍵で、nou の実装から作った見本。本物の保管庫とは関係ない",
+  "attachment": {
+    "ciphertext": "_wNCCR5J68C3qwKMWZmY1kK7tAbRUBh62V-EY_DebFJ6Kp8",
+    "id": "attachment-sample",
+    "item_id": "record-sample",
+    "nonce": "lUhFksFhn94mY32s",
+    "owner_token": "attachment_owner_bcIu40qFDN457zJEVgvjpixM",
+    "plaintext": "bm90IHJlYWxseSBhbiBpbWFnZQ"
+  },
+  "envelope": {
+    "auth_verifier": "c3bc0642710e295d835cc7e5e9ce58f7691319d531d7baca12749bb5290ca244",
+    "kdf": "HKDF-SHA-256",
+    "nonce": "gJQ0sH3qAQmKWejp",
+    "salt": "4COx_pGrwCUeUwkyUpGMYQ",
+    "vault_id": "vault-sample",
+    "version": 1,
+    "wrap_algorithm": "AES-256-GCM",
+    "wrapped_master_key": "jRbWppdf972cXDYCKiyXrTJSaoYOUt65-FV4tbiUrzD0eFcgQXsQo-mGJrNx7BKR"
+  },
+  "master_key": "__79_Pv6-fj39vX08_Lx8O_u7ezr6uno5-bl5OPi4eA",
+  "record": {
+    "ciphertext": "iu4GtaSj5UCp4-w_b1v2GSI7mBJ1zpLt2O96s6TMNWendXldiAJkPqyhclCj4D7Z2QSndMEXbqoFugzZm8fFUd1A5yykThMBaOtRaauehyo3mUH9FJw3jE5Z4tjNNg",
+    "id": "record-sample",
+    "nonce": "_mBoCP8R0qhyiwy3",
+    "plaintext": "{\"tags\":[\"見本\"],\"title\":\"作り物の記録\",\"url\":\"https://example.com/a\"}",
+    "record_type": "item"
+  },
+  "recovery_code": "nou-v1.vault-sample.AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "relation": {
+    "id": "relation_gqB7iP91EbJpmPYGVwwiDWC2",
+    "owner": "record-sample",
+    "source": "folder-sample",
+    "target": "record-sample",
+    "type": "contains"
+  }
+}
