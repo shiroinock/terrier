@@ -68,11 +68,14 @@ var safeName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$`)
 
 // Run checks the export, copies it, and reads the copy back.
 func Run(o Options) (*Report, error) {
+	if inside(o.From, filepath.Join(o.Root, "vault")) {
+		return nil, errors.New("書き出しが置き場の vault/ の中にある。元を書き換えないように、外に置いて流す")
+	}
 	sums, err := verifySums(o.From)
 	if err != nil {
 		return nil, err
 	}
-	envelope, b, err := readDB(filepath.Join(o.From, "vault.db"))
+	envelope, b, err := readVerified(filepath.Join(o.From, "vault.db"), sums["vault.db"])
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +120,11 @@ func Run(o Options) (*Report, error) {
 		}
 		return nil, fmt.Errorf("この保管庫は、もう置き場にある(%s)。中身が写しと違うか、iCloud からまだ落ちてきていない。上書きしないので、止めた", used)
 	}
+	if p := filepath.Join(dir, "import.vault"); !same(p, raw) {
+		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+			return nil, errors.New("この保管庫の別の写しが、もう置き場にある。上書きしないので、止めた")
+		}
+	}
 	if o.DryRun {
 		return rep, nil
 	}
@@ -124,6 +132,10 @@ func Run(o Options) (*Report, error) {
 		c, err := os.ReadFile(src(a.ID))
 		if err != nil {
 			return nil, err
+		}
+		// 確かめたあとに元が変わっていたら、置く前に止まる
+		if fmt.Sprintf("%x", sha256.Sum256(c)) != sums["r2/"+a.ID+".bin"] {
+			return nil, fmt.Errorf("写しているあいだに、元の画像が変わった: %s", src(a.ID))
 		}
 		if err := place(filepath.Join(dir, "blobs", a.ID), c); err != nil {
 			return nil, err
@@ -137,6 +149,21 @@ func Run(o Options) (*Report, error) {
 	}
 	// アプリは key.json のあるフォルダを保管庫と見る。全部そろってから、最後に置く
 	return rep, place(filepath.Join(dir, "key.json"), envelope)
+}
+
+// inside reports whether p is dir or under it, following symlinks.
+func inside(p, dir string) bool {
+	real := func(s string) string {
+		if a, err := filepath.Abs(s); err == nil {
+			s = a
+		}
+		if e, err := filepath.EvalSymlinks(s); err == nil {
+			s = e
+		}
+		return s
+	}
+	rel, err := filepath.Rel(real(dir), real(p))
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // inUse returns what shows that the vault is already in the library, "" if nothing does. key.json is written
@@ -274,16 +301,38 @@ func verifySums(dir string) (map[string]string, error) {
 	return out, nil
 }
 
+// readVerified reads a private copy of the database whose bytes match the hash, so that what is
+// imported is what was checked even if the original is replaced meanwhile.
+func readVerified(path, want string) ([]byte, *body, error) {
+	// immutable で開くと、-wal に残っている分は見えない。抜けたまま写さない
+	for _, suffix := range []string{"-wal", "-journal"} {
+		if st, err := os.Stat(path + suffix); err == nil && st.Size() > 0 {
+			return nil, nil, fmt.Errorf("vault.db%s が残っている。書き出しを閉じ終えて(sqlite3 で開いて PRAGMA wal_checkpoint(TRUNCATE))、SHA256SUMS を作り直す", suffix)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(data)) != want {
+		return nil, nil, errors.New("確かめているあいだに、vault.db が変わった")
+	}
+	tmp, err := os.MkdirTemp("", "terrier-vault-")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer os.RemoveAll(tmp)
+	copied := filepath.Join(tmp, "vault.db")
+	if err := os.WriteFile(copied, data, 0o600); err != nil {
+		return nil, nil, err
+	}
+	return readDB(copied)
+}
+
 func readDB(path string) (envelope []byte, b *body, err error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, nil, err
-	}
-	// immutable で開くと、-wal に残っている分は見えない。抜けたまま写さない
-	for _, suffix := range []string{"-wal", "-journal"} {
-		if st, err := os.Stat(abs + suffix); err == nil && st.Size() > 0 {
-			return nil, nil, fmt.Errorf("vault.db%s が残っている。書き出しを閉じ終えて(sqlite3 で開いて PRAGMA wal_checkpoint(TRUNCATE))、SHA256SUMS を作り直す", suffix)
-		}
 	}
 	// immutable: 元のフォルダに -wal や -shm を作らない
 	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: abs, RawQuery: "mode=ro&immutable=1"}).String())

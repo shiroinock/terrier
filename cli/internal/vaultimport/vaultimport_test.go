@@ -162,12 +162,33 @@ func TestRunStopsWhenSomethingIsWrong(t *testing.T) {
 
 // ほかの Mac が使い始めた保管庫の一部だけが、iCloud から届いている。
 func TestRunDoesNotMixIntoAVaultStillArriving(t *testing.T) {
-	for _, f := range []string{".key.json.icloud", ".import.vault.icloud", "base/x.vault", "changes/.x.vault.icloud", "blobs/.img-1.icloud"} {
+	for _, f := range []string{".key.json.icloud", ".import.vault.icloud", "base/x.vault", "changes/.x.vault.icloud", "blobs/.img-1.icloud", "import.vault"} {
 		from, root := export(t), t.TempDir()
 		write(t, filepath.Join(root, "vault/v-1", f), "x")
 		before := tree(t, root)
 		if _, err := Run(Options{From: from, Root: root}); err == nil || tree(t, root) != before {
 			t.Errorf("%s があるのに書いた: %v", f, err)
+		}
+	}
+}
+
+func TestRunDoesNotWriteIntoTheExport(t *testing.T) {
+	from, root := export(t), t.TempDir()
+	in := filepath.Join(root, "vault", "v-1")
+	if err := os.MkdirAll(filepath.Dir(in), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(from, in); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(in, link); err != nil {
+		t.Fatal(err)
+	}
+	before := tree(t, root)
+	for _, f := range []string{in, link} {
+		if _, err := Run(Options{From: f, Root: root}); err == nil || tree(t, root) != before {
+			t.Errorf("元のフォルダに書いた: %v", err)
 		}
 	}
 }
