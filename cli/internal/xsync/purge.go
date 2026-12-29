@@ -30,6 +30,7 @@ type PurgeItem struct {
 	Copy           bool // a copy in conflicts/ (the other version of an item that could not be merged)
 	Effects        xgone.Effects
 	Changed        bool
+	Pictures       bool // copies of its pictures on this Mac were deleted
 	Err            error
 }
 
@@ -142,8 +143,11 @@ func Purge(ctx context.Context, po PurgeOptions) (*PurgeResult, error) {
 			pi.Effects = xgone.EffectsFromBytes(b, mode)
 		}
 		if !o.DryRun {
-			rr, werr := xgone.ApplyFile(it.Path, it.PostID, mode, now)
-			pi.Changed, pi.Err = rr.Changed, werr
+			// every time, also for an item that was cleared before: the copies may have come back
+			if pi.Pictures, pi.Err = dropPictures(o.PicturesDir, it.ID); pi.Err == nil {
+				rr, werr := xgone.ApplyFile(it.Path, it.PostID, mode, now)
+				pi.Changed, pi.Err = rr.Changed, werr
+			}
 		}
 		res.Items = append(res.Items, pi)
 	}
@@ -162,6 +166,17 @@ func Purge(ctx context.Context, po PurgeOptions) (*PurgeResult, error) {
 	if _, ierr := index.Build(index.Options{Root: o.Root, StateDir: o.StateDir}); ierr != nil {
 		res.Done = false
 		return res, fmt.Errorf("資料は書き換えたが、索引を作り直せなかった(全文の索引に中身が残っている)。原因を直して、同じコマンドをもう一度流す: %w", ierr)
+	}
+	for i := range res.Items {
+		pi := &res.Items[i]
+		if pi.Err != nil {
+			continue
+		}
+		had, perr := dropPictures(o.PicturesDir, pi.ItemID)
+		pi.Pictures = pi.Pictures || had
+		if perr != nil {
+			pi.Err, res.Done = perr, false
+		}
 	}
 	if po.All && res.Done {
 		cleared, cerr := clearAll(o)
@@ -215,6 +230,14 @@ func clearAll(o Options) (cleared []string, err error) {
 			}
 		}
 		cleared = append(cleared, "トークン("+o.Store.Name()+")")
+	}
+	// what is left of items that are deleted. The folder itself stays: it may hold pictures of another library
+	if seen, xerr := xseen.Load(o.Root); xerr == nil {
+		for _, e := range seen.Entries() {
+			if _, perr := dropPictures(o.PicturesDir, e.ItemID); perr != nil {
+				return cleared, perr
+			}
+		}
 	}
 	if merr := index.RemoveXStatus(o.Root); merr != nil {
 		return cleared, fmt.Errorf("manifest から X の欄を消せない: %w", merr)

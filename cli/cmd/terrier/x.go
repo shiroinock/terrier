@@ -57,7 +57,7 @@ func xOptions(root string) (xsync.Options, error) {
 	if err != nil {
 		return xsync.Options{}, err
 	}
-	return xsync.Options{Root: root, StateDir: config.StateDir(), CacheDir: config.CacheDir(), Client: newXClient(""),
+	return xsync.Options{Root: root, StateDir: config.StateDir(), CacheDir: config.CacheDir(), PicturesDir: config.PicturesDir(), Client: newXClient(""),
 		Store: store, Log: os.Stderr, Notify: notifyUser}, nil
 }
 
@@ -262,7 +262,7 @@ func runXPurge(args []string) error {
 		if perr != nil {
 			return perr
 		}
-		fmt.Printf("X から取ったものを全部消す: 資料 %d 件(うち衝突コピー %d 件)の中身・取り込み済みの控え・同期の状態・トークン・manifest の X の欄。URL・メモ・タグ・コレクションは残る\n", len(preview.Items), copyCount(preview.Items))
+		fmt.Printf("X から取ったものを全部消す: 資料 %d 件(うち衝突コピー %d 件)の中身・取り込み済みの控え・同期の状態・トークン・manifest の X の欄・手元の画像の写し。URL・メモ・タグ・コレクションは残る\n", len(preview.Items), copyCount(preview.Items))
 		if preview.Unreadable > 0 {
 			fmt.Printf("読めないファイルが %d 件ある(その中の X の資料は消せない)\n", preview.Unreadable)
 		}
@@ -289,7 +289,9 @@ func runXPurge(args []string) error {
 		verb := "消す"
 		if !*dry {
 			verb = "消した"
-			if !it.Changed {
+			if !it.Changed && it.Pictures {
+				verb = "画像の写しだけ消した"
+			} else if !it.Changed {
 				verb = "変えるものは無かった"
 			}
 			if it.Err != nil {

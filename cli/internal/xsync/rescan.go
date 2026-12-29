@@ -668,14 +668,21 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 	}
 	// the work: under the lock this run already holds
 	var failed []string
+	cleared := map[string]bool{} // the items without content: now, or since an earlier run
+	for _, it := range items {
+		cleared[it.ID] = it.State == "unavailable"
+	}
 	for _, a := range acts {
 		var changed bool
 		var werr error
 		switch a.kind {
 		case "gone":
 			var rr xgone.Result
-			rr, werr = xgone.ApplyFile(a.it.Path, a.it.PostID, xgone.Unavailable, now, "active", "removed", xgone.StateUnreadable)
+			if _, werr = dropPictures(o.PicturesDir, a.it.ID); werr == nil {
+				rr, werr = xgone.ApplyFile(a.it.Path, a.it.PostID, xgone.Unavailable, now, "active", "removed", xgone.StateUnreadable)
+			}
 			changed = rr.Changed
+			cleared[a.it.ID] = werr == nil
 			if changed {
 				res.Removed++
 			}
@@ -710,7 +717,11 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 		}
 	}
 	for _, c := range goneCopies {
-		rr, werr := xgone.ApplyFile(c.Path, c.PostID, xgone.Unavailable, now)
+		var rr xgone.Result
+		_, werr := dropPictures(o.PicturesDir, c.ID)
+		if werr == nil {
+			rr, werr = xgone.ApplyFile(c.Path, c.PostID, xgone.Unavailable, now)
+		}
 		switch {
 		case werr != nil:
 			res.Failed++
@@ -731,6 +742,14 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 		if _, ierr := index.Build(index.Options{Root: o.Root, StateDir: o.StateDir}); ierr != nil {
 			o.logf("索引を作れない: %v", ierr)
 			r.st.IndexPending = true
+		}
+	}
+	for id, ok := range cleared {
+		if !ok {
+			continue
+		}
+		if _, perr := dropPictures(o.PicturesDir, id); perr != nil {
+			o.logf("資料 %s: %v(次の見回りでやり直す)", id, perr)
 		}
 	}
 	if len(failed) > 0 {
