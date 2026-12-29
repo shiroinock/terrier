@@ -238,6 +238,84 @@ final class VaultTests: XCTestCase {
         XCTAssertTrue(s.open(k).problems.isEmpty, "消した画像を、足りないと言わない")
     }
 
+    private func add(_ s: VaultStore, _ id: String, to item: String) throws {
+        let k = try key(), c = try k.sealAttachment(id: id, itemID: item, plaintext: Data(id.utf8)).ciphertext
+        if (try? s.blob(id)) == nil { try s.writeBlob(c, id: id) }
+        try s.write([], blobs: [.init(id: id, byteSize: c.count, itemID: item)], by: mac1, after: s.open(k), key: k)
+    }
+
+    private func pictures(_ s: VaultStore) throws -> [String] { try files(s, "blobs").map(\.lastPathComponent).sorted() }
+
+    /// 消しそこねた画像・落ちてきていない画像も、次の詰め直しで消える
+    func testPicturesLeftBehindAreRemovedNextTime() throws {
+        let s = try makeStore(), k = try key(), blob = s.dir.appendingPathComponent("blobs/img-1"), keep = try Data(contentsOf: blob)
+        try edit(s, s.open(k), "a", nil, on: mac1)
+        try s.compact(s.open(k), key: k)
+        XCTAssertEqual(try pictures(s), [])
+        try keep.write(to: blob)
+        XCTAssertTrue(s.open(k).problems.isEmpty)
+        try s.compact(s.open(k), key: k)
+        XCTAssertEqual(try pictures(s), [])
+        try Data().write(to: s.dir.appendingPathComponent("blobs/.img-1.icloud"))
+        try s.compact(s.open(k), key: k)
+        XCTAssertEqual(try pictures(s), [])
+    }
+
+    func testDeletedOnTwoMacsIsReallyDeleted() throws {
+        let s = try makeStore(), k = try key(), before = s.open(k)
+        try edit(s, before, "a", nil, on: mac1)
+        try edit(s, before, "a", nil, on: mac2)
+        XCTAssertEqual(s.open(k).records["a"]?.others.count, 0)
+        try s.compact(s.open(k), key: k)
+        XCTAssertNil(s.open(k).records["a"])
+        XCTAssertEqual(try pictures(s), [])
+    }
+
+    func testDroppedPictures() throws {
+        let s = try makeStore(), k = try key()
+        // 決めていない資料の画像は残し、決めたあとの詰め直しで消す
+        let before = s.open(k)
+        try edit(s, before, "a", "1", on: mac1)
+        try edit(s, before, "a", "2", on: mac2)
+        try s.write([], droppedBlobs: ["img-1"], by: mac1, after: s.open(k), key: k)
+        try s.compact(s.open(k), key: k)
+        XCTAssertEqual(try pictures(s), ["img-1"])
+        let r = try XCTUnwrap(s.open(k).records["a"])
+        try s.write([.init(id: "a", type: "item", plaintext: Data("決めた".utf8), replaces: [r.current.dot] + r.others.map(\.dot))], by: mac1, after: s.open(k), key: k)
+        try s.compact(s.open(k), key: k)
+        XCTAssertEqual(try pictures(s), [])
+        // 外したあと、足し直した画像は残る
+        try add(s, "img-2", to: "b")
+        try s.write([], droppedBlobs: ["img-2"], by: mac1, after: s.open(k), key: k)
+        try add(s, "img-2", to: "b")
+        try s.compact(s.open(k), key: k)
+        XCTAssertEqual(try pictures(s), ["img-2"])
+    }
+
+    func testPicturesOfItemsThatArriveLate() throws {
+        let s = try makeStore(), k = try key(), before = s.open(k)
+        // 画像だけが先に届いた
+        try add(s, "img-9", to: "later")
+        try s.compact(s.open(k), key: k)
+        XCTAssertTrue(try pictures(s).contains("img-9"))
+        // 消して詰め直したあとに、別の Mac の直しで戻ってきた:画像が無いことを知らせる
+        try edit(s, s.open(k), "a", nil, on: mac1)
+        try s.compact(s.open(k), key: k)
+        try edit(s, before, "a", "遅れて届いた直し", on: mac2)
+        let c = s.open(k)
+        XCTAssertEqual(text(c, "a"), "遅れて届いた直し")
+        XCTAssertEqual(c.problems.missingBlobs, ["img-1"])
+    }
+
+    func testAFileThatCannotBeReadNowIsNotGivenUp() throws {
+        let s = try makeStore(), k = try key(), imp = s.dir.appendingPathComponent("import.vault").path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: imp)
+        XCTAssertEqual(s.open(k).problems.unreadable, ["import.vault"])
+        XCTAssertThrowsError(try s.compact(s.open(k), key: k, acceptingLoss: true))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: imp)
+        XCTAssertEqual(text(s.open(k), "a"), "作り物 A")
+    }
+
     /// 詰め直した束がまだ届いていないところで書いた変更が、届いたあとに消えない
     func testWritingBeforeTheBaseArrives() throws {
         let s = try makeStore(), k = try key()
@@ -289,7 +367,7 @@ final class VaultTests: XCTestCase {
         let changes = s.dir.appendingPathComponent("changes").path
         try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: changes)
         defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: changes) }
-        XCTAssertEqual(s.open(k).problems.damagedFiles, ["changes"])
+        XCTAssertEqual(s.open(k).problems.unreadable, ["changes"])
         XCTAssertThrowsError(try s.compact(s.open(k), key: k, acceptingLoss: true))
         try fm.moveItem(at: s.dir.appendingPathComponent("blobs/img-1"), to: s.dir.appendingPathComponent("blobs/.img-1.icloud"))
         XCTAssertEqual(s.open(k).problems.waitingBlobs, ["img-1"])
