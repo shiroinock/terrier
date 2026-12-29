@@ -18,7 +18,8 @@ type Card struct {
 
 var (
 	cardImage = regexp.MustCompile(`^!\[[^\]]*\]\((https://[^\s()<>]+)\)$`)
-	cardTail  = regexp.MustCompile(`^(返信先: https://\S+|投稿: \d{4}-\d{2}-\d{2}( \d{2}:\d{2}\(JST\))?)$`)
+	tailReply = regexp.MustCompile(`^返信先: https://\S+$`)
+	tailDate  = regexp.MustCompile(`^投稿: \d{4}-\d{2}-\d{2}( \d{2}:\d{2}\(JST\))?$`)
 	dayOnly   = regexp.MustCompile(`^投稿: \d{4}-\d{2}-\d{2}$`)
 	quoteHead = regexp.MustCompile(`^> \*\*引用:\*\*(.*)$`)
 	quoteDay  = regexp.MustCompile(`\s*· \d{4}-\d{2}-\d{2}$`)
@@ -44,8 +45,14 @@ func ParseBody(section string) Card {
 		return strings.TrimSpace(lines[len(lines)-1])
 	}
 	inert := false // the text of oEmbed (it gives a day without a time) was escaped by InertMarkdown
-	for cardTail.MatchString(last()) {
-		inert = inert || dayOnly.MatchString(last())
+	// Body writes at most one line of each, next to each other. A line of the post that looks the same stays.
+	if tailDate.MatchString(last()) {
+		inert = dayOnly.MatchString(last())
+		lines = lines[:len(lines)-1]
+		if n := len(lines); n > 0 && tailReply.MatchString(strings.TrimSpace(lines[n-1])) {
+			lines = lines[:n-1]
+		}
+	} else if tailReply.MatchString(last()) {
 		lines = lines[:len(lines)-1]
 	}
 	if strings.HasPrefix(last(), ">") {
@@ -66,17 +73,19 @@ func ParseBody(section string) Card {
 			lines = lines[:start]
 		}
 	}
-	for {
-		m := cardImage.FindStringSubmatch(last())
+	// Body writes the pictures after the text; an item taken from the page has them anywhere
+	var text []string
+	for _, l := range lines {
+		m := cardImage.FindStringSubmatch(strings.TrimSpace(l))
 		if m == nil {
-			break
+			if strings.TrimSpace(l) != "" || len(text) == 0 || text[len(text)-1] != "" {
+				text = append(text, strings.TrimRight(l, " "))
+			}
+		} else if fromX(m[1]) {
+			c.Images = append(c.Images, m[1])
 		}
-		if fromX(m[1]) {
-			c.Images = append([]string{m[1]}, c.Images...)
-		}
-		lines = lines[:len(lines)-1]
 	}
-	c.Text = strings.TrimSpace(strings.Join(lines, "\n"))
+	c.Text = strings.TrimSpace(strings.Join(text, "\n"))
 	if inert {
 		c.Text = unescape(c.Text)
 	}

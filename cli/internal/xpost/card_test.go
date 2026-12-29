@@ -25,6 +25,7 @@ func TestParseBodyReadsBackWhatBodyWrote(t *testing.T) {
 		"oEmbed(記号を無害にした文)": {Material{Text: "a_b *強い* <x> [y]\n# 見出しでない\n1. 番号", Inert: true, DateOnly: true, CreatedAt: at},
 			Card{Text: "a_b *強い* <x> [y]\n# 見出しでない\n1. 番号"}},
 		"API の文の \\ は残す": {Material{Text: `C:\*`, CreatedAt: at}, Card{Text: `C:\*`}},
+		"文の終わりが日付の行に見える": {Material{Text: "記録\n投稿: 2026-12-29", ReplyTo: "12", CreatedAt: at}, Card{Text: "記録\n投稿: 2026-12-29"}},
 	}
 	for name, c := range cases {
 		if got := ParseBody(c.m.Body()); !reflect.DeepEqual(got, c.want) {
@@ -40,6 +41,10 @@ func TestParseBodyOfOtherText(t *testing.T) {
 	}
 	// 人の引用(> だけ)は文のまま
 	if got := ParseBody("文\n\n> 引いた文"); got.Text != "文\n\n> 引いた文" || got.QuoteText != "" {
+		t.Errorf("%#v", got)
+	}
+	// ページから取った資料は、画像が文の途中にもある
+	if got := ParseBody("前\n\n![画像](https://pbs.twimg.com/media/a.jpg)\n\n後ろ"); got.Text != "前\n\n後ろ" || len(got.Images) != 1 {
 		t.Errorf("%#v", got)
 	}
 	if got := ParseBody(""); !reflect.DeepEqual(got, Card{}) {
