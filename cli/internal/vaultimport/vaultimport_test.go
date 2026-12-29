@@ -10,6 +10,8 @@ import (
 	"testing"
 )
 
+const env = `{"version":1,"vault_id":"v-1","kdf":"HKDF-SHA-256","salt":"s","wrap_algorithm":"AES-256-GCM","nonce":"n","wrapped_master_key":"w","auth_verifier":"a"}`
+
 // 中身は暗号文のつもりの、作り物の文字。
 func export(t *testing.T) string {
 	t.Helper()
@@ -22,7 +24,7 @@ func export(t *testing.T) string {
 		`CREATE TABLE vaults (id TEXT PRIMARY KEY, envelope TEXT, auth_verifier TEXT, created_at TEXT, updated_at TEXT, version INTEGER)`,
 		`CREATE TABLE vault_records (vault_id TEXT, id TEXT, record_type TEXT, nonce TEXT, ciphertext TEXT, crypto_version INTEGER, schema_version INTEGER, tombstone INTEGER, updated_at TEXT, version INTEGER)`,
 		`CREATE TABLE vault_attachments (vault_id TEXT, id TEXT, owner_token TEXT, object_key TEXT, byte_size INTEGER, created_at TEXT)`,
-		`INSERT INTO vaults VALUES ('v-1', '{"version":1,"vault_id":"v-1"}', '', '', '', 1)`,
+		`INSERT INTO vaults VALUES ('v-1', '` + env + `', '', '', '', 1)`,
 		`INSERT INTO vault_records VALUES ('v-1','a','item','n1','c1',1,1,0,'2026-01-01T00:00:00.000Z',3), ('v-1','b','item','n2','c2',1,1,1,'2026-01-01T00:00:00.000Z',4)`,
 		`INSERT INTO vault_attachments VALUES ('v-1','img-1','o','k',5,'')`,
 	} {
@@ -100,7 +102,7 @@ func TestRun(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(root, "vault/v-1/import.vault")); !strings.HasSuffix(string(b), `"blobs":[{"id":"img-1","byte_size":5,"owner_token":"o"}]}`) {
 		t.Errorf("画像の一覧: %s", b)
 	}
-	if b, _ := os.ReadFile(filepath.Join(root, "vault/v-1/key.json")); string(b) != `{"version":1,"vault_id":"v-1"}` {
+	if b, _ := os.ReadFile(filepath.Join(root, "vault/v-1/key.json")); string(b) != env {
 		t.Errorf("key.json: %s", b)
 	}
 	copied := tree(t, root)
@@ -140,8 +142,10 @@ func TestRunStopsWhenSomethingIsWrong(t *testing.T) {
 		"余った画像":      exec(`DELETE FROM vault_attachments`),
 		"知らない暗号の版":   exec(`UPDATE vault_records SET crypto_version = 2`),
 		"外へ出る画像の名前":  exec(`UPDATE vault_attachments SET id = '../img-1'`),
-		"外へ出る保管庫の名前": exec(`UPDATE vaults SET id = '..', envelope = '{"version":1,"vault_id":".."}'`),
-		"鍵が別の保管庫のもの": exec(`UPDATE vaults SET envelope = '{"version":1,"vault_id":"other"}'`),
+		"外へ出る保管庫の名前": exec(`UPDATE vaults SET id = '..', envelope = replace(envelope, 'v-1', '..')`),
+		"鍵が別の保管庫のもの": exec(`UPDATE vaults SET envelope = replace(envelope, 'v-1', 'other')`),
+		"鍵の項目が足りない":  exec(`UPDATE vaults SET envelope = json_remove(envelope, '$.salt')`),
+		"WAL が残っている": func(t *testing.T, d string) { write(t, filepath.Join(d, "vault.db-wal"), "x") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			from, root := export(t), t.TempDir()
@@ -153,5 +157,17 @@ func TestRunStopsWhenSomethingIsWrong(t *testing.T) {
 				t.Errorf("書いた: %s", got)
 			}
 		})
+	}
+}
+
+// ほかの Mac が使い始めた保管庫の一部だけが、iCloud から届いている。
+func TestRunDoesNotMixIntoAVaultStillArriving(t *testing.T) {
+	for _, f := range []string{".key.json.icloud", ".import.vault.icloud", "base/x.vault", "changes/.x.vault.icloud", "blobs/.img-1.icloud"} {
+		from, root := export(t), t.TempDir()
+		write(t, filepath.Join(root, "vault/v-1", f), "x")
+		before := tree(t, root)
+		if _, err := Run(Options{From: from, Root: root}); err == nil || tree(t, root) != before {
+			t.Errorf("%s があるのに書いた: %v", f, err)
+		}
 	}
 }

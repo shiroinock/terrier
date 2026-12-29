@@ -105,15 +105,17 @@ func Run(o Options) (*Report, error) {
 		return nil, err
 	}
 	dir := filepath.Join(o.Root, "vault", b.VaultID)
-	if _, err := os.Stat(filepath.Join(dir, "key.json")); err == nil {
+	used, err := inUse(dir)
+	if err != nil {
+		return nil, err
+	}
+	if used != "" {
 		// もう使い始めた保管庫に、写し直して混ぜない
 		if same(filepath.Join(dir, "import.vault"), raw) && same(filepath.Join(dir, "key.json"), envelope) {
 			rep.Already = true
 			return rep, verifyCopy(dir, b, sums)
 		}
-		return nil, errors.New("この保管庫は、もう置き場にあり、中身が写しと違う。上書きしないので、止めた")
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
+		return nil, fmt.Errorf("この保管庫は、もう置き場にある(%s)。中身が写しと違うか、iCloud からまだ落ちてきていない。上書きしないので、止めた", used)
 	}
 	if o.DryRun {
 		return rep, nil
@@ -135,6 +137,31 @@ func Run(o Options) (*Report, error) {
 	}
 	// アプリは key.json のあるフォルダを保管庫と見る。全部そろってから、最後に置く
 	return rep, place(filepath.Join(dir, "key.json"), envelope)
+}
+
+// inUse returns what shows that the vault is already in the library, "" if nothing does. key.json is written
+// last, so a run that stopped half way does not count. A file that iCloud has not downloaded yet is there as
+// ".<name>.icloud", and the files of another Mac may arrive before its key.json.
+func inUse(dir string) (string, error) {
+	for _, n := range []string{"key.json", ".key.json.icloud", ".import.vault.icloud"} {
+		if _, err := os.Lstat(filepath.Join(dir, n)); err == nil {
+			return n, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	for _, sub := range []string{"base", "changes", "blobs"} {
+		ents, err := os.ReadDir(filepath.Join(dir, sub))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		for _, e := range ents {
+			if sub != "blobs" || strings.HasSuffix(e.Name(), ".icloud") {
+				return sub, nil
+			}
+		}
+	}
+	return "", nil
 }
 
 func same(path string, want []byte) bool {
@@ -252,6 +279,12 @@ func readDB(path string) (envelope []byte, b *body, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// immutable で開くと、-wal に残っている分は見えない。抜けたまま写さない
+	for _, suffix := range []string{"-wal", "-journal"} {
+		if st, err := os.Stat(abs + suffix); err == nil && st.Size() > 0 {
+			return nil, nil, fmt.Errorf("vault.db%s が残っている。書き出しを閉じ終えて(sqlite3 で開いて PRAGMA wal_checkpoint(TRUNCATE))、SHA256SUMS を作り直す", suffix)
+		}
+	}
 	// immutable: 元のフォルダに -wal や -shm を作らない
 	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: abs, RawQuery: "mode=ro&immutable=1"}).String())
 	if err != nil {
@@ -271,14 +304,24 @@ func readDB(path string) (envelope []byte, b *body, err error) {
 		return nil, nil, err
 	}
 	var e struct {
-		VaultID string `json:"vault_id"`
-		Version int    `json:"version"`
+		VaultID   string `json:"vault_id"`
+		Version   int    `json:"version"`
+		KDF       string `json:"kdf"`
+		Salt      string `json:"salt"`
+		Algorithm string `json:"wrap_algorithm"`
+		Nonce     string `json:"nonce"`
+		Wrapped   string `json:"wrapped_master_key"`
+		Verifier  string `json:"auth_verifier"`
 	}
 	if err := json.Unmarshal([]byte(env), &e); err != nil {
 		return nil, nil, errors.New("鍵を包んだものが読めない")
 	}
 	if e.VaultID != b.VaultID || e.Version != 1 || !safeName.MatchString(b.VaultID) {
 		return nil, nil, errors.New("鍵を包んだものが、保管庫と合わないか、知らない版")
+	}
+	// アプリが読む項目(TerrierKit の VaultEnvelope)
+	if e.KDF != "HKDF-SHA-256" || e.Algorithm != "AES-256-GCM" || e.Salt == "" || e.Nonce == "" || e.Wrapped == "" || e.Verifier == "" {
+		return nil, nil, errors.New("鍵を包んだものに、足りない項目か、知らない方式がある")
 	}
 	rows, err := db.Query(`SELECT id, record_type, nonce, ciphertext, crypto_version, schema_version, tombstone, updated_at, version FROM vault_records WHERE vault_id = ? ORDER BY id`, b.VaultID)
 	if err != nil {
