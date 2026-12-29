@@ -67,7 +67,7 @@ final class VaultModel {
             switch try VaultStore.all(root: root).first {
             case nil: state = .none; store = nil
             case .waiting: state = .waiting
-            case .damaged: state = .damaged
+            case .damaged, .unreadable: state = .damaged
             case .ready(let s): store = s; state = .closed
             }
         } catch { state = .damaged }

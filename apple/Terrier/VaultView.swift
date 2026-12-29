@@ -60,7 +60,7 @@ private struct VaultGate: View {
             }
             .task { while !Task.isCancelled { try? await Task.sleep(for: .seconds(3)); vault.look(root: vault.root) } }
         case .damaged:
-            Placeholder(icon: "exclamationmark.triangle", title: "保管庫を読めない", message: "鍵を包んだファイル(key.json)が読めない。中身のファイルには触っていない。") {}
+            Placeholder(icon: "exclamationmark.triangle", title: "保管庫を読めない", message: "保管庫のフォルダか、鍵を包んだファイル(key.json)が読めない。中身のファイルには触っていない。") {}
         case .closed, .opening, .open:
             VStack(spacing: 14) {
                 Image(systemName: "lock.fill").font(.system(size: 34)).foregroundStyle(Lievre.accent)
