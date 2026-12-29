@@ -34,7 +34,11 @@ struct RootView: View {
                         SidebarView(model: model)
                             .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 300)
                     } detail: {
-                        if model.screen == .conflicts { ConflictsView(model: model) } else { IngestView(model: model) }
+                        switch model.screen {
+                        case .conflicts: ConflictsView(model: model)
+                        case .vault: VaultView(vault: model.vault, root: model.root)
+                        default: IngestView(model: model)
+                        }
                     }
                 }
             }

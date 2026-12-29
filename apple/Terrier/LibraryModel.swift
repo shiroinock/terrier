@@ -19,7 +19,8 @@ final class LibraryModel {
     let status = StatusModel()
     /// X のブックマークとスクラップブックを、カードで並べる画面
     let wall: WallModel
-    enum Screen: Equatable { case items, conflicts, ingest }
+    let vault: VaultModel
+    enum Screen: Equatable { case items, conflicts, ingest, vault }
     /// 3 ペインの代わりに出す画面(衝突・取り込みの状況)。変えるのは `show(_:)` だけ
     private(set) var screen: Screen = .items
     /// 直している途中の資料(絞り込みを変えて一覧から消えても、画面に残す)
@@ -52,7 +53,8 @@ final class LibraryModel {
     init(cacheDir: URL? = nil, defaults: UserDefaults = .standard, env: [String: String] = ProcessInfo.processInfo.environment,
          configFile: URL? = RootResolver.defaultConfigFile(env: ProcessInfo.processInfo.environment,
                                                            home: FileManager.default.homeDirectoryForCurrentUser),
-         pictures: PictureStore? = nil) {
+         pictures: PictureStore? = nil, vault: VaultModel? = nil) {
+        self.vault = vault ?? VaultModel()
         self.defaults = defaults
         self.cacheDir = cacheDir ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("dev.shiroinock.terrier")
@@ -135,7 +137,7 @@ final class LibraryModel {
             return
         }
         screen = s
-        if s != .items { Task { await refreshStatus() } }
+        if s == .conflicts || s == .ingest { Task { await refreshStatus() } }
         if s == .items { refreshSelectionAfterStatusScreen() }
     }
 
@@ -249,7 +251,7 @@ final class LibraryModel {
     private func tick() async -> Bool {
         await reloadIndex()
         // 受付箱の件数や `conflicts/` は索引と別に変わるので、画面を開いている間は見回りのたびに読み直す
-        if screen != .items { await refreshStatus() }
+        if screen == .conflicts || screen == .ingest { await refreshStatus() }
         return true
     }
 
@@ -270,6 +272,7 @@ final class LibraryModel {
         counts = Counts(); tree = []; tags = []; items = []; hasMore = false; selection = nil
         screen = .items; status.reset()
         wall.update(index: nil, root: root)
+        vault.look(root: root)
         await reloadIndex()
     }
 
