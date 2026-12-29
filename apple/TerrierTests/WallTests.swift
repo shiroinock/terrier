@@ -7,6 +7,8 @@ import XCTest
 final class WallTests: XCTestCase {
     typealias F = WallFixture
 
+    override func setUp() async throws { NoNetwork.asked = 0 }
+
     func file(_ f: F, _ i: Int) throws -> EditableItem { try ItemStore.load(root: f.root, path: f.path(i)) }
 
     func testWallShowsEveryPostOnceNewestFirst() async throws {
@@ -28,12 +30,15 @@ final class WallTests: XCTestCase {
         try await f.openWall()
         let w = f.model.wall
         for width in [200.0, 280, 440] {
-            w.cardWidth = width
+            w.resize(width: width * 3 + WallModel.gap * 4 + 0.7)
+            w.targetWidth = width
+            try await f.rearranged()
+            let width = w.cardWidth
             for id in w.columns.joined() {
                 let cell = try XCTUnwrap(w.cells[id])
                 let real = NSHostingController(rootView: CardText(cell: cell, books: w.bookNames(of: id)).frame(width: width))
                     .sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
-                XCTAssertEqual(w.height(id) - w.pictureHeight(cell), real, accuracy: 1)
+                XCTAssertEqual(w.frame(id).height - w.pictureHeight(id), real, accuracy: 1)
             }
         }
     }
@@ -204,13 +209,15 @@ final class WallTests: XCTestCase {
     func testReadingFurtherDownKeepsWhatIsPlaced() async throws {
         let posts = (0..<200).map { F.Post(text: "作り物の投稿 \($0)") }
         let f = try F(self, posts: posts, pasted: [:])
+        f.model.wall.scroller.pretend = CGRect(x: 0, y: 0, width: 1208, height: 300)
         try await f.openWall()
-        let w = f.model.wall, before = w.columns
+        let w = f.model.wall
+        let before = w.columns
         XCTAssertEqual(before.joined().count, 60)
-        w.appeared(F.id(3))
+        w.scroller.pretend?.origin.y = 20
         try await f.settle()
         XCTAssertEqual(w.columns.joined().count, 60, "上のほうを見ているうちは読まない")
-        w.appeared(F.id(55))
+        w.scroller.pretend?.origin.y = w.frame(F.id(55)).minY
         try await f.settle()
         XCTAssertEqual(w.columns.joined().count, 120)
         for (a, b) in zip(before, w.columns) { XCTAssertEqual(a, Array(b.prefix(a.count))) }
@@ -236,11 +243,12 @@ final class WallTests: XCTestCase {
         try f.publish(posts, pasted: [:])
         await f.model.reloadIndex()
         func time(_ name: String, _ limit: Double, _ op: () -> Void) { let t = Date(); op(); let ms = Date().timeIntervalSince(t) * 1000; print("MEASURE \(name) \(Int(ms)) ms"); XCTAssertLessThan(ms, limit, name) }
+        f.model.wall.scroller.pretend = CGRect(x: 0, y: 0, width: 1208, height: 300)
         f.model.wall.resize(width: 1208)
         time("開く", 3000) { f.model.go(to: .xPosts) }
         try await f.settle()
         XCTAssertEqual(f.model.wall.ids.count, 50_000)
-        time("読み足す", 1000) { f.model.wall.appeared(F.id(55)) }
+        time("読み足す", 1000) { f.model.wall.scroller.pretend?.origin.y = f.model.wall.frame(F.id(55)).minY }
         try await f.settle()
         // 深くまで見たあとでも、読み足しと索引の読み直しが画面を長く止めない
         f.model.wall.load(20_000)
@@ -256,11 +264,103 @@ final class WallTests: XCTestCase {
             print("MEASURE \(name) \(Int(worst)) ms"); XCTAssertLessThan(worst, limit, name)
         }
         let n = w.columns.joined().count
-        w.appeared(w.ids[n - 1])
+        w.scroller.pretend?.origin.y = w.frame(w.ids[n - 1]).minY
         try await longestStop("2 万枚のあとの読み足し(最長の停止)", 1000) { w.columns.joined().count > n }
         try f.publish(posts.dropLast(), pasted: [:])
         await f.model.reloadIndex()
         try await longestStop("2 万枚のあとの索引の読み直し(最長の停止)", 2000) { false || w.ids.count == 49_999 && w.isSettled }
+    }
+
+    /// どの幅でも、端から端まで埋まる
+    func testCardsFillTheWidth() async throws {
+        for target in [200.0, 280, 440] {
+            var n: Int?
+            for width in stride(from: 700.0, through: 2000, by: 7) {
+                let c = WallModel.columns(in: width, target: target, current: n), w = WallModel.fill(width, columns: c)
+                n = c
+                XCTAssertEqual(CGFloat(c) * w + CGFloat(c + 1) * WallModel.gap, width, accuracy: 0.01)
+                XCTAssertTrue((0.7...1.7).contains(w / target), "目安 \(target)・窓 \(width) で、幅 \(w)")
+            }
+        }
+        // 境目を行き来しても、列の数は変わり続けない
+        let edge = 3.5 * (280 + WallModel.gap) + WallModel.gap
+        XCTAssertEqual(Set([-8.0, 8, -8, 8].map { WallModel.columns(in: edge + $0, target: 280, current: 3) }), [3])
+        XCTAssertEqual(Set([-8.0, 8, -8, 8].map { WallModel.columns(in: edge + $0, target: 280, current: 4) }), [4])
+        XCTAssertEqual(WallModel.columns(in: 250, target: 440), 1)
+        XCTAssertEqual(WallModel.columns(in: 6000, target: 200), 28)
+    }
+
+    /// 動いているあいだは列も高さも変えず、止まってから並べ直す。いちばん上に見えていたカードは、同じ高さに残る
+    func testResizingKeepsWhatIsBeingLookedAt() async throws {
+        let sample = F.sample()
+        let f = try F(self, posts: (0..<240).map { sample[$0 % sample.count] }, pasted: [:], pictures: false)
+        try await f.openWall()
+        let w = f.model.wall
+        w.load(180); try await f.settle()
+        w.scroller.pretend = CGRect(x: 0, y: 2500, width: 1208, height: 900)
+        let before = w.columns, tall = w.contentHeight
+        let top = try XCTUnwrap(w.shown.filter { w.frame($0).maxY > 2500 }.min { abs(w.frame($0).minY - 2500) < abs(w.frame($1).minY - 2500) })
+        let at = w.frame(top).minY - 2500
+        for width in stride(from: 1208.0, through: 1640, by: 24) {
+            w.resize(width: width)
+            XCTAssertEqual(w.columns, before)
+            XCTAssertEqual(w.contentHeight, tall)
+            let right = w.columns.indices.compactMap { c in w.columns[c].first.map { w.frame($0).maxX } }.max()
+            XCTAssertEqual(try XCTUnwrap(right), width - WallModel.gap, accuracy: 0.01)
+        }
+        try await f.rearranged()
+        XCTAssertEqual(w.columns.count, 5)
+        XCTAssertEqual(w.columns.joined().count, before.joined().count)
+        XCTAssertEqual(w.frame(top).minY - w.scroller.pretend!.minY, at, accuracy: 1)
+        for col in w.columns { for (a, b) in zip(col, col.dropFirst()) { XCTAssertEqual(w.frame(b).minY - w.frame(a).maxY, WallModel.gap, accuracy: 0.01) } }
+    }
+
+    /// 幅を変えているところに索引の読み直し・画像の大きさ・貼り付けが重なっても、壁は空にならず、重ならない
+    func testReloadsAndPicturesWhileResizing() async throws {
+        let sample = F.sample(), posts = (0..<240).map { sample[$0 % sample.count] }
+        let f = try F(self, posts: posts, pasted: [:], pictures: false)
+        try await f.openWall()
+        let w = f.model.wall
+        w.load(180); try await f.settle()
+        w.scroller.pretend = CGRect(x: 0, y: 2500, width: 1208, height: 900)
+        let top = try XCTUnwrap(w.shown.filter { w.frame($0).maxY > 2500 }.min { abs(w.frame($0).minY - 2500) < abs(w.frame($1).minY - 2500) })
+        let at = w.frame(top).minY - 2500, one = try XCTUnwrap(w.shown.first { w.cells[$0]?.images.count == 1 }), tall = w.frame(one).height
+        try f.publish(posts, pasted: [:])
+        w.resize(width: 900)
+        w.learned(try XCTUnwrap(w.cells[one]?.images.first), aspect: 0.6, itemID: one)
+        XCTAssertEqual(w.frame(one).height, tall, "動いているあいだは、高さを変えない")
+        await f.model.reloadIndex()
+        for _ in 0..<60 { XCTAssertFalse(w.columns.joined().isEmpty); XCTAssertGreaterThan(w.scroller.pretend!.minY, 500); try await Task.sleep(for: .milliseconds(10)) }
+        try await f.rearranged()
+        XCTAssertEqual(w.columns.count, 3)
+        XCTAssertEqual(w.columns.joined().count, 240)
+        XCTAssertEqual(w.frame(top).minY - w.scroller.pretend!.minY, at, accuracy: 1)
+        XCTAssertGreaterThan(w.pictureHeight(one), w.cardWidth * 1.5)
+        for col in w.columns { for (a, b) in zip(col, col.dropFirst()) { XCTAssertEqual(w.frame(b).minY - w.frame(a).maxY, WallModel.gap, accuracy: 0.01) } }
+    }
+
+    func testManyColumnsStillFitWhileNarrowing() async throws {
+        let f = try F(self, posts: (0..<40).map { F.Post(text: "作り物 \($0)") }, pasted: [:])
+        f.model.wall.targetWidth = 200
+        try await f.openWall(width: 1900)
+        let w = f.model.wall
+        w.resize(width: 720)
+        XCTAssertEqual(w.columns.compactMap(\.first).map { w.frame($0).maxX }.max()!, 720 - WallModel.gap, accuracy: 0.01)
+    }
+
+    func testBlankLinesTakeNoRoom() {
+        XCTAssertEqual(WallCell.brief("一言。\n\n", keepParagraphs: false), "一言。")
+        XCTAssertEqual(WallCell.brief("一言。\n\u{200B}\n \u{3000}\n続き", keepParagraphs: false), "一言。\n続き")
+        XCTAssertEqual(WallCell.brief("\n一\n\n\u{2800}\n\n二\n三\n", keepParagraphs: true), "一\n\n二\n三")
+        XCTAssertEqual(WallCell.brief(" \n\u{FE0F}", keepParagraphs: true), "")
+    }
+
+    func testInitialComesFromTheName() {
+        func initial(_ title: String) -> String { WallCell(item: Item(id: "x", path: "", type: "clip", title: title, url: "https://x.com/zzz/status/1"), card: PostCard(text: "a")).initial }
+        XCTAssertEqual(initial("見本 はなこ (@mihon): 文"), "見")
+        XCTAssertEqual(initial("★ sample (@zzz): 文"), "S")
+        XCTAssertEqual(initial("🌲 (@zzz): 文"), "🌲")
+        XCTAssertEqual(initial("自分で付けた題"), "Z")
     }
 
     func testRenderWall() async throws {
@@ -274,6 +374,11 @@ final class WallTests: XCTestCase {
         let size = CGSize(width: 1440, height: 900)
         try await snap.renderLoaded(window(), size: size, name: "mac-wall-light.png")
         try await snap.renderLoaded(window(), size: size, name: "mac-wall-dark.png", dark: true)
+        for w in [960.0, 1900] {
+            try await snap.renderLoaded(window(), size: CGSize(width: w, height: 900), name: "mac-wall-\(Int(w)).png")
+            try await f.rearranged()
+        }
+        try await snap.renderLoaded(window(), size: size, name: "mac-wall-light.png")
         f.model.wall.open(F.id(3))
         try await snap.renderLoaded(window(), size: size, name: "mac-wall-open-light.png")
         f.model.wall.open(F.id(4))

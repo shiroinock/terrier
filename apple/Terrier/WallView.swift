@@ -8,28 +8,13 @@ struct WallView: View {
 
     var body: some View {
         GeometryReader { geo in
+            // スクロールバーをいつも出す設定では、その分を空けておく(出たり消えたりするたびに、幅が変わらないように)
+            let w = max(1, geo.size.width - WallScroller.lane)
             ScrollView {
-                HStack(alignment: .top, spacing: WallModel.gap) {
-                    ForEach(Array(wall.columns.enumerated()), id: \.offset) { _, ids in
-                        LazyVStack(spacing: WallModel.gap) {
-                            ForEach(ids, id: \.self) { id in
-                                if let cell = wall.cells[id] {
-                                    WallCard(wall: wall, cell: cell)
-                                        .frame(width: wall.cardWidth, height: wall.height(id), alignment: .top)
-                                        .onAppear { wall.appeared(id) }
-                                }
-                            }
-                        }
-                        .frame(width: wall.cardWidth)
-                    }
-                }
-                .padding(WallModel.gap)
-                .frame(maxWidth: .infinity)
+                WallCards(wall: wall).frame(width: w).frame(maxWidth: .infinity, alignment: .leading)
             }
-            .id(wall.generation)
-            .onAppear { wall.resize(width: geo.size.width) }
-            .onChange(of: geo.size.width) { _, w in wall.resize(width: w) }
-            .onChange(of: wall.cardWidth) { _, _ in wall.resize(width: geo.size.width) }
+            .onAppear { wall.resize(width: w) }
+            .onChange(of: w) { _, w in wall.resize(width: w) }
         }
         .background(Lievre.bg)
         .overlay { if wall.isEmpty { empty } }
@@ -40,7 +25,7 @@ struct WallView: View {
         .searchable(text: $model.search, placement: .toolbar, prompt: "題・URL・タグ・本文の抜粋を探す")
         .toolbar {
             ToolbarItemGroup {
-                Slider(value: $wall.cardWidth, in: WallModel.widths, step: 40) { Text("カードの大きさ") }
+                Slider(value: $wall.targetWidth, in: WallModel.widths, step: 40) { Text("カードの大きさ") }
                     .labelsHidden().frame(width: 110).help("カードの大きさ")
                 if model.filter == .xPosts {
                     Picker("絞り込み", selection: $wall.onlyUnpasted) {
@@ -74,20 +59,61 @@ struct WallView: View {
     }
 }
 
+/// 並べたカード。窓の幅が変わっても、ここの body は流れない(幅を見るのは `WallLayout` だけ)
+private struct WallCards: View {
+    let wall: WallModel
+
+    var body: some View {
+        WallLayout(columns: wall.columns.count, height: wall.contentHeight) {
+            ForEach(wall.shown, id: \.self) { id in
+                if let cell = wall.cells[id], let spot = wall.spot[id] {
+                    WallCard(wall: wall, cell: cell, pictureHeight: spot.picture, textWidth: wall.layoutWidth)
+                        .layoutValue(key: WallLayout.Place.self, value: spot)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .background { WallScroller.Finder(scroller: wall.scroller) }
+    }
+}
+
+/// カードを、決めてある列と高さに置く。幅は、いまの幅で列が端から端まで埋まるように、置くたびに決める
+private struct WallLayout: Layout {
+    struct Place: LayoutValueKey { static let defaultValue = WallModel.Spot(column: 0, y: 0, picture: 0, height: 0) }
+    let columns: Int
+    let height: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? 0, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let w = WallModel.fill(bounds.width, columns: max(1, columns))
+        for v in subviews {
+            let s = v[Place.self]
+            v.place(at: CGPoint(x: bounds.minX + WallModel.gap + CGFloat(s.column) * (w + WallModel.gap), y: bounds.minY + s.y),
+                    proposal: ProposedViewSize(width: w, height: s.height))
+        }
+    }
+}
+
 /// 壁の 1 枚
 struct WallCard: View {
     let wall: WallModel
     let cell: WallCell
+    let pictureHeight: CGFloat
+    /// 高さを測ったときの幅。幅が変わっているあいだは、いまの幅と違う
+    let textWidth: CGFloat
 
     var body: some View {
         Button { wall.open(cell.id) } label: {
             VStack(alignment: .leading, spacing: 0) {
                 if !cell.images.isEmpty {
-                    Mosaic(wall: wall, cell: cell).frame(width: wall.cardWidth, height: wall.pictureHeight(cell)).clipped()
+                    Mosaic(wall: wall, cell: cell).frame(maxWidth: .infinity).frame(height: pictureHeight).clipped()
                 }
-                CardText(cell: cell, books: wall.bookNames(of: cell.id))
+                Resting(width: textWidth) { CardText(cell: cell, books: wall.bookNames(of: cell.id)).equatable() }
             }
-            .frame(maxHeight: .infinity, alignment: .top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(Lievre.surfaceRaised)
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Lievre.border))
@@ -98,19 +124,32 @@ struct WallCard: View {
     }
 }
 
+/// 幅が変わっているあいだ、文を折り返し直さない(毎こま全部を組み直すと、がたつく)。前の幅のまま置き、狭くなるときだけ縮めて収める
+private struct Resting<Content: View>: View {
+    let width: CGFloat
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        Color.clear.overlay(alignment: .topLeading) {
+            content.frame(width: width, alignment: .topLeading).fixedSize()
+        }
+        .visualEffect { [width] v, g in v.scaleEffect(min(1, g.size.width / width), anchor: .topLeading) }
+    }
+}
+
 /// カードの、画像より下の部分。高さを測るのにも同じものを使うので、状態を持たない
-struct CardText: View {
+struct CardText: View, Equatable {
     let cell: WallCell
     let books: [String]
 
     var body: some View {
         let textOnly = cell.images.isEmpty
         VStack(alignment: .leading, spacing: 8) {
-            if !cell.text.isEmpty {
-                Text(verbatim: cell.text).font(textOnly ? .title3 : .callout).lineSpacing(textOnly ? 3 : 1)
+            if !cell.brief.isEmpty {
+                Text(verbatim: cell.brief).font(textOnly ? .title3 : .callout).lineSpacing(textOnly ? 3 : 1)
                     .foregroundStyle(Lievre.text).lineLimit(textOnly ? 9 : 2).multilineTextAlignment(.leading)
             }
-            if let q = cell.quoteText {
+            if let q = cell.briefQuote {
                 VStack(alignment: .leading, spacing: 5) {
                     if let a = cell.quoteAuthor { Text(verbatim: a).font(.caption).foregroundStyle(Lievre.muted).lineLimit(1) }
                     Text(verbatim: q).font(.callout).foregroundStyle(Lievre.text).lineLimit(textOnly ? 6 : 3).multilineTextAlignment(.leading)
@@ -134,7 +173,7 @@ struct Byline: View {
     var body: some View {
         HStack(spacing: 6) {
             Circle().fill(Lievre.accentSoft).frame(width: size, height: size)
-                .overlay(Text(verbatim: String((cell.handle ?? cell.author).prefix(1)).uppercased())
+                .overlay(Text(verbatim: cell.initial)
                     .font(.system(size: size * 0.5, weight: .bold)).foregroundStyle(Lievre.accent))
             Text(verbatim: cell.author).foregroundStyle(Lievre.muted).lineLimit(1)
             Text("· \(DateText.short(cell.item.published ?? cell.item.created))").foregroundStyle(Lievre.subtle).lineLimit(1).layoutPriority(1)
@@ -161,7 +200,7 @@ private struct Mosaic: View {
     }
 
     private func picture(_ u: URL) -> some View {
-        PictureView(wall: wall, itemID: cell.id, url: u, pixels: Int(wall.cardWidth * 2), fill: true)
+        PictureView(wall: wall, itemID: cell.id, url: u, pixels: wall.pixels, fill: true)
     }
 }
 
@@ -174,6 +213,8 @@ struct PictureView: View {
     let fill: Bool
     @State private var image: CGImage?
     @State private var failed = false
+    @State private var shownURL: URL?
+    private struct Want: Hashable { let url: URL, pixels: Int }
 
     var body: some View {
         Color.clear
@@ -186,12 +227,12 @@ struct PictureView: View {
             }
             .background(fill || image == nil ? Lievre.surfaceSunken : .clear)
             .clipped()
-            .task(id: url) { await load() }
+            .task(id: Want(url: url, pixels: pixels)) { await load() }
             .onDisappear { image = nil }
     }
 
     private func load() async {
-        image = nil
+        if shownURL != url { image = nil }   // 大きさだけが変わったときは、読み直すまで今のものを出しておく
         failed = false
         var wait = 6.0
         while !Task.isCancelled {
@@ -200,6 +241,7 @@ struct PictureView: View {
                 let i = await PictureMemory.image(p.file, pixels: pixels)
                 guard !Task.isCancelled else { return }
                 image = i
+                shownURL = url
                 failed = i == nil
                 wall.learned(url, aspect: p.aspect, itemID: itemID)
                 return
