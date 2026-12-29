@@ -126,6 +126,12 @@ func xPostID(host string, u *url.URL) string {
 	return ""
 }
 
+// IsXPost reports whether raw is the address of a post on X.
+func IsXPost(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && xPostID(strings.ToLower(u.Hostname()), u) != ""
+}
+
 func matchXID(s string) string {
 	if xID.MatchString(s) {
 		return s
