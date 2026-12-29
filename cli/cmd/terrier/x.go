@@ -289,7 +289,9 @@ func runXPurge(args []string) error {
 		verb := "消す"
 		if !*dry {
 			verb = "消した"
-			if !it.Changed {
+			if !it.Changed && it.Pictures {
+				verb = "画像の写しだけ消した"
+			} else if !it.Changed {
 				verb = "変えるものは無かった"
 			}
 			if it.Err != nil {

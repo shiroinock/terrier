@@ -14,12 +14,19 @@ import (
 
 // dropPictures deletes the copies of one item. It is called before the item is changed: when it fails,
 // the item is still as it was and the next run comes back to it.
-func dropPictures(dir, itemID string) error {
+//
+// An open app can write a copy again as long as it reads the old index, so it is called once more
+// after the index is made again. had says whether there was anything.
+func dropPictures(dir, itemID string) (had bool, err error) {
 	if dir == "" || !ulid.Valid(itemID) { // the id comes from a file: it must not lead out of the folder
-		return nil
+		return false, nil
 	}
-	if err := os.RemoveAll(filepath.Join(dir, itemID)); err != nil {
-		return fmt.Errorf("手元の画像の写しを消せない: %w", err)
+	p := filepath.Join(dir, itemID)
+	if _, serr := os.Lstat(p); os.IsNotExist(serr) {
+		return false, nil
 	}
-	return nil
+	if err := os.RemoveAll(p); err != nil {
+		return true, fmt.Errorf("手元の画像の写しを消せない: %w", err)
+	}
+	return true, nil
 }

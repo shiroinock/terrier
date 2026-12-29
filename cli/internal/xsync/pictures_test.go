@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // picture puts a made-up copy of a picture where the Mac app would keep it.
@@ -36,6 +37,13 @@ func TestRescanTakesThePicturesOfAPostThatIsGoneOnly(t *testing.T) {
 	if res.Removed != 1 || there(gone) {
 		t.Errorf("消えた投稿の写しが残った: %+v\n%s", res, f.out.String())
 	}
+	// 前の回に中身を消した資料の写しが戻っていたら、次の見回りが消す
+	gone = picture(t, dir, f.itemOf(2).ID)
+	f.now = f.now.Add(40 * 24 * time.Hour)
+	f.rescan(func(ro *RescanOptions) { ro.PicturesDir = dir })
+	if there(gone) {
+		t.Errorf("戻った写しが残った\n%s", f.out.String())
+	}
 	if !there(unreadable) || !there(kept) {
 		t.Error("消してはいけない写しを消した")
 	}
@@ -44,7 +52,11 @@ func TestRescanTakesThePicturesOfAPostThatIsGoneOnly(t *testing.T) {
 func TestPurgeTakesThePictures(t *testing.T) {
 	f := rescanFixture(t, 3)
 	dir := t.TempDir()
-	one, other, left := picture(t, dir, f.itemOf(1).ID), picture(t, dir, f.itemOf(2).ID), picture(t, dir, "01jfa2n4w8k3m5q7r9s1t2v6xz")
+	one, other := picture(t, dir, f.itemOf(1).ID), picture(t, dir, f.itemOf(2).ID)
+	left, elsewhere := picture(t, dir, f.itemOf(3).ID), picture(t, dir, "01jfa2n4w8k3m5q7r9s1t2v6xz")
+	if err := os.Remove(f.itemOf(3).Path); err != nil { // the person deleted the item
+		t.Fatal(err)
+	}
 	purge := func(id string, all, dry bool) *PurgeResult {
 		res, err := f.purge(func(po *PurgeOptions) { po.PicturesDir = dir; po.PostID = id; po.All = all; po.DryRun = dry })
 		if err != nil || (!dry && !res.Done) {
@@ -62,13 +74,15 @@ func TestPurgeTakesThePictures(t *testing.T) {
 	}
 	// もう中身を消した資料でも、写しが戻っていれば消す
 	one = picture(t, dir, f.itemOf(1).ID)
-	purge(postID(1), false, false)
-	if there(one) {
+	if res := purge(postID(1), false, false); there(one) || res.Items[0].Changed || !res.Items[0].Pictures {
 		t.Error("戻った写しが残った")
 	}
 	purge("", true, false)
 	if there(other) || there(left) {
 		t.Error("purge --all のあとに写しが残った(消した資料の写しも消す)")
+	}
+	if !there(elsewhere) {
+		t.Error("別の置き場の写しを消した")
 	}
 }
 
@@ -101,11 +115,11 @@ func TestDropPicturesStaysInItsFolder(t *testing.T) {
 	dir := t.TempDir()
 	p := picture(t, dir, "keep")
 	for _, id := range []string{"", ".", "..", "../keep", "keep"} {
-		if err := dropPictures(filepath.Join(dir, "images"), id); err != nil || !there(p) {
+		if _, err := dropPictures(filepath.Join(dir, "images"), id); err != nil || !there(p) {
 			t.Errorf("%q: %v", id, err)
 		}
 	}
-	if err := dropPictures(dir, ""); err != nil || !there(p) {
+	if _, err := dropPictures(dir, ""); err != nil || !there(p) {
 		t.Error("空の id でフォルダごと消した")
 	}
 }
