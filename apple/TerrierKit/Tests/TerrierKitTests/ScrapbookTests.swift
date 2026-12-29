@@ -17,7 +17,7 @@ final class ScrapbookTests: XCTestCase {
 
     func testCreateWritesACollectionFile() throws {
         let now = Date(timeIntervalSince1970: 1_798_520_400)
-        let c = try ScrapbookStore.create(root: tmp, title: "  UI の\n参考: 画面/部品 ", existing: ["道具"], now: now)
+        let c = try ScrapbookStore.create(root: tmp, title: "  UI の\n参考: 画面/部品 ", now: now)
         XCTAssertEqual(c.title, "UI の 参考: 画面/部品")
         XCTAssertEqual(c.kind, "scrapbook")
         XCTAssertEqual(c.path, "collections/\(c.id)-UI-の-参考-画面-部品.md")
@@ -31,15 +31,28 @@ final class ScrapbookTests: XCTestCase {
     }
 
     func testCreateRefusesEmptyAndSameTitle() throws {
-        XCTAssertThrowsError(try ScrapbookStore.create(root: tmp, title: " \n", existing: [])) { XCTAssertEqual($0 as? ScrapbookError, .emptyTitle) }
-        // 濁点を分けて書いた題も、同じ題と見る
-        XCTAssertThrowsError(try ScrapbookStore.create(root: tmp, title: "道具", existing: ["道具", "x"]))
-        XCTAssertThrowsError(try ScrapbookStore.create(root: tmp, title: "か\u{3099}ぞう", existing: ["がぞう"]))
+        XCTAssertThrowsError(try ScrapbookStore.create(root: tmp, title: " \n\u{8}")) { XCTAssertEqual($0 as? ScrapbookError, .emptyTitle) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("collections").path), "何も書かない")
+        // 索引が追いつく前でも、作ったばかりの題と、濁点を分けて書いた同じ題は断る
+        _ = try ScrapbookStore.create(root: tmp, title: "がぞう")
+        for t in ["がぞう", "か\u{3099}ぞう", " がぞう "] {
+            XCTAssertThrowsError(try ScrapbookStore.create(root: tmp, title: t)) { XCTAssertEqual($0 as? ScrapbookError, .duplicateTitle("がぞう")) }
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: tmp.appendingPathComponent("collections").path).count, 1)
+    }
+
+    func testControlCharactersAreDropped() throws {
+        XCTAssertEqual(try ScrapbookStore.create(root: tmp, title: "UI\u{8}参考\u{7f}\tメモ").title, "UI参考 メモ")
+    }
+
+    func testMissingRootIsNotMadeAgain() {
+        let gone = tmp.appendingPathComponent("動かした置き場")
+        XCTAssertThrowsError(try ScrapbookStore.create(root: gone, title: "x")) { XCTAssertEqual($0 as? ScrapbookError, .noRoot) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: gone.path))
     }
 
     func testTitleCannotLeaveTheFolder() throws {
-        let c = try ScrapbookStore.create(root: tmp, title: "../../外", existing: [])
+        let c = try ScrapbookStore.create(root: tmp, title: "../../外")
         XCTAssertTrue(FileManager.default.fileExists(atPath: tmp.appendingPathComponent(c.path).path))
         XCTAssertEqual(c.path.filter { $0 == "/" }.count, 1)
     }
@@ -80,10 +93,12 @@ final class ScrapbookTests: XCTestCase {
             ("a", "https://x.com/someone/status/1", "x.com", "2026-12-01T09:00:00+09:00"),
             ("b", "https://twitter.com/someone/status/2", "twitter.com", "2026-12-03T09:00:00+09:00"),
             ("c", "https://x.com/someone", "x.com", "2026-12-04T09:00:00+09:00"),
+            ("e", "https://x.com/i/web/statuses/5?s=20", "x.com", "2026-12-02T09:00:00+09:00"),
+            ("f", "https://x.com/intent/tweet?url=https://x.com/a/status/6", "x.com", "2026-12-04T10:00:00+09:00"),
             ("d", "https://example.com/status/3", "example.com", "2026-12-05T09:00:00+09:00"),
         ])
-        XCTAssertEqual(try ix.itemIDs(filter: .xPosts), ["b", "a"])
-        XCTAssertEqual(try ix.items(filter: .xPosts).map(\.id), ["b", "a"])
+        XCTAssertEqual(try ix.itemIDs(filter: .xPosts), ["b", "e", "a"])
+        XCTAssertEqual(try ix.items(filter: .xPosts).map(\.id), ["b", "e", "a"])
     }
 
     func testIDsKeepTheOrderAndItemsFollowTheIDs() throws {

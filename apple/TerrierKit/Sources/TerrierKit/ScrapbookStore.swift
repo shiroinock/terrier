@@ -3,11 +3,13 @@ import Foundation
 public enum ScrapbookError: Error, Equatable, CustomStringConvertible {
     case emptyTitle
     case duplicateTitle(String)
+    case noRoot
 
     public var description: String {
         switch self {
         case .emptyTitle: return "スクラップブックの名前が空"
         case .duplicateTitle(let t): return "同じ名前のコレクションがある: \(t)"
+        case .noRoot: return "置き場のフォルダが見つからない(動かした・名前を変えた?)"
         }
     }
 }
@@ -16,13 +18,23 @@ public enum ScrapbookError: Error, Equatable, CustomStringConvertible {
 /// 資料を入れるのは、資料の `collections` を直す `ItemStore.save`(1 件を複数に入れられる)。
 public enum ScrapbookStore {
     /// 新しいファイル `collections/<ULID>-<名前>.md` を書く。索引に載るのは、次に CLI が索引を作ったとき。
-    /// - Parameter existing: いまあるコレクションの題。CLI は題でもコレクションを指せるので、同じ題は作らない
-    public static func create(root: URL, title: String, existing: [String], now: Date = Date()) throws -> CollectionRow {
-        let title = title.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
-            .precomposedStringWithCanonicalMapping
+    /// CLI は題でもコレクションを指せるので、同じ題は作らない。索引は遅れて追いつくので、ファイルを見て確かめる。
+    /// ファイルを読むので、メインの外で呼ぶ。
+    public static func create(root: URL, title: String, now: Date = Date()) throws -> CollectionRow {
+        // 制御文字は YAML に書けず、CLI が読めないファイルになるので落とす
+        let visible = String(String.UnicodeScalarView(title.unicodeScalars.map { $0.properties.isWhitespace ? " " : $0 }
+            .filter { $0.properties.generalCategory != .control }))
+        let title = visible.split(separator: " ").joined(separator: " ").precomposedStringWithCanonicalMapping
         guard !title.isEmpty else { throw ScrapbookError.emptyTitle }
-        guard !existing.contains(where: { $0.precomposedStringWithCanonicalMapping == title }) else {
-            throw ScrapbookError.duplicateTitle(title)
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        // 無くなった置き場を、空のフォルダで作り直さない
+        guard fm.fileExists(atPath: root.path, isDirectory: &isDir), isDir.boolValue else { throw ScrapbookError.noRoot }
+        let dir = root.appendingPathComponent("collections")
+        for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where name.hasSuffix(".md") {
+            guard let text = try? String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8),
+                  let t = MarkdownFile(parsing: text)?.scalar("title") else { continue }
+            if t.precomposedStringWithCanonicalMapping == title { throw ScrapbookError.duplicateTitle(title) }
         }
         let id = ULID.make(now)
         let slug = FileSlug.make(title)
@@ -44,7 +56,7 @@ public enum ScrapbookStore {
         ---
 
         """
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: dir.path) { try fm.createDirectory(at: dir, withIntermediateDirectories: false) }
         var thrown: Error?
         var coordError: NSError?
         NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: [], error: &coordError) { u in

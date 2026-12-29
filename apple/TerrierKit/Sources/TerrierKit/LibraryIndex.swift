@@ -29,8 +29,13 @@ public final class LibraryIndex: @unchecked Sendable {
         case .watched: wheres.append("i.type = 'video' AND i.watch_state = 'watched'")
         case .archived: wheres.append("i.status = 'archived'")
         case .xPosts:
+            // 投稿の形は CLI(internal/urlnorm)と同じ。問い合わせ(?url=…)の中の URL は見ない。
             // プロフィールなど、投稿でない x.com のページは入れない
-            wheres.append("i.site IN ('x.com', 'www.x.com', 'mobile.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com') AND i.url LIKE '%/status/%'")
+            let path = "substr(i.url, 1, instr(i.url || '?', '?') - 1)"
+            wheres.append("""
+                i.site IN ('x.com', 'www.x.com', 'mobile.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com')
+                AND (\(path) GLOB '*/status/[0-9]*' OR \(path) GLOB '*/statuses/[0-9]*')
+                """)
         case .collection(let id):
             wheres.append("i.id IN (SELECT item_id FROM item_collections WHERE collection_id = ?)")
             binds.append(.text(id))
