@@ -429,6 +429,9 @@ public struct VaultStore: Sendable {
         try Self.place(ciphertext, at: blobURL(id))
     }
 
+    /// 資料の変更を書けなかったとき、先に置いた画像を片付ける(いま作った ID にだけ使う)
+    func discardUnusedBlob(_ id: String) { if Self.isSafeName(id) { try? FileManager.default.removeItem(at: blobURL(id)) } }
+
     /// 別の保管庫の中身や鍵で、書いたり消したりしない
     private func check(_ c: Contents, _ key: VaultKey) throws {
         guard c.dir == dir, key.vaultID == envelope.vaultID else { throw VaultError.wrongVault }

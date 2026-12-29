@@ -195,7 +195,7 @@ private struct ItemDetail: View {
 
 /// タグの入力欄。打っている途中の文字(末尾のカンマや空白)は、入力欄の側で持つ。
 /// 空白はタグの一部として残す(`machine learning` のようなタグを割らない)。
-private struct TagsField: View {
+struct TagsField: View {
     @Binding var tags: [String]
     @State private var text = ""
     @State private var started = false
@@ -212,7 +212,7 @@ private struct TagsField: View {
     }
 }
 
-private struct LabeledField<Content: View>: View {
+struct LabeledField<Content: View>: View {
     let label: String
     @ViewBuilder let content: Content
     init(_ label: String, @ViewBuilder content: () -> Content) { self.label = label; self.content = content() }

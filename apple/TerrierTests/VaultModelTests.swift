@@ -292,6 +292,70 @@ final class VaultModelTests: XCTestCase {
         XCTAssertGreaterThan(n, 2)
     }
 
+    private func editable() async throws -> VaultModel {
+        let m = try await opened()
+        XCTAssertFalse(m.canEdit, "封をするまでは直さない")
+        await m.seal()
+        XCTAssertTrue(m.canEdit)
+        return m
+    }
+
+    func testAddEditTakeOutPurge() async throws {
+        let m = try await editable()
+        m.folder = "f1"
+        m.add(folder: false)
+        XCTAssertFalse(m.isDirty)
+        m.draft?.title = "作り物の新しいメモ"
+        await m.save()
+        XCTAssertNil(m.draft); XCTAssertEqual(m.selected?.title, "作り物の新しいメモ"); XCTAssertEqual(m.folder, "f1"); XCTAssertNil(m.message)
+        m.go(to: "i1")
+        await m.edit("i1")
+        m.draft?.markdown = "直した本文"
+        await m.save()
+        XCTAssertEqual(m.selected?.markdown, "直した本文"); XCTAssertEqual(m.selected?.pictures.count, 1); XCTAssertTrue(m.problems.isEmpty)
+        await m.takeOut(try XCTUnwrap(m.selected))
+        XCTAssertNil(m.library?.entries["i1"]); XCTAssertTrue(m.message?.contains("外に出した") ?? false)
+        XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: root.appendingPathComponent("items").path).filter { $0.hasSuffix(".md") }.count, 1)
+        await m.delete(try XCTUnwrap(m.library?.entries["f1"]))
+        XCTAssertTrue(m.message?.contains("空にする") ?? false); XCTAssertNotNil(m.library?.entries["f1"])
+        await m.purge()
+        XCTAssertFalse(m.waitingToPurge)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("vault/sample/changes").path), [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("vault/sample/blobs").path), [])
+    }
+
+    /// 書いている途中で画面がロックされても、書きかけを失わない。控えは暗号文だけ
+    func testAnUnfinishedDraftSurvivesTheLock() async throws {
+        let m = try await editable(), file = tmp.appendingPathComponent("state/sample.draft"), fm = FileManager.default
+        await m.edit("n1")
+        m.close()
+        XCTAssertFalse(fm.fileExists(atPath: file.path), "直していなければ、控えない")
+        await m.openWithTouchID()
+        await m.edit("n1")
+        m.draft?.markdown = "書きかけの作り物"
+        m.close()
+        XCTAssertNil(m.draft)
+        XCTAssertNil(try Data(contentsOf: file).range(of: Data("書きかけ".utf8)))
+        await m.openWithTouchID()
+        XCTAssertEqual(m.draft?.markdown, "書きかけの作り物"); XCTAssertTrue(m.isDirty); XCTAssertNotNil(m.message)
+        await m.save()
+        XCTAssertEqual(m.library?.entries["n1"]?.markdown, "書きかけの作り物"); XCTAssertFalse(fm.fileExists(atPath: file.path))
+    }
+
+    /// 書けなかったら、書きかけは画面に残る
+    func testAFailedSaveKeepsTheDraft() async throws {
+        let m = try await editable(), dir = root.appendingPathComponent("vault/sample/changes").path, fm = FileManager.default
+        try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        await m.edit("n1")
+        m.draft?.title = "直した題"
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir)
+        await m.save()
+        XCTAssertEqual(m.draft?.title, "直した題"); XCTAssertNotNil(m.message)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
+        await m.save()
+        XCTAssertNil(m.draft); XCTAssertNil(m.message); XCTAssertEqual(m.library?.entries["n1"]?.title, "直した題")
+    }
+
     func testTrialUsesAFakeKeyOnly() async throws {
         let m = model()
         await m.tryTouchID()
@@ -328,5 +392,9 @@ final class VaultModelTests: XCTestCase {
         m.look(root: root)
         if m.state != .open { await m.open(recovery: code); m.go(to: "i1") }
         try await snap.renderLoaded(VaultView(vault: m, root: root), size: size, name: "mac-vault-open-dark.png", dark: true)
+        m.look(root: root)
+        if m.state != .open { await m.open(recovery: code); m.go(to: "i1") }
+        await m.edit("i1")
+        try await snap.renderLoaded(VaultView(vault: m, root: root), size: size, name: "mac-vault-edit-light.png")
     }
 }

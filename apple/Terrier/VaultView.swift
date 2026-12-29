@@ -114,18 +114,18 @@ private struct VaultBrowser: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VaultNotices(problems: vault.problems, unknown: library.unknown.count, untidy: vault.untidy, message: vault.message)
+            VaultNotices(problems: vault.problems, unknown: library.unknown.count, untidy: vault.untidy, waitingToPurge: vault.waitingToPurge, message: vault.message)
             if let i = vault.imported { VaultSeal(vault: vault, imported: i) }
             HStack(spacing: 0) {
-                VaultFolders(vault: vault, library: library).frame(width: 220)
+                VaultFolders(vault: vault, library: library).frame(width: 220).disabled(vault.draft != nil)
                 Divider().overlay(Lievre.border)
-                list.frame(width: 300)
+                list.frame(width: 300).disabled(vault.draft != nil)
                 Divider().overlay(Lievre.border)
                 detail.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .searchable(text: $vault.search, placement: .toolbar, prompt: "保管庫の中を探す")
-        .toolbar { Button { vault.close() } label: { Label("閉じる", systemImage: "lock") }.help("保管庫を閉じる") }
+        .toolbar { VaultToolbar(vault: vault) }
         .onChange(of: vault.search) { _, _ in vault.touch() }
         .onChange(of: vault.selection) { _, _ in vault.touch() }
     }
@@ -155,7 +155,7 @@ private struct VaultBrowser: View {
     }
 
     @ViewBuilder private var detail: some View {
-        if let e = vault.selected { VaultDetail(vault: vault, library: library, entry: e).id(e.id) } else {
+        if vault.draft != nil { VaultEditForm(vault: vault, library: library) } else if let e = vault.selected { VaultDetail(vault: vault, library: library, entry: e).id(e.id) } else {
             Text("資料を選ぶ").font(.title3.weight(.semibold)).foregroundStyle(Lievre.muted)
         }
     }
@@ -224,7 +224,7 @@ private struct VaultDetail: View {
                     if let link = URL(string: u), ["http", "https"].contains(link.scheme?.lowercased()) { Link(destination: link) { Text(verbatim: u).lineLimit(2) }.font(.callout).help("ブラウザで開く(ブラウザの履歴に残る)") } else { Text(verbatim: u).font(.callout).textSelection(.enabled) }
                 }
                 if !entry.tags.isEmpty { HStack(spacing: 4) { ForEach(entry.tags, id: \.self) { Chip(text: $0, tone: .accent) } } }
-                if entry.hasOtherVersions { Text("別の Mac でも同時に直された版がある。新しいほうを出している。").font(.callout).foregroundStyle(Lievre.warning) }
+                if let c = library.choices[entry.id] { VaultChoices(vault: vault, entry: entry, choices: c) }
                 ForEach(entry.pictures, id: \.id) { VaultPicture(vault: vault, item: entry.id, picture: $0) }
                 if !entry.markdown.isEmpty { MarkdownView(markdown: entry.markdown) }
                 related("入っているフォルダ", library.parents[entry.id] ?? [])
@@ -247,6 +247,151 @@ private struct VaultDetail: View {
                 }
             }
         }
+    }
+}
+
+private struct VaultToolbar: ToolbarContent {
+    let vault: VaultModel
+    private enum Ask: Identifiable { case delete(VaultLibrary.Entry), takeOut(VaultLibrary.Entry), purge; var id: Int { switch self { case .delete: 0; case .takeOut: 1; case .purge: 2 } } }
+    @State private var ask: Ask?
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup {
+            if vault.draft != nil {
+                Button("取り消し") { vault.cancelEdit() }.keyboardShortcut(.cancelAction).disabled(vault.busy)
+                Button("保存") { Task { await vault.save() } }.keyboardShortcut("s", modifiers: .command).disabled(!vault.isDirty || vault.busy)
+            } else {
+                Menu {
+                    Button("メモ・リンク") { vault.add(folder: false) }
+                    Button("フォルダ") { vault.add(folder: true) }
+                } label: { Label("足す", systemImage: "plus") }
+                    .disabled(!vault.canEdit).help(vault.imported == nil ? "いまのフォルダに足す" : "写したものに封をしてから足せる")
+                Button("編集") { if let e = vault.selected { Task { await vault.edit(e.id) } } }
+                    .keyboardShortcut("e", modifiers: .command).disabled(!vault.canEdit || vault.selected == nil || vault.selected?.hasOtherVersions == true)
+                Menu {
+                    Button("保管庫の外に出す…") { ask = vault.selected.map(Ask.takeOut) }.disabled(vault.selected == nil || vault.selected?.isFolder == true || vault.selected?.hasOtherVersions == true)
+                    Button("消す…") { ask = vault.selected.map(Ask.delete) }.disabled(vault.selected == nil)
+                    Divider()
+                    Button("前の版と消したものを捨てる…") { ask = .purge }
+                } label: { Label("ほかの操作", systemImage: "ellipsis.circle") }.disabled(!vault.canEdit)
+            }
+            Button { vault.close() } label: { Label("閉じる", systemImage: "lock") }.help("保管庫を閉じる(書きかけは、暗号化して控える)")
+                .confirmationDialog(title, isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }), presenting: ask) { a in
+                    switch a {
+                    case .delete(let e): Button("消す", role: .destructive) { Task { await vault.delete(e) } }
+                    case .takeOut(let e): Button("暗号を外して、外に出す", role: .destructive) { Task { await vault.takeOut(e) } }
+                    case .purge: Button("捨てる", role: .destructive) { Task { await vault.purge() } }
+                    }
+                    Button("やめる", role: .cancel) {}
+                } message: { Text(Self.message($0)) }
+        }
+    }
+
+    private var title: String {
+        switch ask {
+        case .delete: "この資料を消す?"
+        case .takeOut: "この資料を、保管庫の外に出す?"
+        case .purge, nil: "前の版と、消したものを捨てる?"
+        }
+    }
+
+    private static func message(_ a: Ask) -> String {
+        switch a {
+        case .delete: "一覧から消える。暗号文は置き場に残り、鍵があれば読める。無くすには、あとで「前の版と消したものを捨てる」を選ぶ。"
+        case .takeOut(let e): "題・URL・本文・タグ・画像が、暗号化しないファイルとして置き場に書かれる。AI からも、置き場を読めるほかのアプリからも読め、iCloud にもそのまま上がる。"
+            + (e.markdown.contains("nou://item/") ? "本文の中の、ほかの資料へのリンクの文字も、そのまま出る。" : "") + "保管庫からは消える。フォルダの名前は出さない。"
+        case .purge: "直す前の版と、消した資料・画像の暗号文を、置き場から消す。この操作は戻せない。iCloud の「最近削除した項目」や、バックアップには残ることがある。nou と、~/nou-export の書き出しには触らない。"
+        }
+    }
+}
+
+/// 同時に直された版から、人が 1 つを選ぶ
+private struct VaultChoices: View {
+    let vault: VaultModel
+    let entry: VaultLibrary.Entry
+    let choices: [VaultLibrary.Choice]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("別の Mac でも、同時に直された。どちらにするかを選ぶ").font(.headline).foregroundStyle(Lievre.warning)
+            ForEach(choices) { c in
+                HStack(alignment: .top) {
+                    DisclosureGroup {
+                        if let e = c.entry {
+                            VStack(alignment: .leading, spacing: 6) {
+                                if let u = e.url { Text(verbatim: u) }
+                                if !e.tags.isEmpty { Text(verbatim: "タグ: " + e.tags.joined(separator: "、")) }
+                                if !e.pictures.isEmpty { Text(verbatim: "画像: " + e.pictures.map(\.filename).joined(separator: "、")) }
+                                Text(verbatim: e.markdown)
+                            }
+                            .font(.callout).foregroundStyle(Lievre.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+                        }
+                    } label: { Text(verbatim: "\(DateText.short(c.at)) ・ \(c.entry.map { $0.title } ?? "消した")").foregroundStyle(Lievre.text) }
+                    Button("この版にする") { Task { await vault.choose(c, of: entry) } }.disabled(!vault.canEdit)
+                }
+            }
+            Text("選ばなかった版の暗号文は、「前の版と消したものを捨てる」まで残る。").font(.caption).foregroundStyle(Lievre.muted)
+        }
+        .padding(12).background(Lievre.warningSoft, in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private struct VaultEditForm: View {
+    @Bindable var vault: VaultModel
+    let library: VaultLibrary
+    @State private var picking = false
+
+    var body: some View {
+        if let draft = vault.draft {
+            let d = Binding(get: { vault.draft ?? draft }, set: { if vault.draft != nil { vault.draft = $0 } })
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(draft.isNew ? (draft.isFolder ? "フォルダを足す" : "資料を足す") : "直す").font(.headline).foregroundStyle(Lievre.muted)
+                    LabeledField("題") { TextField("題", text: d.title).textFieldStyle(.roundedBorder).font(.title3) }
+                    LabeledField("URL") { TextField("URL", text: d.url).textFieldStyle(.roundedBorder) }
+                    LabeledField("入れるフォルダ") { folders(d) }
+                    LabeledField("タグ(カンマで区切る)") { TagsField(tags: d.tags) }
+                    LabeledField("本文(Markdown)") {
+                        TextEditor(text: d.markdown).font(.system(.body, design: .monospaced)).scrollContentBackground(.hidden).padding(8).frame(minHeight: 260)
+                            .background(Lievre.surface, in: RoundedRectangle(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).stroke(Lievre.border))
+                    }
+                    LabeledField("画像") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(draft.pictures, id: \.id) { p in row(p.filename) { d.wrappedValue.pictures.removeAll { $0.id == p.id } } }
+                            ForEach(draft.added) { p in row(p.filename + "(足す)") { d.wrappedValue.added.removeAll { $0.id == p.id } } }
+                            Button("画像を選ぶ…") { picking = true }
+                            Text("足した画像は暗号化して写す。元のファイルは、そのまま残る。").font(.caption).foregroundStyle(Lievre.muted)
+                        }
+                    }
+                }
+                .padding(24).frame(maxWidth: .infinity, alignment: .leading)
+                .disabled(vault.busy)
+            }
+            .id(draft.token)
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.image], allowsMultipleSelection: true) { r in
+                if case .success(let urls) = r { Task { await vault.addPictures(urls) } }
+            }
+        }
+    }
+
+    private func row(_ name: String, remove: @escaping () -> Void) -> some View {
+        HStack { Image(systemName: "photo").foregroundStyle(Lievre.subtle); Text(verbatim: name).lineLimit(1); Button("外す", action: remove).controlSize(.small) }
+    }
+
+    private func folders(_ d: Binding<VaultDraft>) -> some View {
+        // フォルダは、自分とその下には入れられない
+        let under = d.wrappedValue.isFolder ? library.under(d.wrappedValue.id) : []
+        let all = library.entries.values.filter { $0.isFolder && !under.contains($0.id) }.sorted { ($0.title, $0.id) < ($1.title, $1.id) }
+        let chosen = d.wrappedValue.folders.compactMap { library.entries[$0]?.title }
+        return Menu {
+            ForEach(all) { f in
+                Toggle(isOn: Binding(get: { d.wrappedValue.folders.contains(f.id) }, set: { on in
+                    d.wrappedValue.folders.removeAll { $0 == f.id }
+                    if on { d.wrappedValue.folders.append(f.id) }
+                })) { Text(verbatim: f.title) }
+            }
+        } label: { Text(verbatim: chosen.isEmpty ? "なし" : chosen.joined(separator: "、")) }
+        .frame(maxWidth: 320, alignment: .leading)
     }
 }
 
@@ -320,7 +465,7 @@ private struct VaultSeal: View {
 private struct VaultNotices: View {
     let problems: VaultStore.Problems
     let unknown: Int
-    let untidy: Bool
+    let untidy, waitingToPurge: Bool
     let message: String?
 
     private var lines: [String] {
@@ -333,6 +478,7 @@ private struct VaultNotices: View {
         if !p.damagedRecords.isEmpty { out.append("暗号の合わない記録が \(p.damagedRecords.count) 件ある。") }
         if !p.missingBlobs.isEmpty { out.append("見当たらない画像が \(p.missingBlobs.count) 枚ある。") }
         if unknown > 0 { out.append("形の分からない記録が \(unknown) 件ある(消していない)。") }
+        if waitingToPurge { out.append("前の版と消したものは、詰め直した束が iCloud に上がったあと、次に読み直したときに捨てる。") }
         if untidy { out.append("要らなくなったファイルを片付けられなかった(置き場に書けないなど)。眺めることはできる。次に開いたときに、また試す。") }
         if let message { out.append(message) }
         return out
