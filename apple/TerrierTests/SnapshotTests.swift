@@ -20,15 +20,34 @@ final class SnapshotTests: XCTestCase {
         return dst
     }
 
+    /// 画像の読み込みのような、画面が始める非同期の仕事が終わるのを待ってから書き出す
+    /// (`RunLoop` を回して待つと、メインの上の仕事が進まない)
+    func renderLoaded(_ view: some View, size: CGSize, name: String, dark: Bool = false) async throws {
+        let win = window(view, size: size, dark: dark)
+        for _ in 0..<8 { win.contentView?.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(100)) }
+        try write(win, name: name)
+    }
+
     func render(_ view: some View, size: CGSize, name: String, dark: Bool = false) throws {
-        guard let dir = ProcessInfo.processInfo.environment["TERRIER_SNAPSHOT_DIR"] else { return }
+        guard ProcessInfo.processInfo.environment["TERRIER_SNAPSHOT_DIR"] != nil else { return }
+        let win = window(view, size: size, dark: dark)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        try write(win, name: name)
+    }
+
+    private func window(_ view: some View, size: CGSize, dark: Bool) -> NSWindow {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         host.frame = CGRect(origin: .zero, size: size)
         let win = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
         win.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         win.contentView = host
         host.layoutSubtreeIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        return win
+    }
+
+    private func write(_ win: NSWindow, name: String) throws {
+        guard let dir = ProcessInfo.processInfo.environment["TERRIER_SNAPSHOT_DIR"] else { return }
+        let host = try XCTUnwrap(win.contentView)
         host.layoutSubtreeIfNeeded()
         let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: rep)

@@ -11,7 +11,14 @@ struct RootView: View {
             } else if model.manifest == nil {
                 NoIndexView(model: model)
             } else {
-                if model.screen == .items {
+                if model.screen == .items, model.isWall(model.filter) {
+                    NavigationSplitView {
+                        SidebarView(model: model)
+                            .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 300)
+                    } detail: {
+                        WallView(model: model, wall: model.wall)
+                    }
+                } else if model.screen == .items {
                     NavigationSplitView {
                         SidebarView(model: model)
                             .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 300)

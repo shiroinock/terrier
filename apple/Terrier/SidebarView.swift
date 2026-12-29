@@ -4,10 +4,13 @@ import TerrierKit
 struct SidebarView: View {
     @Bindable var model: LibraryModel
     @State private var tagsOpen = false
+    @State private var naming = false
+    @State private var newTitle = ""
+    @State private var refused: String?
 
     private var selection: Binding<ItemFilter?> {
         Binding(get: { model.screen == .items ? model.filter : nil },
-                set: { if let f = $0 { model.filter = f; model.show(.items) } })
+                set: { if let f = $0 { model.go(to: f) } })
     }
 
     var body: some View {
@@ -19,6 +22,19 @@ struct SidebarView: View {
                     row(.unwatched, "play.rectangle", model.counts.unwatched)
                     row(.watched, "checkmark.circle", model.counts.watched)
                     row(.archived, "archivebox", model.counts.archived)
+                    Label(model.title(for: .xPosts), systemImage: "bookmark").tag(ItemFilter.xPosts)
+                }
+                Section("スクラップブック") {
+                    ForEach(model.wall.books) { b in
+                        HStack {
+                            Label(b.title, systemImage: "square.on.square")
+                            Spacer()
+                            Text("\(model.wall.count(of: b.id))").font(.caption).foregroundStyle(Lievre.frameMuted).monospacedDigit()
+                        }
+                        .tag(ItemFilter.collection(b.id))
+                    }
+                    Button { newTitle = ""; naming = true } label: { Label("新しいスクラップブック", systemImage: "plus").foregroundStyle(Lievre.frameMuted) }
+                        .buttonStyle(.plain)
                 }
                 Section("状況") {
                     ScreenRow(model: model, screen: .conflicts, icon: "exclamationmark.triangle", title: "衝突",
@@ -53,6 +69,14 @@ struct SidebarView: View {
             .scrollContentBackground(.hidden)
             StatusFooter(model: model)
         }
+        .alert("新しいスクラップブック", isPresented: $naming) {
+            TextField("名前", text: $newTitle)
+            Button("作る") { let t = newTitle; Task { 
+                if let b = await model.wall.createBook(t) { model.go(to: .collection(b.id)) } else { refused = model.wall.problem }
+            } }
+            Button("やめる", role: .cancel) {}
+        }
+        .alert("作れなかった", isPresented: Binding(get: { refused != nil }, set: { if !$0 { refused = nil } })) {} message: { Text(refused ?? "") }
         .foregroundStyle(Lievre.onFrame)
         // frame の上の部品は、明るい外観でも濃い面の上に置く扱い(文字を白・選択を薄く)にそろえる
         .environment(\.colorScheme, .dark)

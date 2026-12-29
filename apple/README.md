@@ -1,7 +1,7 @@
 # apple/ — Mac・iPhone のアプリ
 
 - `TerrierKit/`: 2 つのアプリが共有する Swift Package(索引 `library.sqlite` の読み出し、manifest、置き場の解決、日時の整形)。外部の依存は無い(SQLite は OS のもの)。
-- `Terrier/`: Mac アプリ(SwiftUI。作っている途中)。サイドバー(受信箱・すべて・未視聴・視聴済み・アーカイブ・コレクションのツリー・タグ)、一覧、検索、資料の表示。
+- `Terrier/`: Mac アプリ(SwiftUI。作っている途中)。X のブックマークをカードで並べる壁と、気に入ったものを入れるスクラップブック(`Wall*.swift`・`PostPanel.swift`)、サイドバー(受信箱・すべて・未視聴・視聴済み・アーカイブ・コレクションのツリー・タグ)、一覧、検索、資料の表示。
 - `TerrierTests/`: アプリの試験(画面の書き出しを含む)。
 - `Shortcuts/`: iPhone・Mac のショートカット。
 - `project.yml`: xcodegen の定義。`Terrier.xcodeproj` はコミットしない。
@@ -18,6 +18,7 @@ xcodebuild -project Terrier.xcodeproj -scheme Terrier -destination 'platform=mac
 (cd TerrierKit && swift test)                          # Kit だけ。Nix の外(普通のシェル)で流す
 ```
 
+- X の投稿の画像は、見えたものだけを X の画像サーバー(twimg.com)から取り、長い辺を 1200 ピクセルまでに縮めた写しを `~/Library/Caches/dev.shiroinock.terrier/images/` に持つ(上限 2GB。Cookie は送らない)。投稿が消えたら、写しも消す(アプリと、CLI の `x rescan`・`x purge`)。
 - アプリの試験は、アプリの中で流れるが、本物の画面は立てない(窓を出さず、設定にある置き場も読まない。`TerrierApp.swift` の `Entry`)。
 - 置き場は、`$TERRIER_ROOT`、`~/.config/terrier/config.toml` の `root`、アプリで選んだ場所(⇧⌘O)の順で決める。既定は無い(本物の iCloud のフォルダを、うっかり読まないため)。iCloud コンテナの権限は Developer 署名を使うときに足すので、いまはパスで指定する。
 - 一覧と検索は、manifest の sha256 と合った `library.sqlite` を `~/Library/Caches/dev.shiroinock.terrier/` に写して開く(置き場の上の SQLite は直接開かない)。manifest の世代が変わると読み直す(5 秒ごとに見る)。
