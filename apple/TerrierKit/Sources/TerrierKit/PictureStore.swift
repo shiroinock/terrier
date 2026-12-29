@@ -36,8 +36,13 @@ public actor PictureStore {
     private var entries: [String: Entry] = [:]          // "<資料の ID>/<URL の印>"
     private var total = 0
     private var scanned = false
-    private var running: [String: Task<Picture, Error>] = [:]
-    private var failedAt: [String: Date] = [:]
+    /// 取っている途中の画像。待っている人がいなくなったら、やめる
+    private final class Job {
+        var task: Task<Picture, Error>!
+        var waiters = 0
+    }
+    private var running: [String: Job] = [:]
+    private var retryAt: [String: Date] = [:]
     /// いまの索引で、写しを持ってよい画像。nil は、まだ索引を読んでいない
     private var allowed: [String: Set<String>]?
     private var slots: Int
@@ -54,7 +59,7 @@ public actor PictureStore {
 
     /// `~/Library/Caches/dev.shiroinock.terrier/images`(CLI の config.PicturesDir と同じ)
     public static var defaultDirectory: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/dev.shiroinock.terrier/images")
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("dev.shiroinock.terrier/images")
     }
 
     /// Cookie・認証・HTTP の控えを持たない通信
@@ -95,18 +100,50 @@ public actor PictureStore {
         if let p = cached(itemID: itemID, url: url) { return p }
         guard let key = Self.key(itemID, url), Self.isAllowed(url) else { throw Failure.notAllowed }
         guard isKept(itemID, url) else { throw Failure.removed }
-        if let t = running[key] { return try await t.value }
-        if let at = failedAt[key], Date().timeIntervalSince(at) < retryAfter { throw Failure.recentlyFailed }
-        let t = Task { try await fetch(key: key, itemID: itemID, url: url) }
-        running[key] = t
-        defer { running[key] = nil }
-        do {
-            let p = try await t.value
-            failedAt[key] = nil
-            return p
-        } catch {
-            if (error as? Failure) != .removed { failedAt[key] = Date() }
-            throw error
+        try Task.checkCancellation()
+        let job: Job
+        if let j = running[key] {
+            job = j
+        } else {
+            if let at = retryAt[key], Date() < at { throw Failure.recentlyFailed }
+            job = Job()
+            running[key] = job
+            job.task = Task { [weak job] in
+                defer { if let job, running[key] === job { running[key] = nil } }
+                do {
+                    let p = try await fetch(key: key, itemID: itemID, url: url)
+                    retryAt[key] = nil
+                    return p
+                } catch {
+                    if let wait = waitAfter(error) { retryAt[key] = Date().addingTimeInterval(wait) }
+                    throw error
+                }
+            }
+        }
+        job.waiters += 1
+        return try await withTaskCancellationHandler {
+            try await job.task.value
+        } onCancel: {
+            Task { await self.leave(key, job) }
+        }
+    }
+
+    /// カードが画面の外へ出た。ほかに待っている人がいなければ、取るのをやめる
+    private func leave(_ key: String, _ job: Job) {
+        job.waiters -= 1
+        guard job.waiters == 0, running[key] === job else { return }
+        running[key] = nil   // このあとに見えた人は、新しく取る
+        job.task.cancel()
+    }
+
+    /// 取れなかったあと、聞き直すまでの秒数。nil はすぐ聞き直してよい
+    private func waitAfter(_ error: Error) -> TimeInterval? {
+        switch error {
+        case is CancellationError, Failure.removed: return nil
+        case let e as URLError where e.code == .cancelled: return nil
+        case is URLError: return min(5, retryAfter)              // つながっていない・時間切れ。すぐ戻ることが多い
+        case Failure.badResponse(let c) where c == 429 || c >= 500: return min(60, retryAfter)
+        default: return retryAfter                                // 無い・画像でない
         }
     }
 
@@ -161,6 +198,7 @@ public actor PictureStore {
                                                  bytes: v?.fileSize ?? 0, used: v?.contentModificationDate ?? .distantPast))
             }
         }
+        trim()
     }
 
     private func add(_ key: String, _ e: Entry) {
@@ -191,6 +229,7 @@ public actor PictureStore {
     private func fetch(key: String, itemID: String, url: URL) async throws -> Picture {
         await acquire()
         defer { release() }
+        try Task.checkCancellation()   // 待っているあいだに、要らなくなった
         var req = URLRequest(url: url)
         req.httpShouldHandleCookies = false
         let (tmp, resp) = try await session.download(for: req, delegate: RedirectGuard())
@@ -203,6 +242,7 @@ public actor PictureStore {
         let (data, w, h) = try await Task.detached(priority: .utility) { try Self.shrink(tmp) }.value
         // 取っているあいだに索引が変わって、投稿の中身が消えたかもしれない
         guard isKept(itemID, url) else { throw Failure.removed }
+        try Task.checkCancellation()
         let folder = dir.appendingPathComponent(itemID)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appendingPathComponent("\(Self.mark(url))-\(w)x\(h).jpg")
@@ -213,7 +253,7 @@ public actor PictureStore {
         return p
     }
 
-    private func trim(except: String) {
+    private func trim(except: String? = nil) {
         guard total > limit else { return }
         // 毎回は並べ替えないように、上限の 9 割まで一度に減らす
         for (key, _) in entries.sorted(by: { $0.value.used < $1.value.used }) where key != except {
