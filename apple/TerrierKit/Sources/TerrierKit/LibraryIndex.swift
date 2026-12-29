@@ -97,6 +97,33 @@ public final class LibraryIndex: @unchecked Sendable {
         return ids.compactMap { byID[$0] }
     }
 
+    /// 索引に、カードの中身(cards)があるか。古い CLI が作った索引には無い
+    public func hasCards() -> Bool {
+        ((try? db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cards'", []) { _ in true }) ?? []).first == true
+    }
+
+    /// X の投稿のカードの中身(資料の ID ごと)。
+    public func cards(ids: [String]) throws -> [String: PostCard] {
+        guard !ids.isEmpty else { return [:] }
+        let marks = ids.map { _ in "?" }.joined(separator: ",")
+        let rows = try db.query("SELECT item_id, text, images, quote_author, quote_text FROM cards WHERE item_id IN (\(marks))",
+                                ids.map { .text($0) }) {
+            ($0.text(0) ?? "", PostCard(text: $0.text(1) ?? "", images: Self.urls($0.text(2)), quoteAuthor: $0.text(3), quoteText: $0.text(4)))
+        }
+        return Dictionary(rows, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// 画像のある投稿の、画像の URL(資料の ID ごと)。手元の写しのうち、残してよいものを決めるのに使う。
+    public func cardImages() throws -> [String: [URL]] {
+        let rows = try db.query("SELECT item_id, images FROM cards WHERE images <> '[]'", []) { ($0.text(0) ?? "", Self.urls($0.text(1))) }
+        return Dictionary(rows, uniquingKeysWith: { a, _ in a })
+    }
+
+    private static func urls(_ json: String?) -> [URL] {
+        guard let json, let list = try? JSONDecoder().decode([String].self, from: Data(json.utf8)) else { return [] }
+        return list.compactMap(URL.init(string:))
+    }
+
     /// 資料が入っているコレクションの ID(資料の ID ごと)。
     public func collectionIDs(itemIDs ids: [String]) throws -> [String: [String]] {
         guard !ids.isEmpty else { return [:] }
