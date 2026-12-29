@@ -156,13 +156,42 @@
         }
       );
 
-      apps = forAllSystems (pkgs: {
-        default = {
-          type = "app";
-          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/terrier";
-          meta.description = "terrier の CLI";
-        };
-      });
+      apps = forAllSystems (
+        pkgs:
+        {
+          default = {
+            type = "app";
+            program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/terrier";
+            meta.description = "terrier の CLI";
+          };
+        }
+        # Mac アプリを組んで ~/Applications に入れる。Xcode を使うので、パッケージではなく流すスクリプトにする
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+          install-app = {
+            type = "app";
+            program = pkgs.lib.getExe (
+              pkgs.writeShellApplication {
+                name = "terrier-install-app";
+                runtimeInputs = [ pkgs.xcodegen ];
+                runtimeEnv = {
+                  TERRIER_APPLE_SRC = pkgs.lib.fileset.toSource {
+                    root = ./apple;
+                    fileset = pkgs.lib.fileset.unions [
+                      ./apple/project.yml
+                      ./apple/Terrier
+                      ./apple/TerrierKit
+                      ./apple/TerrierTests
+                    ];
+                  };
+                  TERRIER_VERSION = version;
+                };
+                text = builtins.readFile ./apple/install-app.sh;
+              }
+            );
+            meta.description = "Mac アプリを組んで ~/Applications に入れる(Xcode が要る)";
+          };
+        }
+      );
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
