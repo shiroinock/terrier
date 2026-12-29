@@ -261,7 +261,7 @@ private struct VaultPicture: View {
             if let image {
                 Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: image.size.width, maxHeight: 640, alignment: .leading)
             } else {
-                HStack { if failed { Image(systemName: "photo"); Text("画像を開けない") } else { ProgressView().controlSize(.small) } }
+                HStack { if failed { Image(systemName: "photo"); Text("画像がまだ無いか、開けない") } else { ProgressView().controlSize(.small) } }
                     .foregroundStyle(Lievre.muted).frame(maxWidth: .infinity, minHeight: 80).background(Lievre.surfaceSunken, in: RoundedRectangle(cornerRadius: 8))
             }
         }
@@ -269,8 +269,12 @@ private struct VaultPicture: View {
         // 読み直したら、開けなかった画像をもう一度試す
         .task(id: vault.revision) {
             guard image == nil else { return }
-            image = await vault.picture(picture, of: item)
-            failed = image == nil
+            while !Task.isCancelled {
+                image = await vault.picture(picture, of: item)
+                failed = image == nil
+                if image != nil { return }
+                try? await Task.sleep(for: .seconds(4))   // iCloud から落ちてくるのを待つ
+            }
         }
         .onDisappear { image = nil }
     }
@@ -291,7 +295,6 @@ private struct VaultNotices: View {
         if !p.damagedFiles.isEmpty { out.append("壊れているファイルが \(p.damagedFiles.count) 個ある。") }
         if !p.damagedRecords.isEmpty { out.append("暗号の合わない記録が \(p.damagedRecords.count) 件ある。") }
         if !p.missingBlobs.isEmpty { out.append("見当たらない画像が \(p.missingBlobs.count) 枚ある。") }
-        if !p.waitingBlobs.isEmpty { out.append("iCloud からまだ落ちてきていない画像が \(p.waitingBlobs.count) 枚ある。") }
         if unknown > 0 { out.append("形の分からない記録が \(unknown) 件ある(消していない)。") }
         if let message { out.append(message) }
         return out

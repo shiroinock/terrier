@@ -10,6 +10,8 @@ public protocol VaultQuickKey: Sendable {
     /// 認証の画面を出し、鍵を返す。画面の外で呼ぶ(答えるまで戻らない)
     func unlock(_ vaultID: String, reason: String) throws -> Data
     func forget(_ vaultID: String)
+    /// 出ている認証の画面をしまう
+    func cancel()
 }
 
 public enum VaultQuickKeyError: Error, Equatable {
@@ -32,6 +34,14 @@ public struct SecureEnclaveQuickKey: VaultQuickKey {
 
     private struct Stored: Codable { let scheme: String, enclaveKey, publicKey, sealed: Data }
 
+    private final class Asking: @unchecked Sendable {
+        private let lock = NSLock()
+        private var context: LAContext?
+        func set(_ c: LAContext?) { lock.lock(); context = c; lock.unlock() }
+        func cancel() { lock.lock(); let c = context; context = nil; lock.unlock(); c?.invalidate() }
+    }
+
+    private let asking = Asking()
     private let dir: URL
     public init(dir: URL? = nil) {
         self.dir = dir ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("dev.shiroinock.terrier/vault")
@@ -61,17 +71,21 @@ public struct SecureEnclaveQuickKey: VaultQuickKey {
         guard let s = stored(id) else { throw VaultQuickKeyError.needsRecovery }
         let c = LAContext()
         c.localizedReason = reason
+        asking.set(c)
+        defer { asking.set(nil) }
         c.localizedFallbackTitle = ""   // 「パスワードを使う」を出さない
         do {
             let enclave = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: s.enclaveKey, authenticationContext: c)
             let shared = try enclave.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(rawRepresentation: s.publicKey))
             return try AES.GCM.open(AES.GCM.SealedBox(combined: s.sealed), using: Self.wrap(shared, id), authenticating: Data(id.utf8))
-        } catch let e as LAError where [.userCancel, .appCancel, .systemCancel, .notInteractive, .authenticationFailed].contains(e.code) {
+        } catch let e as LAError where [.userCancel, .appCancel, .systemCancel, .invalidContext, .notInteractive, .authenticationFailed].contains(e.code) {
             throw VaultQuickKeyError.cancelled
         } catch {
             throw VaultQuickKeyError.needsRecovery
         }
     }
+
+    public func cancel() { asking.cancel() }
 
     public func forget(_ id: String) { if let u = file(id) { try? FileManager.default.removeItem(at: u) } }
 

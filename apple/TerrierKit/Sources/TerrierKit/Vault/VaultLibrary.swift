@@ -82,6 +82,7 @@ public struct VaultLibrary: Sendable {
             default: break
             }
         }
+        // 関係の記録が消してあっても、古い書き方が残っていれば出す。nou の画面も同じ動き(nou は、外すときに資料のほうも書き直す)
         for (id, j) in live {
             let old = types[id] == "folder" ? [j["parent_id"] as? String].compactMap { $0 } : (j["folder_ids"] as? [String]) ?? []
             let states = j["placement_states"] as? [String: [String: Any]] ?? [:]

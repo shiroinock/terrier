@@ -16,6 +16,8 @@ final class FakeQuickKey: VaultQuickKey, @unchecked Sendable {
         return k
     }
     func forget(_ id: String) { keys[id] = nil }
+    var cancels = 0
+    func cancel() { cancels += 1 }
 }
 
 /// 鍵も中身も作り物
@@ -128,6 +130,33 @@ final class VaultModelTests: XCTestCase {
         XCTAssertEqual(m.state, .open)
     }
 
+    /// 控えの鍵が、いまの保管庫と合わない
+    func testAStaleTouchIDKeyAsksForTheRecoveryKey() async throws {
+        let m = try await opened()
+        m.close()
+        quick.keys["sample"] = Data(repeating: 3, count: 32)
+        await m.openWithTouchID()
+        XCTAssertEqual(m.state, .closed); XCTAssertTrue(m.message?.contains("Recovery Key") ?? false)
+        await m.open(recovery: code)
+        XCTAssertEqual(m.state, .open); XCTAssertEqual(quick.keys["sample"], master, "包み直す")
+    }
+
+    /// 開いたままでも、iCloud から届いたら出る
+    func testFilesThatArriveWhileOpen() async throws {
+        try makeVault()
+        let dir = root.appendingPathComponent("vault/sample"), fm = FileManager.default
+        try fm.moveItem(at: dir.appendingPathComponent("import.vault"), to: tmp.appendingPathComponent("away"))
+        try Data().write(to: dir.appendingPathComponent(".import.vault.icloud"))
+        let m = model(); m.fetchEvery = .milliseconds(100); m.look(root: root)
+        await m.open(recovery: code)
+        XCTAssertEqual(m.state, .open); XCTAssertEqual(m.library?.entries.count, 0); XCTAssertEqual(m.problems.waiting.count, 1)
+        try fm.removeItem(at: dir.appendingPathComponent(".import.vault.icloud"))
+        try fm.moveItem(at: tmp.appendingPathComponent("away"), to: dir.appendingPathComponent("import.vault"))
+        for _ in 0..<50 where m.library?.entries.isEmpty != false { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertGreaterThan(m.library?.entries.count ?? 0, 3); XCTAssertTrue(m.problems.isEmpty)
+        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("import.vault").path), "そろったら封をする")
+    }
+
     /// 閉じたあとは、借りていた鍵も使えない
     func testAClosedKeyCannotBeUsed() throws {
         let h = VaultKeyHolder(try VaultKey(vaultID: "sample", master: master))
@@ -171,6 +200,7 @@ final class VaultModelTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(m.state, .opening)
         m.close()   // 画面のロックなど
+        XCTAssertEqual(quick.cancels, 1, "認証の画面をしまう")
         await opening
         XCTAssertEqual(m.state, .closed); XCTAssertNil(m.library)
     }

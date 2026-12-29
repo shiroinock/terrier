@@ -11,6 +11,14 @@ final class VaultKeyHolder: @unchecked Sendable {
     func clear() { lock.lock(); key = nil; lock.unlock() }
 }
 
+/// 開けている途中でやめた印
+private final class Opening: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    func stop() { lock.lock(); stopped = true; lock.unlock() }
+    func check() throws { lock.lock(); defer { lock.unlock() }; if stopped { throw VaultQuickKeyError.cancelled } }
+}
+
 /// 保管庫の画面の状態。開いた中身と鍵は、ここだけがメモリーに持ち、閉じたら捨てる。
 /// 中身・題・ID は、ログにも、置き場にも、控えにも書かない。
 @MainActor
@@ -49,6 +57,12 @@ final class VaultModel {
     @ObservationIgnored private var store: VaultStore?   // 開いているもの
     @ObservationIgnored private var key: VaultKeyHolder?
     @ObservationIgnored private var inputs: Any?
+    @ObservationIgnored private var opening: Opening?
+    @ObservationIgnored private var reloading = false
+    @ObservationIgnored private var reloadAgain = false
+    @ObservationIgnored private var fetching: Task<Void, Never>?
+    /// 落ちてきていないものがあるとき、見に行く間隔
+    @ObservationIgnored var fetchEvery: Duration = .seconds(5)
     /// 画像は iCloud を待つことがある。ほかの裏の仕事をふさがないように、別の列で少しずつ読む
     @ObservationIgnored private let reading: OperationQueue = { let q = OperationQueue(); q.maxConcurrentOperationCount = 3; q.qualityOfService = .userInitiated; return q }()
     @ObservationIgnored private(set) var root: URL?
@@ -68,14 +82,19 @@ final class VaultModel {
         for n in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
             ws.addObserver(self, selector: #selector(leave), name: n, object: nil)
         }
-        DistributedNotificationCenter.default().addObserver(self, selector: #selector(leave), name: .init("com.apple.screenIsLocked"), object: nil)
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(leave), name: .init("com.apple.screenIsLocked"), object: nil,
+                                                            suspensionBehavior: .deliverImmediately)   // 前に出ていないときも、すぐ受け取る
         NotificationCenter.default.addObserver(self, selector: #selector(leave), name: NSApplication.willTerminateNotification, object: nil)
     }
 
     @objc private func leave() { close() }
 
     /// Touch ID で開けられるもの
-    private var enrolled: VaultStore? { stores.first { quick.isEnrolled($0.envelope.vaultID) } }
+    private var enrolled: VaultStore? {
+        // いくつもあれば、最後に開いたもの(ほかは Recovery Key で開くと、次からそれになる)
+        func opened(_ s: VaultStore) -> Date { (try? FileManager.default.attributesOfItem(atPath: clockFile(s.envelope.vaultID).path))?[.modificationDate] as? Date ?? .distantPast }
+        return stores.filter { quick.isEnrolled($0.envelope.vaultID) }.max { opened($0) < opened($1) }
+    }
     var canUseTouchID: Bool { enrolled != nil }
 
     // MARK: 開ける・閉じる
@@ -128,26 +147,26 @@ final class VaultModel {
     private func start(_ store: VaultStore, _ unlock: @escaping @Sendable () throws -> VaultKey) async {
         token += 1
         let token = self.token, seen = remembered(store)
+        let opening = Opening()
+        self.opening = opening
         state = .opening
         message = nil
         let r = await Task.detached(priority: .userInitiated) {
             Result { () -> (VaultKeyHolder, VaultStore.Contents, VaultLibrary, Bool) in
                 let key = try unlock()
+                try opening.check()
                 var c = store.open(key, remembered: seen)
+                if c.isWrongKey { throw VaultQuickKeyError.needsRecovery }
+                try opening.check()
                 // 写したままの束は鍵で守られていないので、初めて開いたときに、鍵付きの束に置き換える
                 // できなくても(読むだけの置き場・容量の不足)、眺められるようにする
-                var tidy = true
-                do {
-                    if c.needsSealing, !c.problems.mayBeStale {
-                        defer { c = store.open(key, remembered: c.clock) }
-                        try store.compact(c, key: key)
-                    } else { try store.sweep(c, key: key) }
-                } catch { tidy = false }
+                let tidy = Self.tidy(store, &c, key)
                 return (VaultKeyHolder(key), c, VaultLibrary(c), tidy)
             }
         }.value
         // 待っているあいだに閉じられた(画面のロックなど)なら、開かない
         guard token == self.token else { return }
+        self.opening = nil
         switch r {
         case .success(let (key, contents, library, tidy)):
             self.store = store
@@ -165,6 +184,17 @@ final class VaultModel {
         }
     }
 
+    /// 写したままの束に封をする・要らなくなったファイルを片付ける
+    nonisolated private static func tidy(_ store: VaultStore, _ c: inout VaultStore.Contents, _ key: VaultKey) -> Bool {
+        do {
+            if c.needsSealing, !c.problems.mayBeStale {
+                defer { c = store.open(key, remembered: c.clock) }
+                try store.compact(c, key: key)
+            } else { try store.sweep(c, key: key) }
+            return true
+        } catch { return false }
+    }
+
     private func show(_ c: VaultStore.Contents, _ l: VaultLibrary) {
         problems = c.problems
         library = l
@@ -173,26 +203,43 @@ final class VaultModel {
         // nil は「フォルダの外」を選んでいる
         if let f = folder, l.entries[f]?.isFolder != true { folder = l.roots.first }
         if let s = selection, l.entries[s] == nil { selection = nil }
+        // 落ちてくるのを待っているものがあれば、しばらくして読み直す
+        fetching?.cancel()
+        guard !c.problems.waiting.isEmpty else { return }
+        fetching = Task { [weak self, fetchEvery] in
+            try? await Task.sleep(for: fetchEvery)
+            if !Task.isCancelled { await self?.reload() }
+        }
     }
 
     /// iCloud から届いた変更を読み直す
     func reload() async {
         guard state == .open, let store, let key else { return }
+        // 1 つずつ読む(先に始めた古い結果が、あとから上書きしないように)
+        guard !reloading else { reloadAgain = true; return }
+        reloading = true
         let token = self.token, seen = remembered(store)
         let r = await Task.detached(priority: .userInitiated) {
             key.use { k -> (VaultStore.Contents, VaultLibrary) in
-                let c = store.open(k, remembered: seen)
-                try? store.sweep(c, key: k)
+                var c = store.open(k, remembered: seen)
+                _ = Self.tidy(store, &c, k)
                 return (c, VaultLibrary(c))
             }
         }.value
-        guard token == self.token, let r else { return }
-        show(r.0, r.1)
+        reloading = false
+        let again = reloadAgain
+        reloadAgain = false
+        if token == self.token, let r { show(r.0, r.1) }
+        if again { await reload() }
     }
 
     func close() {
         token += 1
         closings += 1
+        if opening != nil { quick.cancel() }
+        opening?.stop()
+        opening = nil
+        fetching?.cancel()
         idle?.cancel()
         if let inputs { NSEvent.removeMonitor(inputs) }
         inputs = nil
@@ -282,20 +329,21 @@ final class VaultModel {
         if let i = pictures.object(forKey: p.id as NSString) { return i }
         let token = self.token
         let work = { () -> NSImage? in
-            // 暗号文を待ってから、鍵を借りる(待っているあいだに閉じられたら、復号しない)
-            guard let sealed = try? store.blob(p.id), let d = try? key.use({ try $0.openAttachment(id: p.id, itemID: item, nonce: p.nonce, ciphertext: sealed) }),
+            // 落ちてきていなければ、取り寄せを頼んで戻る(画面が、間を空けてもう一度聞く)。ほかの画像を待たせない
+            guard store.hasBlob(p.id), let sealed = try? store.blob(p.id), let d = try? key.use({ try $0.openAttachment(id: p.id, itemID: item, nonce: p.nonce, ciphertext: sealed) }),
                   let src = CGImageSourceCreateWithData(d as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
                   let i = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceShouldCacheImmediately: true,
                                                                       kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 2400] as CFDictionary) else { return nil }
             return NSImage(cgImage: i, size: NSSize(width: i.width / 2, height: i.height / 2))
         }
-        let image: NSImage? = await withCheckedContinuation { done in
-            let op = BlockOperation()
+        let op = BlockOperation()
+        // 見なくなった資料の画像は、順番が来ても読まない
+        let image: NSImage? = await withTaskCancellationHandler { await withCheckedContinuation { done in
             nonisolated(unsafe) var made: NSImage?
             op.addExecutionBlock { [unowned op] in if !op.isCancelled { made = work() } }
             op.completionBlock = { done.resume(returning: made) }   // 取り消されても呼ばれる
             reading.addOperation(op)
-        }
+        } } onCancel: { op.cancel() }
         guard token == self.token, let image else { return nil }
         pictures.setObject(image, forKey: p.id as NSString, cost: Int(image.size.width * image.size.height * 16))
         return image
@@ -331,7 +379,7 @@ final class VaultModel {
     }
 
     private func remember(_ c: VaultStore.Clock) {
-        guard let store, let d = try? JSONEncoder().encode(c) else { return }
+        guard let store, let d = try? JSONEncoder().encode(c.merging(remembered(store), uniquingKeysWith: max)) else { return }
         try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? d.write(to: clockFile(store.envelope.vaultID), options: .atomic)
     }
