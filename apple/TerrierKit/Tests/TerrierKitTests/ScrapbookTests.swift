@@ -67,7 +67,7 @@ final class ScrapbookTests: XCTestCase {
     // MARK: 並びと中身
 
     /// 作り物の索引(CLI の表のうち、読むところだけ)
-    private func index(_ rows: [(id: String, url: String, site: String, created: String)], collections: [(String, String)] = []) throws -> LibraryIndex {
+    private func index(_ rows: [(id: String, url: String, site: String, created: String)], collections: [(String, String)] = [], extra: String = "") throws -> LibraryIndex {
         let path = tmp.appendingPathComponent("ix.sqlite").path
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open(path, &db), SQLITE_OK)
@@ -83,7 +83,7 @@ final class ScrapbookTests: XCTestCase {
             sql += "INSERT INTO items(id,path,type,title,url,site,status,created) VALUES('\(r.id)','p','clip','題 \(r.id)','\(r.url)','\(r.site)','inbox','\(r.created)');"
         }
         for c in collections { sql += "INSERT INTO item_collections VALUES('\(c.0)','\(c.1)');" }
-        XCTAssertEqual(sqlite3_exec(db, sql + "COMMIT;", nil, nil, nil), SQLITE_OK, String(cString: sqlite3_errmsg(db)))
+        XCTAssertEqual(sqlite3_exec(db, sql + extra + "COMMIT;", nil, nil, nil), SQLITE_OK, String(cString: sqlite3_errmsg(db)))
         let m = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: XCTUnwrap(Bundle.module.url(forResource: "library", withExtension: nil)).appendingPathComponent("index/manifest.json")))
         return try LibraryIndex(path: path, manifest: m)
     }
@@ -111,5 +111,22 @@ final class ScrapbookTests: XCTestCase {
         XCTAssertEqual(try ix.items(ids: ["c", "無い", "b"]).map(\.id), ["c", "b"])
         XCTAssertEqual(try ix.items(ids: []), [])
         XCTAssertEqual(try ix.collectionIDs(itemIDs: ["a", "b", "c"]), ["a": ["k1", "k2"], "c": ["k1"]])
+    }
+
+    func testCards() throws {
+        XCTAssertFalse(try index([]).hasCards(), "古い CLI の索引")
+        try FileManager.default.removeItem(at: tmp.appendingPathComponent("ix.sqlite"))
+        let ix = try index([], extra: """
+            CREATE TABLE cards (item_id TEXT PRIMARY KEY, text TEXT, images TEXT, quote_author TEXT, quote_text TEXT) WITHOUT ROWID;
+            INSERT INTO cards VALUES('a','文','["https://pbs.twimg.com/media/a.jpg","https://pbs.twimg.com/media/b.jpg"]','見本 (@m)','元');
+            INSERT INTO cards VALUES('b','文だけ','[]',NULL,NULL);
+            """)
+        XCTAssertTrue(ix.hasCards())
+        let c = try ix.cards(ids: ["a", "b", "無い"])
+        XCTAssertEqual(c.count, 2)
+        XCTAssertEqual(c["a"]?.images.map(\.lastPathComponent), ["a.jpg", "b.jpg"])
+        XCTAssertEqual(c["a"]?.quoteAuthor, "見本 (@m)")
+        XCTAssertEqual(c["b"], PostCard(text: "文だけ"))
+        XCTAssertEqual(try ix.cardImages().keys.sorted(), ["a"])
     }
 }

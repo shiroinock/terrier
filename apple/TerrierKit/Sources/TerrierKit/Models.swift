@@ -35,6 +35,18 @@ public struct Item: Identifiable, Hashable, Sendable {
     }
 }
 
+/// X の投稿のカードの中身(索引の cards の 1 行)
+public struct PostCard: Hashable, Sendable {
+    public var text: String
+    public var images: [URL]
+    public var quoteAuthor: String?
+    public var quoteText: String?
+
+    public init(text: String, images: [URL] = [], quoteAuthor: String? = nil, quoteText: String? = nil) {
+        self.text = text; self.images = images; self.quoteAuthor = quoteAuthor; self.quoteText = quoteText
+    }
+}
+
 public struct CollectionRow: Identifiable, Hashable, Sendable {
     public var id: String
     public var path: String
