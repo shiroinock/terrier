@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -37,6 +38,16 @@ func CacheDir() string {
 // StateDir is $XDG_STATE_HOME/terrier.
 func StateDir() string {
 	return filepath.Join(xdg("XDG_STATE_HOME", ".local/state"), "terrier")
+}
+
+// PicturesDir is where the Mac app (dev.shiroinock.terrier) keeps small copies of the pictures of X, one
+// folder for an item. The place is fixed by the app, and the same for every way the CLI is started.
+// "" on other systems.
+func PicturesDir() string {
+	if runtime.GOOS != "darwin" {
+		return ""
+	}
+	return filepath.Join(home(), "Library", "Caches", "dev.shiroinock.terrier", "images")
 }
 
 // expand handles a leading "~/".

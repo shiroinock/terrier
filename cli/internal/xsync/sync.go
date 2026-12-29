@@ -22,6 +22,7 @@ import (
 // Options of Sync, Status and Logout.
 type Options struct {
 	Root, StateDir, CacheDir string
+	PicturesDir              string       // where the Mac app keeps its copies of the pictures; "" when there is none
 	Client                   *xapi.Client // the addresses; the client id comes from the stored login
 	Store                    xtoken.Store
 	Now                      func() time.Time

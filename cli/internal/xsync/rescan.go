@@ -674,7 +674,9 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 		switch a.kind {
 		case "gone":
 			var rr xgone.Result
-			rr, werr = xgone.ApplyFile(a.it.Path, a.it.PostID, xgone.Unavailable, now, "active", "removed", xgone.StateUnreadable)
+			if werr = dropPictures(o.PicturesDir, a.it.ID); werr == nil {
+				rr, werr = xgone.ApplyFile(a.it.Path, a.it.PostID, xgone.Unavailable, now, "active", "removed", xgone.StateUnreadable)
+			}
 			changed = rr.Changed
 			if changed {
 				res.Removed++
@@ -710,7 +712,11 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 		}
 	}
 	for _, c := range goneCopies {
-		rr, werr := xgone.ApplyFile(c.Path, c.PostID, xgone.Unavailable, now)
+		var rr xgone.Result
+		werr := dropPictures(o.PicturesDir, c.ID)
+		if werr == nil {
+			rr, werr = xgone.ApplyFile(c.Path, c.PostID, xgone.Unavailable, now)
+		}
 		switch {
 		case werr != nil:
 			res.Failed++

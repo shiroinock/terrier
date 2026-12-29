@@ -142,8 +142,11 @@ func Purge(ctx context.Context, po PurgeOptions) (*PurgeResult, error) {
 			pi.Effects = xgone.EffectsFromBytes(b, mode)
 		}
 		if !o.DryRun {
-			rr, werr := xgone.ApplyFile(it.Path, it.PostID, mode, now)
-			pi.Changed, pi.Err = rr.Changed, werr
+			// every time, also for an item that was cleared before: the copies may have come back
+			if pi.Err = dropPictures(o.PicturesDir, it.ID); pi.Err == nil {
+				rr, werr := xgone.ApplyFile(it.Path, it.PostID, mode, now)
+				pi.Changed, pi.Err = rr.Changed, werr
+			}
 		}
 		res.Items = append(res.Items, pi)
 	}
@@ -215,6 +218,15 @@ func clearAll(o Options) (cleared []string, err error) {
 			}
 		}
 		cleared = append(cleared, "トークン("+o.Store.Name()+")")
+	}
+	if o.PicturesDir != "" { // also what is left of items that are deleted
+		_, statErr := os.Stat(o.PicturesDir)
+		if perr := os.RemoveAll(o.PicturesDir); perr != nil {
+			return cleared, fmt.Errorf("手元の画像の写しを消せない: %w", perr)
+		}
+		if statErr == nil {
+			cleared = append(cleared, "手元の画像の写し")
+		}
 	}
 	if merr := index.RemoveXStatus(o.Root); merr != nil {
 		return cleared, fmt.Errorf("manifest から X の欄を消せない: %w", merr)
