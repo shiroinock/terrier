@@ -48,7 +48,7 @@ nou-export/                             nou から移したときの報告と、
 
 ## frontmatter(コレクション)
 
-`type: collection`、`kind`(`normal` / `youtube_playlist` / `youtube_channel`)、`parents`(親コレクションの ID)、`order`、`sort`、`url`。
+`type: collection`、`kind`(`normal` / `youtube_playlist` / `youtube_channel` / `scrapbook`。`scrapbook` は、人がアプリで気に入った資料を貼るスクラップブック。資料の入れ方はほかのコレクションと同じで、資料の `collections` に ID を足す。1 件を複数に入れてよい)、`parents`(親コレクションの ID)、`order`、`sort`、`url`。
 
 ## 索引の使い方
 

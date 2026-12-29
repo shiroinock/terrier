@@ -8,7 +8,7 @@
     "id": { "$ref": "item.schema.json#/$defs/ulid" },
     "type": { "const": "collection" },
     "title": { "type": "string" },
-    "kind": { "enum": ["normal", "youtube_playlist", "youtube_channel"] },
+    "kind": { "enum": ["normal", "youtube_playlist", "youtube_channel", "scrapbook"] },
     "parents": { "type": "array", "items": { "$ref": "item.schema.json#/$defs/ulid" } },
     "order": { "type": "integer" },
     "sort": { "enum": ["added_desc", "published_asc", "published_desc", "manual"] },
