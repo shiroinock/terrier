@@ -120,10 +120,14 @@ public struct VaultLibrary: Sendable {
 
     /// どのフォルダにも入っていないもの
     public var loose: [Entry] {
-        entries.values.filter { !$0.isFolder && (parents[$0.id] ?? []).isEmpty }.sorted { ($0.created, $0.id) > ($1.created, $1.id) }
+        entries.values.filter { e in !e.isFolder && !(parents[e.id] ?? []).contains { entries[$0]?.isFolder == true } }.sorted { ($0.created, $0.id) > ($1.created, $1.id) }
     }
 
     public var tags: [String: Int] { entries.values.reduce(into: [:]) { n, e in for t in Set(e.tags) { n[t, default: 0] += 1 } } }
+
+    public func tagged(_ tag: String) -> [Entry] {
+        entries.values.filter { $0.tags.contains(tag) }.sorted { ($0.updated, $0.id) > ($1.updated, $1.id) }
+    }
 
     /// 題・URL・本文・タグに、すべての語を含むもの
     public func search(_ query: String) -> [Entry] {

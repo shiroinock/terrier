@@ -8,7 +8,7 @@ struct RootView: View {
         Group {
             if model.root == nil {
                 NoRootView(model: model)
-            } else if model.manifest == nil {
+            } else if model.manifest == nil, model.screen != .vault {
                 NoIndexView(model: model)
             } else {
                 if model.screen == .items, model.isWall(model.filter) {
@@ -67,6 +67,8 @@ struct NoIndexView: View {
                     message: model.problem ?? "index/manifest.json が見つからない。Mac で terrier index build を流す。",
                     detail: model.root?.path) {
             Button("置き場を選び直す…") { RootPicker.run(model) }
+            // 保管庫は索引を使わない
+            Button("保管庫を開く") { model.show(.vault) }
         }
     }
 }

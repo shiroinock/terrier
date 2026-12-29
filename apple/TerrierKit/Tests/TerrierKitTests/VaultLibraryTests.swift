@@ -27,6 +27,7 @@ final class VaultLibraryTests: XCTestCase {
             ("r1", "item_relation", ["source_item_id": "f3", "target_item_id": "i1", "relation_type": "contains", "position": 5]),
             ("r2", "item_relation", ["source_item_id": "f1", "target_item_id": "i1", "relation_type": "contains", "position": 9, "status": "archived"]),
             ("r3", "item_relation", ["source_item_id": "i1", "target_item_id": "n1", "relation_type": "references"]),
+            ("n2", "note", ["title": "資料の中の資料", "folder_ids": ["c1"]]),
             ("r4", "item_relation", ["source_item_id": "i1", "target_item_id": "gone", "relation_type": "references"]),
             ("x1", "classification_rule", ["name": "決まり"]),
             ("z1", "知らない種類", [:]),
@@ -37,7 +38,8 @@ final class VaultLibraryTests: XCTestCase {
         XCTAssertEqual(l.children["f2"]?.map(\.archived), [true])
         XCTAssertEqual(l.parents["i1"]?.count, 2)
         XCTAssertEqual(l.references, ["i1": ["n1"]])
-        XCTAssertEqual(l.loose.map(\.id), ["n1"])
+        XCTAssertEqual(Set(l.loose.map(\.id)), ["n1", "n2"], "フォルダでないものの中にあっても、どこかに出す")
+        XCTAssertEqual(l.tagged("見本").map(\.id), ["c1"])
         XCTAssertEqual([l.entries["c1"]?.markdown, l.entries["i1"]?.markdown, l.entries["n1"]?.title], ["古いメモ", "本文", "名称未設定"])
         XCTAssertEqual(l.entries["i1"]?.pictures.map(\.id), ["a", "b"])
         XCTAssertEqual(l.tags, ["見本": 1])

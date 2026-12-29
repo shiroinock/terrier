@@ -84,7 +84,15 @@ final class VaultModelTests: XCTestCase {
         XCTAssertNotNil(image)
         m.search = "朝食"
         XCTAssertEqual(m.shown.map(\.id), ["i1"])
+        m.tag = "候補"
+        XCTAssertEqual(m.search, ""); XCTAssertEqual(m.shown.map(\.id), ["i1"])
+        // 「フォルダの外」を選んだまま読み直しても、選んでいるものが変わらない
+        m.tag = nil; m.folder = nil; m.selection = "n2"
+        await m.reload()
+        XCTAssertNil(m.folder); XCTAssertEqual(m.selection, "n2")
+        let closings = m.closings
         m.close()
+        XCTAssertGreaterThan(m.closings, closings)
         XCTAssertEqual(m.state, .closed)
         XCTAssertNil(m.library); XCTAssertNil(m.selected); XCTAssertEqual(m.search, ""); XCTAssertTrue(m.shown.isEmpty)
         let gone = await m.picture(picture, of: "i1")
@@ -97,6 +105,35 @@ final class VaultModelTests: XCTestCase {
         let dir = root.appendingPathComponent("vault/sample")
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("import.vault").path))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("base").path).count, 1)
+    }
+
+    /// 置き場に書けなくても、眺められる
+    func testReadOnlyLibraryStillOpens() async throws {
+        try makeVault()
+        let dir = root.appendingPathComponent("vault/sample").path, fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir)
+        defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir) }
+        let m = model(); m.look(root: root)
+        await m.open(recovery: code)
+        XCTAssertEqual(m.state, .open); XCTAssertNotNil(m.message); XCTAssertEqual(m.library?.entries.isEmpty, false)
+    }
+
+    /// 読めない保管庫が隣にあっても、開けるものを開く
+    func testABrokenNeighbourDoesNotHideTheVault() async throws {
+        try makeVault()
+        try VaultStore.place(Data("壊れた".utf8), at: root.appendingPathComponent("vault/a-old/key.json"))
+        let m = model(); m.look(root: root)
+        XCTAssertEqual([m.state], [.closed]); XCTAssertEqual(m.otherVaults, 1)
+        await m.open(recovery: code)
+        XCTAssertEqual(m.state, .open)
+    }
+
+    /// 閉じたあとは、借りていた鍵も使えない
+    func testAClosedKeyCannotBeUsed() throws {
+        let h = VaultKeyHolder(try VaultKey(vaultID: "sample", master: master))
+        XCTAssertNotNil(h.use { $0.vaultID })
+        h.clear()
+        XCTAssertNil(h.use { $0.vaultID })
     }
 
     func testTouchIDAfterTheFirstTime() async throws {
