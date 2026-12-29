@@ -37,7 +37,9 @@ func TestRun(t *testing.T) {
 	}
 	clean := t.TempDir()
 	put(t, clean, "items/note/a.md", ok)
-	if rep, _ := Run(clean); rep.Problems() != 0 {
+	put(t, clean, "vault/v/changes/x.vault", "暗号文") // 保管庫は見ない
+	put(t, clean, "vault/v/items/a.md", ok)
+	if rep, _ := Run(clean); rep.Problems() != 0 || rep.Files != 1 {
 		t.Errorf("問題の無い置き場: %+v", rep)
 	}
 	if _, err := Run(filepath.Join(root, "none")); err == nil {

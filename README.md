@@ -46,6 +46,15 @@ terrier nou import --db … --dry-run          # 書かずに件数だけ
 - 2 回目からは、手元で編集していない資料だけを、結果が変わるときに書き直す(nou のタグ・コレクション・関連の変更も拾う)。手元で編集した資料は書き直さず、`nou-export/import-report.md` に出す。「編集した」とは、`updated` が移し替えのときから進んでいる、または内容が移し替えが書いたもの(frontmatter の `nou_hash`)と違う、のどちらか。`updated` を進めずに直接書き換えたものも守られる。`nou_hash` が無い(段 1 で作った)ファイルは、nou の版と同じなら無編集として `nou_hash` を足し、違えば編集済みとして報告する。知らない項目を足したファイルも編集済みとして扱う(書き直さない)。書き直すファイルでは、知らない frontmatter の項目と、アプリで付けた視聴済み(`watch.by: app`。`nou_hash` の計算には入れない)は残す。
 - 落とした表(分類ルール・タグ提案など)は `nou-export/*.json` に残す。RSS 購読は `config/feeds.yaml`(取り込み済みの URL は `config/feeds-seen.tsv`。既存の行との和をとる)、YouTube の表示の設定は `config/views.yaml` に写す。`feeds.yaml` は手元の編集を残して新しい購読だけを足し、`views.yaml` は無いときだけ書く。
 
+#### Vault(保管庫)
+
+```sh
+terrier nou vault --from ~/nou-export/vault --dry-run   # 書かずに、元のハッシュと件数を確かめる
+terrier nou vault --from ~/nou-export/vault
+```
+
+書き出しのフォルダ(`vault.db`・`r2/<画像の ID>.bin`・`SHA256SUMS`)を、暗号文のまま置き場の `vault/<保管庫の ID>/` に写し、読み直して元と照らす。鍵は使わず、中身は見えない。元のフォルダは変えない。もう使い始めた保管庫には書かない。ほかのコマンド(`ingest`・`summarize`・`index`・`x`)は `vault/` を読まない。
+
 ### 索引
 
 ```sh

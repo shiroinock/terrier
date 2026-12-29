@@ -14,6 +14,7 @@ inbox/                                  受付箱(1 件 1 ファイルの JSON�
 index/library.sqlite                    一覧用の索引(読むだけ)
 index/fulltext.sqlite                   本文の全文索引(読むだけ)
 index/manifest.json                     索引の世代と sha256
+vault/                                  暗号化した保管庫(アプリだけが開ける。読んでも暗号文)
 nou-export/                             nou から移したときの報告と、写さなかったものの書き出し
 ```
 
@@ -72,5 +73,6 @@ sqlite3 index/fulltext.sqlite "select id from fts where fts match 'Transformer'"
 
 - ファイルの名前の変更・移動・削除。
 - `index/` への書き込み(CLI だけが書く)。
+- `vault/` の中を変えること・消すこと(1 つでも欠けると、保管庫の中身が失われる)。
 - 新しい資料のファイルを直接作ること(受付箱に置く)。
 - ファイルの中身を、知らない項目ごと書き直して消すこと。
