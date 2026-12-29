@@ -43,6 +43,23 @@ func demote(text string) string {
 	return strings.Join(out, "\n")
 }
 
+var h34 = regexp.MustCompile(`^#{3,4}([\p{Zs}\t]|$)`)
+
+// Promote takes the pushing down of demote back, for text that is shown outside the file. A "###" or
+// "####" the author wrote cannot be told apart, and loses two marks as well.
+func Promote(text string) string {
+	lines := strings.Split(text, "\n")
+	var f fence
+	for i, l := range lines {
+		wasOpen := f.open()
+		f.feed(l)
+		if !wasOpen && !f.open() && h34.MatchString(l) {
+			lines[i] = l[2:]
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // CloseFence closes a code fence that text leaves open (with the same marker), so what is written
 // after it is not taken as code.
 func CloseFence(text string) string {

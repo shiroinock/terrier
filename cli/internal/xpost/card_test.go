@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/shiroinock/terrier/cli/internal/doc"
 )
 
 func TestParseBodyReadsBackWhatBodyWrote(t *testing.T) {
@@ -26,9 +28,13 @@ func TestParseBodyReadsBackWhatBodyWrote(t *testing.T) {
 			Card{Text: "a_b *強い* <x> [y]\n# 見出しでない\n1. 番号"}},
 		"API の文の \\ は残す": {Material{Text: `C:\*`, CreatedAt: at}, Card{Text: `C:\*`}},
 		"文の終わりが日付の行に見える": {Material{Text: "記録\n投稿: 2026-12-29", ReplyTo: "12", CreatedAt: at}, Card{Text: "記録\n投稿: 2026-12-29"}},
+		"# で始まる行":        {Material{Text: "# 今日のまとめ\n## 二つ目\n楽しかった", CreatedAt: at}, Card{Text: "# 今日のまとめ\n## 二つ目\n楽しかった"}},
 	}
 	for name, c := range cases {
-		if got := ParseBody(c.m.Body()); !reflect.DeepEqual(got, c.want) {
+		// as the item keeps it: the headings of the post are pushed down there
+		body := doc.ReplaceManaged("", []doc.Section{{Heading: "本文", Text: c.m.Body()}})
+		section, _ := doc.SectionText(body, "本文")
+		if got := ParseBody(section, ""); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s:\n got %#v\nwant %#v", name, got, c.want)
 		}
 	}
@@ -36,18 +42,25 @@ func TestParseBodyReadsBackWhatBodyWrote(t *testing.T) {
 
 func TestParseBodyOfOtherText(t *testing.T) {
 	// X でない所の画像は、取りに行く一覧に入れない
-	if got := ParseBody("文\n\n![x](https://example.com/a.jpg)\n\n![y](https://twimg.com.example.com/b.jpg)"); len(got.Images) != 0 || got.Text != "文" {
+	if got := ParseBody("文\n\n![x](https://example.com/a.jpg)\n\n![y](https://twimg.com.example.com/b.jpg)", ""); len(got.Images) != 0 || got.Text != "文" {
 		t.Errorf("%#v", got)
 	}
 	// 人の引用(> だけ)は文のまま
-	if got := ParseBody("文\n\n> 引いた文"); got.Text != "文\n\n> 引いた文" || got.QuoteText != "" {
+	if got := ParseBody("文\n\n> 引いた文", ""); got.Text != "文\n\n> 引いた文" || got.QuoteText != "" {
 		t.Errorf("%#v", got)
 	}
 	// ページから取った資料は、画像が文の途中にもある
-	if got := ParseBody("前\n\n![画像](https://pbs.twimg.com/media/a.jpg)\n\n後ろ"); got.Text != "前\n\n後ろ" || len(got.Images) != 1 {
+	if got := ParseBody("前\n\n![画像](https://pbs.twimg.com/media/a.jpg)\n\n後ろ", ""); got.Text != "前\n\n後ろ" || len(got.Images) != 1 {
 		t.Errorf("%#v", got)
 	}
-	if got := ParseBody(""); !reflect.DeepEqual(got, Card{}) {
+	// 日付を読めなかった oEmbed の文も、記号を戻す。API の文は、日付だけの行があっても戻さない
+	if got := ParseBody(`\*強い\*`, "oembed"); got.Text != "*強い*" {
+		t.Errorf("%#v", got)
+	}
+	if got := ParseBody("C:\\*\n\n投稿: 2026-12-01", "api"); got.Text != `C:\*` {
+		t.Errorf("%#v", got)
+	}
+	if got := ParseBody("", ""); !reflect.DeepEqual(got, Card{}) {
 		t.Errorf("%#v", got)
 	}
 }

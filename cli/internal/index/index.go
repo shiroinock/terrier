@@ -119,6 +119,10 @@ type meta struct {
 	Watch struct {
 		State string `yaml:"state"`
 	} `yaml:"watch"`
+	X struct {
+		// empty also for a file that was read before this field was added
+		Source string `yaml:"source"`
+	} `yaml:"x"`
 	// collections
 	Kind    string   `yaml:"kind"`
 	Parents []string `yaml:"parents"`
@@ -657,7 +661,7 @@ func writeCard(tx *sql.Tx, r row) error {
 		return nil
 	}
 	section, _ := doc.SectionText(r.Body, "本文")
-	c := xpost.ParseBody(section)
+	c := xpost.ParseBody(section, r.Meta.X.Source)
 	images := c.Images
 	if images == nil {
 		images = []string{}

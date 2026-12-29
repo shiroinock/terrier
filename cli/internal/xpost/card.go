@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/shiroinock/terrier/cli/internal/doc"
 	"github.com/shiroinock/terrier/cli/internal/urlnorm"
 )
 
@@ -28,8 +29,8 @@ var (
 
 // ParseBody takes the "## 本文" section of a post apart, from the end: the closing lines, the quoted
 // post, the pictures. What is left is the text. Something that a person changed by hand just stays in
-// the text.
-func ParseBody(section string) Card {
+// the text. source is the "x.source" of the item ("" when it is not known).
+func ParseBody(section, source string) Card {
 	var c Card
 	lines := strings.Split(strings.TrimSpace(section), "\n")
 	trim := func() {
@@ -44,10 +45,11 @@ func ParseBody(section string) Card {
 		}
 		return strings.TrimSpace(lines[len(lines)-1])
 	}
-	inert := false // the text of oEmbed (it gives a day without a time) was escaped by InertMarkdown
+	inert := source == "oembed" // its text was escaped by InertMarkdown
 	// Body writes at most one line of each, next to each other. A line of the post that looks the same stays.
 	if tailDate.MatchString(last()) {
-		inert = dayOnly.MatchString(last())
+		// only oEmbed gives a day without a time
+		inert = inert || (source == "" && dayOnly.MatchString(last()))
 		lines = lines[:len(lines)-1]
 		if n := len(lines); n > 0 && tailReply.MatchString(strings.TrimSpace(lines[n-1])) {
 			lines = lines[:n-1]
@@ -85,7 +87,7 @@ func ParseBody(section string) Card {
 			c.Images = append(c.Images, m[1])
 		}
 	}
-	c.Text = strings.TrimSpace(strings.Join(text, "\n"))
+	c.Text = doc.Promote(strings.TrimSpace(strings.Join(text, "\n")))
 	if inert {
 		c.Text = unescape(c.Text)
 	}
