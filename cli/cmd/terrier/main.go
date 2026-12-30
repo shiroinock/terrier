@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/shiroinock/terrier/cli/internal/initroot"
 	"github.com/shiroinock/terrier/cli/internal/launchd"
 	"github.com/shiroinock/terrier/cli/internal/nou"
+	"github.com/shiroinock/terrier/cli/internal/show"
 	"github.com/shiroinock/terrier/cli/internal/summarize"
 	"github.com/shiroinock/terrier/cli/internal/telemetry"
 	"github.com/shiroinock/terrier/cli/internal/vaultimport"
@@ -31,6 +33,7 @@ const usage = `terrier — 資料の置き場の CLI
   terrier index build [--root DIR] [--full]     索引(library.sqlite・fulltext.sqlite・manifest.json)を作る
   terrier ingest [--root DIR]                   受付箱を資料にし、本文を取り、索引を出す
   terrier capture ID [--root DIR]               1 件の本文を取り直す
+  terrier show ID... [--root DIR] [--json]      資料を ID で読む(題・URL・本文・手元の画像の場所。通信はしない)
   terrier summarize [ID] [--root DIR] [--limit N] [--dry-run]   X の投稿の要約の下書きを claude で作る(1 回 10 件まで。--limit で変えられる)
   terrier x login [--port N]                    X にログインする(TERRIER_X_CLIENT_ID に X のアプリの Client ID を入れて流す)
   terrier x sync [--dry-run] [--backfill-only]  X のブックマークを資料にする(予算の範囲で)
@@ -87,7 +90,7 @@ func commandName(args []string) string {
 	}
 	// 固定の名前だけ(知らない引数が URL やパスでも、スパン名・属性に入れない)
 	switch args[0] {
-	case "init", "ingest", "capture", "check", "summarize":
+	case "init", "ingest", "capture", "check", "summarize", "show":
 		return args[0]
 	}
 	if len(args) > 1 {
@@ -157,6 +160,8 @@ func run(args []string) error {
 		return runCapture(args[1:])
 	case "check":
 		return runCheck(args[1:])
+	case "show":
+		return runShow(args[1:])
 	case "summarize":
 		return runSummarize(args[1:])
 	case "x":
@@ -368,6 +373,30 @@ func runCapture(args []string) error {
 		return err
 	}
 	return ingest.CaptureByID(context.Background(), ingest.Options{Root: r, StateDir: config.StateDir(), CacheDir: config.CacheDir()}, pos[0])
+}
+
+func runShow(args []string) error {
+	fs := flag.NewFlagSet("show", flag.ContinueOnError)
+	root := fs.String("root", "", "置き場")
+	asJSON := fs.Bool("json", false, "JSON で出す")
+	ids, err := parseN(fs, args, 1, 100)
+	if err != nil {
+		return err
+	}
+	r, err := config.Root(*root)
+	if err != nil {
+		return err
+	}
+	items, err := show.Load(r, config.PicturesDir(), ids)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetEscapeHTML(false)
+		return enc.Encode(map[string]any{"v": 1, "notice": show.Notice, "items": items})
+	}
+	return show.Text(os.Stdout, items)
 }
 
 func runSummarize(args []string) error {
