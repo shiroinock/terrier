@@ -14,7 +14,9 @@ struct VaultView: View {
                 VaultGate(vault: vault)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // NavigationSplitView は、右の面が求める最小の高さが窓を越えると、サイドバーごと上下にはみ出させる。
+        // 中身がどんな高さを求めても、窓の高さに収める(収まらない分は下が切れ、上は必ず見える)
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
         .background(Lievre.bg)
         .background(NoCapture())
         .navigationTitle("保管庫")
@@ -42,6 +44,13 @@ private struct NoCapture: NSViewRepresentable {
     }
     func makeNSView(context: Context) -> Probe { Probe() }
     func updateNSView(_ v: Probe, context: Context) {}
+}
+
+/// 試験が、描いたあとの場所を測るための目印(見た目は無い)
+struct Spot: NSViewRepresentable {
+    let name: String
+    func makeNSView(context: Context) -> NSView { let v = NSView(); v.identifier = .init(name); return v }
+    func updateNSView(_ v: NSView, context: Context) {}
 }
 
 // MARK: 閉じている
@@ -87,6 +96,8 @@ private struct VaultGate: View {
                 }
             }
             .padding(32)
+            .background(Spot(name: "vault-gate"))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onDisappear { code = "" }
             .onChange(of: vault.closings) { _, _ in code = "" }   // 画面のロックなど
         }
@@ -114,14 +125,14 @@ private struct VaultBrowser: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VaultNotices(problems: vault.problems, unknown: library.unknown.count, untidy: vault.untidy, waitingToPurge: vault.waitingToPurge, message: vault.message)
-            if let i = vault.imported { VaultSeal(vault: vault, imported: i) }
+            VaultNotices(problems: vault.problems, unknown: library.unknown.count, untidy: vault.untidy, waitingToPurge: vault.waitingToPurge, message: vault.message).background(Spot(name: "vault-notices"))
+            if let i = vault.imported { VaultSeal(vault: vault, imported: i).background(Spot(name: "vault-seal")) }
             HStack(spacing: 0) {
-                VaultFolders(vault: vault, library: library).frame(width: 220).disabled(vault.draft != nil)
+                VaultFolders(vault: vault, library: library).frame(width: 220).disabled(vault.draft != nil).background(Spot(name: "vault-folders"))
                 Divider().overlay(Lievre.border)
-                list.frame(width: 300).disabled(vault.draft != nil)
+                list.frame(width: 300).disabled(vault.draft != nil).background(Spot(name: "vault-list"))
                 Divider().overlay(Lievre.border)
-                detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+                detail.frame(maxWidth: .infinity, maxHeight: .infinity).background(Spot(name: "vault-detail"))
             }
         }
         .searchable(text: $vault.search, placement: .toolbar, prompt: "保管庫の中を探す")
@@ -446,7 +457,7 @@ private struct VaultSeal: View {
                 Text(vault.canSeal
                     ? "左の数が、terrier nou vault の出した数と同じか、中身がひととおり見えるかを確かめてから、封をする。封をすると、写したままの束(import.vault)を鍵付きの束に置き換え、消した資料の暗号文を捨てる。~/nou-export の書き出しは、そのまま残る。"
                     : "数がそろうまで、封はできない。眺めることはできる。")
-                    .font(.callout).foregroundStyle(Lievre.muted).fixedSize(horizontal: false, vertical: true)
+                    .font(.callout).foregroundStyle(Lievre.muted).lineLimit(6)   // 高さに上限を置く。fixedSize だと、狭い幅で測られたときに 1 文字ずつ折り返した高さを求める
             }
             Spacer(minLength: 0)
             Button("数を確かめた。封をする") { Task { await vault.seal() } }.disabled(!vault.canSeal || vault.sealing)
@@ -490,7 +501,7 @@ private struct VaultNotices: View {
 
     var body: some View {
         if !lines.isEmpty {
-            VStack(alignment: .leading, spacing: 2) { ForEach(lines, id: \.self) { Text($0) } }
+            VStack(alignment: .leading, spacing: 2) { ForEach(lines, id: \.self) { Text($0).lineLimit(3) } }
                 .font(.callout).foregroundStyle(Lievre.warning).padding(.horizontal, 16).padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading).background(Lievre.warningSoft)
         }

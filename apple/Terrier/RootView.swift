@@ -32,6 +32,7 @@ struct RootView: View {
                     // 衝突・取り込みの画面は、一覧と閲覧の 2 ペインの代わりに出す(サイドバーはそのまま)
                     NavigationSplitView {
                         SidebarView(model: model)
+                            .background(Spot(name: "vault-sidebar"))
                             .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 300)
                     } detail: {
                         switch model.screen {
