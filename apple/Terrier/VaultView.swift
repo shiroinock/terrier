@@ -14,7 +14,9 @@ struct VaultView: View {
                 VaultGate(vault: vault)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // NavigationSplitView は、右の面が求める最小の高さが窓を越えると、サイドバーごと上下にはみ出させる。
+        // 中身がどんな高さを求めても、窓の高さに収める(収まらない分は下が切れ、上は必ず見える)
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
         .background(Lievre.bg)
         .background(NoCapture())
         .navigationTitle("保管庫")
@@ -95,6 +97,7 @@ private struct VaultGate: View {
             }
             .padding(32)
             .background(Spot(name: "vault-gate"))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onDisappear { code = "" }
             .onChange(of: vault.closings) { _, _ in code = "" }   // 画面のロックなど
         }
@@ -454,7 +457,7 @@ private struct VaultSeal: View {
                 Text(vault.canSeal
                     ? "左の数が、terrier nou vault の出した数と同じか、中身がひととおり見えるかを確かめてから、封をする。封をすると、写したままの束(import.vault)を鍵付きの束に置き換え、消した資料の暗号文を捨てる。~/nou-export の書き出しは、そのまま残る。"
                     : "数がそろうまで、封はできない。眺めることはできる。")
-                    .font(.callout).foregroundStyle(Lievre.muted).fixedSize(horizontal: false, vertical: true)
+                    .font(.callout).foregroundStyle(Lievre.muted).lineLimit(6)   // 高さに上限を置く。fixedSize だと、狭い幅で測られたときに 1 文字ずつ折り返した高さを求める
             }
             Spacer(minLength: 0)
             Button("数を確かめた。封をする") { Task { await vault.seal() } }.disabled(!vault.canSeal || vault.sealing)
@@ -498,7 +501,7 @@ private struct VaultNotices: View {
 
     var body: some View {
         if !lines.isEmpty {
-            VStack(alignment: .leading, spacing: 2) { ForEach(lines, id: \.self) { Text($0) } }
+            VStack(alignment: .leading, spacing: 2) { ForEach(lines, id: \.self) { Text($0).lineLimit(3) } }
                 .font(.callout).foregroundStyle(Lievre.warning).padding(.horizontal, 16).padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading).background(Lievre.warningSoft)
         }
