@@ -262,7 +262,7 @@ func runXPurge(args []string) error {
 		if perr != nil {
 			return perr
 		}
-		fmt.Printf("X から取ったものを全部消す: 資料 %d 件(うち衝突コピー %d 件)の中身・取り込み済みの控え・同期の状態・トークン・manifest の X の欄・手元の画像の写し。URL・メモ・タグ・コレクションは残る\n", len(preview.Items), copyCount(preview.Items))
+		fmt.Printf("X から取ったものを全部消す: 資料 %d 件(うち衝突コピー %d 件)の中身・取り込み済みの控え・同期の状態・トークン・manifest の X の欄・手元の写し(画像・garenne に渡したもの)。URL・メモ・タグ・コレクションは残る\n", len(preview.Items), copyCount(preview.Items))
 		if preview.Unreadable > 0 {
 			fmt.Printf("読めないファイルが %d 件ある(その中の X の資料は消せない)\n", preview.Unreadable)
 		}
@@ -290,7 +290,7 @@ func runXPurge(args []string) error {
 		if !*dry {
 			verb = "消した"
 			if !it.Changed && it.Pictures {
-				verb = "画像の写しだけ消した"
+				verb = "手元の写しだけ消した"
 			} else if !it.Changed {
 				verb = "変えるものは無かった"
 			}

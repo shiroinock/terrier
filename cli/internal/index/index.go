@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/shiroinock/terrier/cli/internal/doc"
+	"github.com/shiroinock/terrier/cli/internal/handed"
 	"github.com/shiroinock/terrier/cli/internal/telemetry"
 	"github.com/shiroinock/terrier/cli/internal/urlnorm"
 	"github.com/shiroinock/terrier/cli/internal/xpost"
@@ -165,6 +166,10 @@ func Build(o Options) (*Result, error) {
 		l.Info("index built", "items", res.Items, "collections", res.Collections, "conflicts", res.Conflicts,
 			"reread", res.Reread, "removed", res.Removed, "generation", res.Generation, "published", res.Published,
 			"full", o.Full, "duration_ms", time.Since(start).Milliseconds())
+		// the copies that were handed to another app follow the library. The index is good without it
+		if herr := handed.Sweep(handed.Dir(o.StateDir), o.Root, time.Now()); herr != nil {
+			l.Warn("handed copies not swept", telemetry.Err(herr))
+		}
 	}
 	return res, err
 }

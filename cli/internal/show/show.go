@@ -1,5 +1,5 @@
 // Package show reads items by ID, for a person or an agent that was handed the ID (the Mac app hands
-// IDs to other apps). It only reads the library, and does not ask X or any page. (A file that iCloud has
+// IDs to other apps). It reads the copy that was made when the item was handed, or else the library, and does not ask X or any page. (A file that iCloud has
 // taken off this Mac comes back when it is read, as with every command.)
 package show
 
@@ -15,9 +15,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/shiroinock/terrier/cli/internal/doc"
+	"github.com/shiroinock/terrier/cli/internal/handed"
 	"github.com/shiroinock/terrier/cli/internal/ulid"
 	"github.com/shiroinock/terrier/cli/internal/urlnorm"
 	"github.com/shiroinock/terrier/cli/internal/xpost"
@@ -43,6 +45,9 @@ type Item struct {
 	Attachments []string  `json:"attachments"`
 	// names of attachments that iCloud has not brought to this Mac
 	AttachmentsMissing []string `json:"attachments_missing"`
+	// Handed is when the copy was made this was read from, "" when it was read from the library. A copy has
+	// no attachments.
+	Handed string `json:"handed"`
 }
 
 // Picture is a picture of a post of X. File is the small copy the Mac app keeps, "" when there is none.
@@ -83,6 +88,9 @@ func Load(root, picturesDir string, ids []string) ([]Item, error) {
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			return nil, fmt.Errorf("置き場を読む許しが無い。Mac アプリで、その資料の「garenne に渡す」を押すと、写しから読める: %w", err)
+		}
 		return nil, fmt.Errorf("置き場を読めない: %w", err)
 	}
 	out := make([]Item, 0, len(ids))
@@ -104,6 +112,25 @@ func Load(root, picturesDir string, ids []string) ([]Item, error) {
 		}
 	}
 	return out, nil
+}
+
+// LoadHanded reads the copies of items that were handed over (package handed). An ID without a good copy is
+// left out: the library may still have it.
+func LoadHanded(dir string, ids []string, now time.Time) map[string]Item {
+	out := map[string]Item{}
+	for _, id := range ids {
+		path, at, ok := handed.Find(dir, id, now)
+		if !ok {
+			continue
+		}
+		it, err := read(path, id, dir)
+		if err != nil {
+			continue
+		}
+		it.Handed = at.Format(time.RFC3339)
+		out[id] = it
+	}
+	return out
 }
 
 func read(path, id, picturesDir string) (Item, error) {
@@ -234,6 +261,9 @@ func Text(w io.Writer, items []Item) error {
 			}
 		}
 		b.WriteString("> ファイル: " + shownPath(it.Path) + "\n")
+		if it.Handed != "" {
+			b.WriteString("渡したとき(" + it.Handed + ")の写し。添付は写していない。\n")
+		}
 		if it.Unavailable {
 			b.WriteString("この投稿は、X でもう読めない。\n")
 		}

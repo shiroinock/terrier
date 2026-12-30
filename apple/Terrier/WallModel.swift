@@ -126,6 +126,8 @@ final class WallModel {
     private(set) var shown: [String] = []
 
     let pictures: PictureStore
+    let handed: HandedStore
+    @ObservationIgnored private var expired = Date.distantPast
     private let defaults: UserDefaults
     private var index: LibraryIndex?
     private var root: URL?
@@ -164,8 +166,9 @@ final class WallModel {
     /// 衝突の片付けで退避した場所を、残したファイルの場所に直す
     @ObservationIgnored var resolvePath: (String) -> String = { $0 }
 
-    init(pictures: PictureStore, defaults: UserDefaults) {
+    init(pictures: PictureStore, handed: HandedStore, defaults: UserDefaults) {
         self.pictures = pictures
+        self.handed = handed
         self.defaults = defaults
         let w = defaults.double(forKey: "wall.cardWidth")
         targetWidth = Self.widths.contains(w) ? w : 280
@@ -187,6 +190,7 @@ final class WallModel {
         needsNewIndex = index.map { !$0.hasCards() } ?? false
         refreshBooks()
         catchUp()
+        sweepHanded()
         guard let index, !needsNewIndex, let images = try? index.cardImages() else { return }
         // 索引から消えた投稿の写しは、ここで消す(CLI が別の Mac で消したときも、同期された索引で分かる)
         Task { await pictures.keep(only: images) }
@@ -262,8 +266,69 @@ final class WallModel {
         isHanding = true
         return Task {
             defer { isHanding = false }
-            if let why = await openGarenne(url) { problem = why } else { picked.removeAll(where: ids.contains) }
+            let new: [String]
+            do { new = try await copyForHandOver(ids) } catch {
+                let why = (error as? HandedStore.Failure)?.description ?? error.localizedDescription
+                problem = "garenne に渡さなかった。渡す資料を手元に写せない: \(why)"
+                return
+            }
+            if let why = await openGarenne(url) {
+                problem = why
+                let handed = handed
+                await Task.detached { handed.drop(new) }.value
+            } else {
+                picked.removeAll(where: ids.contains)
+            }
         }
+    }
+
+    /// 渡す資料の文と、縮めた画像を、garenne の下の CLI から読める所に写す。
+    /// - Returns: 新しく写した資料の ID
+    private func copyForHandOver(_ ids: [String]) async throws -> [String] {
+        guard let index, let root else { throw HandedStore.Failure.notAnItem }
+        let items = try index.items(ids: ids)
+        guard Set(items.map(\.id)) == Set(ids) else { throw HandedStore.Failure.notAnItem }
+        let cards = needsNewIndex ? [:] : try index.cards(ids: ids)
+        let got = await handOverPictures(ids.flatMap { id in (cards[id]?.images ?? []).map { (id, $0) } })
+        let sources = items.map { HandedStore.Source(id: $0.id, path: resolvePath($0.path), pictures: got[$0.id] ?? []) }
+        let handed = handed
+        return try await Task.detached(priority: .userInitiated) { try handed.put(root: root, sources) }.value
+    }
+
+    /// 投稿の画像の写し。まだ見ていないものは、カードに出すときと同じに取る。取れないもの(X から消えた・つながらない)は
+    /// 長くは待たずに除く(`terrier show` が、手元に無いと出す)
+    private func handOverPictures(_ list: [(id: String, url: URL)]) async -> [String: [URL]] {
+        let pictures = pictures
+        let work = Task {
+            await withTaskGroup(of: (String, URL)?.self) { group in
+                for p in list { group.addTask { (try? await pictures.picture(itemID: p.id, url: p.url)).map { (p.id, $0.file) } } }
+                var out: [String: [URL]] = [:]
+                for await r in group { if let r { out[r.0, default: []].append(r.1) } }
+                return out
+            }
+        }
+        let clock = Task { try await Task.sleep(for: .seconds(10)); work.cancel() }
+        defer { clock.cancel() }
+        return await work.value
+    }
+
+    /// 索引を読み直したとき、消えた資料と、中身の消えた投稿の写しを消す(別の Mac で消したときも、ここで分かる)
+    private func sweepHanded() {
+        guard let index, let root else { return }
+        let handed = handed
+        Task.detached(priority: .utility) {
+            let ids = handed.ids()
+            guard !ids.isEmpty, let items = try? index.items(ids: ids) else { return }
+            handed.sweep(root: root, paths: Dictionary(items.map { ($0.id, $0.path) }, uniquingKeysWith: { a, _ in a }))
+        }
+    }
+
+    /// 7 日たった写しを消す(見回りのたびに呼ばれるので、1 時間に 1 回だけ)
+    func expireHanded(now: Date = Date()) {
+        guard now.timeIntervalSince(expired) >= 3600 else { return }
+        expired = now
+        let handed = handed
+        Task.detached(priority: .utility) { handed.expire(now: now) }
     }
 
     /// - Parameter keepPlace: 見ている場所を動かさず、読んであるところまで読み直す
