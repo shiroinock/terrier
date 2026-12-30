@@ -13,6 +13,13 @@ final class TestHostTests: XCTestCase {
         XCTAssertFalse(NSApplication.shared.windows.contains { $0.isVisible })
     }
 
+    /// 置き場を渡し忘れた試験も、人の置き場を開かない(書き出した絵に、本物の資料が写らない)
+    func testAModelWithoutARootFindsNone() {
+        XCTAssertNil(LibraryModel(cacheDir: FileManager.default.temporaryDirectory.appendingPathComponent("terrier-none-\(UUID().uuidString)")).root)
+        XCTAssertTrue(Entry.userEnvironment.isEmpty)
+        XCTAssertNil(Entry.userConfigFile)
+    }
+
     func testNormalLaunchIsNotATestHost() {
         XCTAssertFalse(Entry.isTestHost(env: ["HOME": "/Users/me", "TERRIER_ROOT": "/tmp/x"]))
     }

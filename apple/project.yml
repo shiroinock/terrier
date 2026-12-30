@@ -49,4 +49,7 @@ schemes:
       targets:
         Terrier: all
     test:
+      # 題の並び順は OS の言語で変わる。どの Mac で流しても同じ結果になるように決めておく
+      language: ja
+      region: JP
       targets: [TerrierTests]
