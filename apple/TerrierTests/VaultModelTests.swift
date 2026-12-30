@@ -455,7 +455,7 @@ final class VaultModelTests: XCTestCase {
     /// 本物の Secure Enclave:認証なしでは開かない。画面は出さない(控えの読み書きと、消すことだけ)
     func testSecureEnclaveKeepsTheKeyWrapped() throws {
         let q = SecureEnclaveQuickKey(dir: tmp)
-        do { try q.enroll("sample", master: master) } catch { throw XCTSkip("Secure Enclave が使えない(画面のロック中など)") }
+        do { try q.enroll("sample", master: master) } catch { throw XCTSkip("Secure Enclave が使えない(画面のロック中・仮想の Mac など): \(error)") }
         XCTAssertTrue(q.isEnrolled("sample"))
         let d = try Data(contentsOf: tmp.appendingPathComponent("sample.key"))
         XCTAssertNil(d.range(of: master)); XCTAssertNil(String(decoding: d, as: UTF8.self).range(of: master.base64EncodedString()))
