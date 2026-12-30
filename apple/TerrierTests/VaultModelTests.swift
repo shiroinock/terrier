@@ -36,7 +36,8 @@ final class VaultModelTests: XCTestCase {
 
     private func model() -> VaultModel { VaultModel(quick: quick, stateDir: tmp.appendingPathComponent("state")) }
 
-    private func makeVault() throws {
+    /// `more`:足すメモの数(20 件ごとにフォルダを 1 つ)。一覧も本文も、窓に収まらない長さにする
+    private func makeVault(more: Int = 0) throws {
         let salt = Data(repeating: 1, count: 16), aad = Data("nou-vault-key|v1|sample".utf8)
         let wrap = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: recovery), salt: salt, info: Data("nou-vault-master-key-wrap-v1".utf8), outputByteCount: 32)
         let box = try AES.GCM.seal(master, using: wrap, authenticating: aad)
@@ -45,7 +46,7 @@ final class VaultModelTests: XCTestCase {
         let k = try VaultKey(vaultID: "sample", master: master), dir = root.appendingPathComponent("vault/sample")
         let pic = try k.sealAttachment(id: "pic-1", itemID: "i1", plaintext: WallFixture.picture(900, 600, NSColor(hex: 0x5b7fe0), "1"))
         try VaultStore.place(pic.ciphertext, at: dir.appendingPathComponent("blobs/pic-1"))
-        let records: [(String, String, [String: Any])] = [
+        var records: [(String, String, [String: Any])] = [
             ("f1", "folder", ["name": "旅の計画"]), ("f2", "folder", ["name": "宿", "parent_id": "f1"]), ("f3", "item", ["title": "書類", "is_collection": true]),
             ("i1", "item", ["title": "海の近くの架空の宿", "url": "https://example.com/inn", "markdown": "窓が大きい。\n\n- 朝食つき\n- 駅から 10 分", "folder_ids": ["f1"], "created_at": "2026-05-01T09:00:00Z",
                             "tags": [["id": "t1", "name": "候補"]], "attachments": [["id": "pic-1", "filename": "room.jpg", "content_type": "image/jpeg", "nonce": pic.nonce]]]),
@@ -53,6 +54,10 @@ final class VaultModelTests: XCTestCase {
             ("n2", "note", ["title": "どこにも入れていないメモ", "markdown": "", "created_at": "2026-05-03T09:00:00Z"]),
             ("r1", "item_relation", ["source_item_id": "i1", "target_item_id": "n1", "relation_type": "references"]),
         ]
+        for i in 0..<more {
+            if i % 20 == 0 { records.append(("mf\(i / 20)", "folder", ["name": "作り物のフォルダ \(i / 20)"])) }
+            records.append(("m\(i)", "note", ["title": "作り物のメモ \(i)", "markdown": String(repeating: "作り物の長い本文。", count: 40) + "\n\n", "folder_ids": [i % 3 == 0 ? "f1" : "mf\(i / 20)"], "created_at": "2026-05-02T09:00:00Z"]))
+        }
         let rows = try records.map { id, type, j -> [String: Any] in
             let s = try k.sealRecord(id: id, type: type, plaintext: JSONSerialization.data(withJSONObject: j))
             return ["id": id, "record_type": type, "nonce": s.nonce, "ciphertext": s.ciphertext, "crypto_version": 1, "schema_version": 1, "tombstone": 0, "updated_at": "2026-05-04T09:00:00.000Z", "version": 1]
@@ -485,5 +490,104 @@ final class VaultModelTests: XCTestCase {
         if m.state != .open { await m.open(recovery: code); m.go(to: "i1") }
         await m.edit("i1")
         try await snap.renderLoaded(VaultView(vault: m, root: root), size: size, name: "mac-vault-edit-light.png")
+    }
+
+    // MARK: 窓に収まる
+
+    /// 本物の画面(サイドバーと右の面)を窓に入れて、描いたあとの場所を測る。収まらないものを、ことばで返す
+    private func misfits(_ lib: LibraryModel, _ size: CGSize, parts: [String]) async throws -> [String] {
+        let host = NSHostingView(rootView: RootView(model: lib).frame(minWidth: 960, minHeight: 560))
+        let win = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        win.isReleasedWhenClosed = false
+        win.contentView = host
+        for _ in 0..<8 { win.setContentSize(size); host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(60)) }
+        defer { win.contentView = nil }
+        var out: [String] = [], found: [String: CGRect] = [:], splits: [CGRect] = []
+        func walk(_ v: NSView) {
+            let r = v.convert(v.bounds, to: nil)
+            if let n = v.identifier?.rawValue, n.hasPrefix("vault-") { found[n] = r }
+            if v is NSSplitView { splits.append(r) }
+            v.subviews.forEach(walk)
+        }
+        walk(host)
+        let window = CGRect(origin: .zero, size: size).insetBy(dx: -1, dy: -1)
+        if abs(host.frame.height - size.height) > 1 { out.append("画面全体の高さ \(Int(host.frame.height))") }
+        if splits.isEmpty { out.append("NavigationSplitView が見つからない") }
+        for r in splits where !window.contains(r) { out.append("サイドバーと右の面の高さ \(Int(r.height))(下端 \(Int(r.minY)))") }
+        for p in parts {
+            guard let r = found[p] else { out.append("\(p) が無い"); continue }
+            if !window.contains(r) || r.height < 20 { out.append("\(p) が y \(Int(r.minY))〜\(Int(r.maxY))") }
+        }
+        return out
+    }
+
+    /// 窓を狭めたときに画面が求める、いちばん小さい高さ
+    private func leastHeight(_ lib: LibraryModel) -> CGFloat {
+        [0, 300, 660].map { NSHostingController(rootView: VaultView(vault: lib.vault, root: lib.root)).sizeThatFits(in: CGSize(width: $0, height: 0)).height }.max() ?? 0
+    }
+
+    private static let windows = [CGSize(width: 960, height: 560), CGSize(width: 1700, height: 1100)]
+    private static let columns = ["vault-folders", "vault-list", "vault-detail"]
+
+    private func library() -> LibraryModel {
+        let lib = LibraryModel(cacheDir: tmp.appendingPathComponent("cache"), defaults: UserDefaults(suiteName: "terrier-vault-\(UUID().uuidString)")!,
+                               env: ["TERRIER_ROOT": root.path], configFile: nil, vault: model(), stateDir: tmp.appendingPathComponent("handed"))
+        lib.show(.vault)
+        lib.vault.look(root: lib.root)
+        return lib
+    }
+
+    private func check(_ what: String, _ lib: LibraryModel, parts: [String], line: UInt = #line, prepare: () async throws -> Void) async throws {
+        for size in Self.windows {
+            try await prepare()   // 前の窓がしまわれると、保管庫は閉じる
+            let least = leastHeight(lib)
+            XCTAssertLessThanOrEqual(least, 560, "\(what):求める最小の高さが、最小の窓を越える", line: line)
+            try await prepare()
+            let bad = try await misfits(lib, size, parts: parts)
+            XCTAssertEqual(bad, [], "\(what):\(Int(size.width))x\(Int(size.height)) の窓に収まらない", line: line)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    /// 封をする前の帯(長い説明)があっても、画面は窓の高さを越えない
+    func testAnUnsealedVaultFitsTheWindow() async throws {
+        try makeVault(more: 600)
+        let lib = library(), m = lib.vault
+        try await check("封の前", lib, parts: ["vault-seal"] + Self.columns) {
+            if m.state != .open { await m.open(recovery: code) }
+            XCTAssertEqual(m.state, .open); XCTAssertNotNil(m.imported)
+            m.go(to: "i1")
+        }
+    }
+
+    /// 閉じた画面・知らせの帯・封のあと・編集も、同じに測る
+    func testOtherVaultScreensFitTheWindow() async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let none = library()
+        try await check("保管庫が無い", none, parts: []) { XCTAssertEqual(none.vault.state, .none) }
+        try makeVault(more: 600)
+        let lib = library(), m = lib.vault, dir = root.appendingPathComponent("vault/sample"), fm = FileManager.default
+        try await check("閉じた画面", lib, parts: ["vault-gate"]) {
+            m.close()
+            await m.open(recovery: "nou-v1.other.\(recovery.base64URL)")
+            XCTAssertEqual(m.state, .closed); XCTAssertNotNil(m.message)
+        }
+        func open() async { if m.state != .open { await m.open(recovery: code) }; m.go(to: "i1") }
+        // 画像が無く、届いていない変更もある
+        let blob = dir.appendingPathComponent("blobs/pic-1"), away = tmp.appendingPathComponent("pic"), late = dir.appendingPathComponent("changes/.late.vault.icloud")
+        try fm.moveItem(at: blob, to: away)
+        try fm.createDirectory(at: late.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: late)
+        try await check("知らせの帯", lib, parts: ["vault-notices", "vault-seal"] + Self.columns) {
+            await open()
+            await m.reload()
+            XCTAssertFalse(m.problems.isEmpty); XCTAssertNotNil(m.imported)
+        }
+        try fm.moveItem(at: away, to: blob)
+        try fm.removeItem(at: late)
+        await open(); await m.reload(); await m.seal()
+        XCTAssertNil(m.imported)
+        try await check("封のあと", lib, parts: Self.columns) { await open() }
+        try await check("編集", lib, parts: Self.columns) { await open(); if m.draft == nil { await m.edit("i1") }; XCTAssertNotNil(m.draft) }
     }
 }

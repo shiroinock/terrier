@@ -44,6 +44,13 @@ private struct NoCapture: NSViewRepresentable {
     func updateNSView(_ v: Probe, context: Context) {}
 }
 
+/// 試験が、描いたあとの場所を測るための目印(見た目は無い)
+struct Spot: NSViewRepresentable {
+    let name: String
+    func makeNSView(context: Context) -> NSView { let v = NSView(); v.identifier = .init(name); return v }
+    func updateNSView(_ v: NSView, context: Context) {}
+}
+
 // MARK: 閉じている
 
 private struct VaultGate: View {
@@ -87,6 +94,7 @@ private struct VaultGate: View {
                 }
             }
             .padding(32)
+            .background(Spot(name: "vault-gate"))
             .onDisappear { code = "" }
             .onChange(of: vault.closings) { _, _ in code = "" }   // 画面のロックなど
         }
@@ -114,14 +122,14 @@ private struct VaultBrowser: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VaultNotices(problems: vault.problems, unknown: library.unknown.count, untidy: vault.untidy, waitingToPurge: vault.waitingToPurge, message: vault.message)
-            if let i = vault.imported { VaultSeal(vault: vault, imported: i) }
+            VaultNotices(problems: vault.problems, unknown: library.unknown.count, untidy: vault.untidy, waitingToPurge: vault.waitingToPurge, message: vault.message).background(Spot(name: "vault-notices"))
+            if let i = vault.imported { VaultSeal(vault: vault, imported: i).background(Spot(name: "vault-seal")) }
             HStack(spacing: 0) {
-                VaultFolders(vault: vault, library: library).frame(width: 220).disabled(vault.draft != nil)
+                VaultFolders(vault: vault, library: library).frame(width: 220).disabled(vault.draft != nil).background(Spot(name: "vault-folders"))
                 Divider().overlay(Lievre.border)
-                list.frame(width: 300).disabled(vault.draft != nil)
+                list.frame(width: 300).disabled(vault.draft != nil).background(Spot(name: "vault-list"))
                 Divider().overlay(Lievre.border)
-                detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+                detail.frame(maxWidth: .infinity, maxHeight: .infinity).background(Spot(name: "vault-detail"))
             }
         }
         .searchable(text: $vault.search, placement: .toolbar, prompt: "保管庫の中を探す")
