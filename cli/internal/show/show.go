@@ -1,5 +1,6 @@
 // Package show reads items by ID, for a person or an agent that was handed the ID (the Mac app hands
-// IDs to other apps). It only reads: it does not go to the network, and it does not write anything.
+// IDs to other apps). It only reads the library, and does not ask X or any page. (A file that iCloud has
+// taken off this Mac comes back when it is read, as with every command.)
 package show
 
 import (
@@ -40,6 +41,8 @@ type Item struct {
 	Body        string    `json:"body"`
 	Pictures    []Picture `json:"pictures"`
 	Attachments []string  `json:"attachments"`
+	// names of attachments that iCloud has not brought to this Mac
+	AttachmentsMissing []string `json:"attachments_missing"`
 }
 
 // Picture is a picture of a post of X. File is the small copy the Mac app keeps, "" when there is none.
@@ -54,6 +57,7 @@ type Picture struct {
 // One ID that can not be read fails the whole, so nobody works with a part and takes it for all.
 func Load(root, picturesDir string, ids []string) ([]Item, error) {
 	want := map[string][]string{}
+	away := map[string]bool{} // on iCloud only
 	for _, id := range ids {
 		if !ulid.Valid(id) {
 			return nil, errors.New("id は 26 字の ULID(小文字)")
@@ -66,6 +70,10 @@ func Load(root, picturesDir string, ids []string) ([]Item, error) {
 			return err
 		}
 		name := de.Name()
+		if real, ok := placeholder(name); ok && len(real) >= 26 && strings.HasSuffix(real, ".md") {
+			away[real[:26]] = true
+			return nil
+		}
 		if !de.Type().IsRegular() || !strings.HasSuffix(name, ".md") || len(name) < 26 {
 			return nil
 		}
@@ -81,6 +89,9 @@ func Load(root, picturesDir string, ids []string) ([]Item, error) {
 	for _, id := range ids {
 		switch files := want[id]; len(files) {
 		case 0:
+			if away[id] {
+				return nil, fmt.Errorf("%s の資料は、まだ iCloud から落ちていない。Finder で開いて落としてから、やり直す", id)
+			}
 			return nil, fmt.Errorf("%s の資料が見つからない", id)
 		case 1:
 			it, err := read(files[0], id, picturesDir)
@@ -126,16 +137,46 @@ func read(path, id, picturesDir string) (Item, error) {
 			it.Pictures = append(it.Pictures, picture(picturesDir, id, u))
 		}
 	}
-	files, err := os.ReadDir(strings.TrimSuffix(path, ".md"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return Item{}, err
+	it.Attachments, it.AttachmentsMissing, err = attachments(strings.TrimSuffix(path, ".md"))
+	return it, err
+}
+
+// attachments lists the folder next to the item. A link is not followed: it could lead out of items/.
+func attachments(dir string) (here, missing []string, err error) {
+	here, missing = []string{}, []string{}
+	if fi, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) || (err == nil && !fi.IsDir()) {
+		return here, missing, nil
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil, err
 	}
 	for _, f := range files {
-		if f.Type().IsRegular() && !strings.HasPrefix(f.Name(), ".") {
-			it.Attachments = append(it.Attachments, filepath.Join(strings.TrimSuffix(path, ".md"), f.Name()))
+		if real, ok := placeholder(f.Name()); ok {
+			missing = append(missing, real)
+		} else if f.Type().IsRegular() && !strings.HasPrefix(f.Name(), ".") {
+			here = append(here, filepath.Join(dir, f.Name()))
 		}
 	}
-	return it, nil
+	return here, missing, nil
+}
+
+// placeholder gives the real name of ".<name>.icloud", what iCloud leaves for a file that is not on this Mac.
+func placeholder(name string) (string, bool) {
+	s, ok := strings.CutPrefix(name, ".")
+	if !ok {
+		return "", false
+	}
+	return strings.CutSuffix(s, ".icloud")
+}
+
+// shownPath is a path that can be opened as it is printed. One with characters that can not be seen, or
+// that line would change, is written as a quoted string with escapes.
+func shownPath(p string) string {
+	if line(p) == p {
+		return p
+	}
+	return strconv.Quote(p)
 }
 
 var pictureName = regexp.MustCompile(`^([0-9a-f]{20})-(\d{1,6})x(\d{1,6})\.jpg$`)
@@ -192,7 +233,7 @@ func Text(w io.Writer, items []Item) error {
 				b.WriteString("> " + f[0] + ": " + f[1] + "\n")
 			}
 		}
-		b.WriteString("> ファイル: " + line(it.Path) + "\n")
+		b.WriteString("> ファイル: " + shownPath(it.Path) + "\n")
 		if it.Unavailable {
 			b.WriteString("この投稿は、X でもう読めない。\n")
 		}
@@ -217,7 +258,13 @@ func Text(w io.Writer, items []Item) error {
 		if len(it.Attachments) > 0 {
 			b.WriteString("添付:\n")
 			for _, p := range slices.Sorted(slices.Values(it.Attachments)) {
-				b.WriteString("> " + line(p) + "\n")
+				b.WriteString("> " + shownPath(p) + "\n")
+			}
+		}
+		if len(it.AttachmentsMissing) > 0 {
+			b.WriteString("まだ iCloud から落ちていない添付:\n")
+			for _, n := range it.AttachmentsMissing {
+				b.WriteString("> " + line(n) + "\n")
 			}
 		}
 	}

@@ -64,6 +64,42 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+// 添付のフォルダがリンクなら、たどらない(items/ の外の名前を出さない)
+func TestLinkedAttachmentsAreNotFollowed(t *testing.T) {
+	root, pictures := library(t)
+	put(t, filepath.Join(root, "vault", "v", "key.json"), "{}")
+	if err := os.Symlink(filepath.Join(root, "vault", "v"), filepath.Join(root, "items/clip/2026/12", post+"-見本")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(root, pictures, []string{post})
+	if err != nil || len(got[0].Attachments) != 0 {
+		t.Errorf("%v %+v", err, got)
+	}
+}
+
+// iCloud から落ちていないものを、無いことにしない
+func TestNotDownloaded(t *testing.T) {
+	root, pictures := library(t)
+	put(t, filepath.Join(root, "items/clip/2026/12", "."+gone+"-見本.md.icloud"), "x")
+	if _, err := Load(root, pictures, []string{gone}); err == nil || !strings.Contains(err.Error(), "iCloud") {
+		t.Errorf("%v", err)
+	}
+	put(t, filepath.Join(root, "items/note/2026/12", note+"-メモ", ".b.png.icloud"), "x")
+	got, err := Load(root, pictures, []string{note})
+	if err != nil || len(got[0].Attachments) != 1 || !reflect.DeepEqual(got[0].AttachmentsMissing, []string{"b.png"}) {
+		t.Errorf("%v %+v", err, got)
+	}
+}
+
+// 出した場所は、そのまま開ける(見えない字は、書き換えずに \u で出す)
+func TestShownPath(t *testing.T) {
+	for in, want := range map[string]string{"/a/図 1.png": "/a/図 1.png", "/a/図\u30001.png": `"/a/図\u30001.png"`, "/a/x\u202e.png": `"/a/x\u202e.png"`} {
+		if got := shownPath(in); got != want {
+			t.Errorf("%q: %s", in, got)
+		}
+	}
+}
+
 // 本文が何を書いていても、terrier の言葉には見えない
 func TestTextKeepsOutsideWordsQuoted(t *testing.T) {
 	root, pictures := library(t)

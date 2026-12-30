@@ -71,11 +71,11 @@ terrier show <ID>              # 題・URL・メモと本文・手元の画像�
 terrier show <ID> <ID> --json  # ほかの道具から使うとき
 ```
 
-ID を渡された人やエージェントが、置き場のファイルを読むためのもの。読むだけで、通信も書き込みもしない。見るのは `items/` だけなので、保管庫のものは「見つからない」になる。1 件でも読めなければ、何も出さずに 0 でない値で終わる。
+ID を渡された人やエージェントが、置き場のファイルを読むためのもの。資料は変えず、X にもウェブにも聞きに行かない(iCloud が手元から下ろした資料は、読むと iCloud から戻る。ログの扱いはほかのコマンドと同じで、題や本文は書かない)。見るのは `items/` だけなので、保管庫のものは「見つからない」になる。1 件でも読めなければ、何も出さずに 0 でない値で終わる。
 
 - 外の人が書いた文を指示と取り違えないよう、ファイルから来た行はすべて `> ` で始める。制御文字と、文字の向きを変える字は除く。題は 1 行にする。
 - X の投稿の画像は、Mac アプリが手元に持つ縮めた写しの場所を出す。アプリでまだ見ていない投稿の画像は「手元に無い」と出る。
-- `--json` は `{"v":1,"notice":…,"items":[…]}`。項目は `id`・`type`・`title`・`url`・`created`・`published`・`tags`・`unavailable`・`path`・`body`・`pictures`(`url`・`file`・`width`・`height`。写しが無ければ `file` は空)・`attachments`。
+- `--json` は `{"v":1,"notice":…,"items":[…]}`。項目は `id`・`type`・`title`・`url`・`created`・`published`・`tags`・`unavailable`・`path`・`body`・`pictures`(`url`・`file`・`width`・`height`。写しが無ければ `file` は空)・`attachments`・`attachments_missing`(まだ iCloud から落ちていない添付の名前)。
 
 ## 受付箱と ingest(段 2)
 

@@ -33,7 +33,7 @@ const usage = `terrier — 資料の置き場の CLI
   terrier index build [--root DIR] [--full]     索引(library.sqlite・fulltext.sqlite・manifest.json)を作る
   terrier ingest [--root DIR]                   受付箱を資料にし、本文を取り、索引を出す
   terrier capture ID [--root DIR]               1 件の本文を取り直す
-  terrier show ID... [--root DIR] [--json]      資料を ID で読む(題・URL・本文・手元の画像の場所。通信はしない)
+  terrier show ID... [--root DIR] [--json]      資料を ID で読む(題・URL・本文・手元の画像の場所。X には聞かない)
   terrier summarize [ID] [--root DIR] [--limit N] [--dry-run]   X の投稿の要約の下書きを claude で作る(1 回 10 件まで。--limit で変えられる)
   terrier x login [--port N]                    X にログインする(TERRIER_X_CLIENT_ID に X のアプリの Client ID を入れて流す)
   terrier x sync [--dry-run] [--backfill-only]  X のブックマークを資料にする(予算の範囲で)
