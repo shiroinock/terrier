@@ -50,9 +50,8 @@ final class LibraryModel {
     private let defaults: UserDefaults
 
     /// - Parameter configFile: CLI と同じ設定ファイル。試験では nil か一時のパスを渡す(実の設定を読まない)。
-    init(cacheDir: URL? = nil, defaults: UserDefaults = .standard, env: [String: String] = ProcessInfo.processInfo.environment,
-         configFile: URL? = RootResolver.defaultConfigFile(env: ProcessInfo.processInfo.environment,
-                                                           home: FileManager.default.homeDirectoryForCurrentUser),
+    init(cacheDir: URL? = nil, defaults: UserDefaults = Entry.userDefaults, env: [String: String] = Entry.userEnvironment,
+         configFile: URL? = Entry.userConfigFile,
          pictures: PictureStore? = nil, vault: VaultModel? = nil) {
         self.vault = vault ?? VaultModel()
         self.defaults = defaults
