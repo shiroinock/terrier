@@ -19,6 +19,7 @@ struct WallView: View {
         .background(Lievre.bg)
         .overlay { if wall.isEmpty { empty } }
         .safeAreaInset(edge: .top, spacing: 0) { notices }
+        .overlay(alignment: .bottom) { if !wall.picked.isEmpty, wall.opened == nil { PickBar(wall: wall) } }
         .overlay { if let cell = wall.opened { PostPanel(model: model, wall: wall, cell: cell) } }
         .navigationTitle(model.title(for: model.filter))
         .navigationSubtitle("\(wall.ids.count) 件")
@@ -106,7 +107,9 @@ struct WallCard: View {
     let textWidth: CGFloat
 
     var body: some View {
-        Button { wall.open(cell.id) } label: {
+        let isPicked = wall.picked.contains(cell.id)
+        // ⌘ を押しながらなら、開かずに選ぶ
+        Button { if NSEvent.modifierFlags.contains(.command) { wall.togglePick(cell.id) } else { wall.open(cell.id) } } label: {
             VStack(alignment: .leading, spacing: 0) {
                 if !cell.images.isEmpty {
                     Mosaic(wall: wall, cell: cell).frame(maxWidth: .infinity).frame(height: pictureHeight).clipped()
@@ -116,11 +119,19 @@ struct WallCard: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(Lievre.surfaceRaised)
             .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Lievre.border))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(isPicked ? Lievre.accent : Lievre.border, lineWidth: isPicked ? 3 : 1))
+            .overlay(alignment: .topTrailing) {
+                if isPicked {
+                    Image(systemName: "checkmark.circle.fill").font(.title2).symbolRenderingMode(.palette)
+                        .foregroundStyle(Lievre.surfaceRaised, Lievre.accent).padding(8)
+                }
+            }
             .contentShape(RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
+        .contextMenu { CardMenu(wall: wall, cell: cell) }
         .accessibilityLabel("\(cell.author)、\(cell.text)")
+        .accessibilityAddTraits(isPicked ? .isSelected : [])
     }
 }
 

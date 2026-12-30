@@ -80,10 +80,9 @@ struct PostPanel: View {
             }
             if let p = wall.problem { Text(p).font(.caption).foregroundStyle(Lievre.danger).lineLimit(4) }
             HStack {
-                if let u = cell.item.url.flatMap(URL.init(string:)), ["http", "https"].contains(u.scheme?.lowercased()) {
-                    Link(cell.handle == nil ? "元のページを開く" : "X で開く", destination: u).buttonStyle(.bordered)
-                }
+                if let u = cell.page { Link(cell.pageLabel, destination: u).buttonStyle(.bordered) }
                 Spacer()
+                Button { wall.handOver([cell.id]) } label: { Label("garenne に渡す", systemImage: "arrow.up.forward.app") }
                 Button("閉じる") { wall.close() }.keyboardShortcut(.cancelAction)
             }
         }

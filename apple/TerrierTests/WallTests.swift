@@ -384,6 +384,10 @@ final class WallTests: XCTestCase {
         f.model.wall.open(F.id(4))
         try await snap.renderLoaded(window(), size: size, name: "mac-wall-open-text-light.png")
         f.model.wall.close()
+        for i in [0, 3, 7] { f.model.wall.togglePick(F.id(i)) }
+        try await snap.renderLoaded(window(), size: size, name: "mac-wall-pick-light.png")
+        try await snap.renderLoaded(window(), size: size, name: "mac-wall-pick-dark.png", dark: true)
+        f.model.wall.clearPicks()
         XCTAssertEqual(NoNetwork.asked, 0, "手元に写しがあれば、通信しない")
         f.model.go(to: .collection(F.ui))
         try await f.settle()

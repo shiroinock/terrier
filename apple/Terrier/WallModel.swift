@@ -17,6 +17,9 @@ struct WallCell: Identifiable, Hashable {
     let handle: String?
 
     var id: String { item.id }
+    /// 元のページ
+    var page: URL? { item.url.flatMap(URL.init(string:)).flatMap { ["http", "https"].contains($0.scheme?.lowercased()) ? $0 : nil } }
+    var pageLabel: String { handle == nil ? "元のページを開く" : "X で開く" }
     /// 索引の文は 600 字、引用は 300 字(どちらも Unicode の符号の数)で切り、終わりの空白を落として「…」を付けてある。
     /// 全部は、開いたときにファイルから読む
     let isCut: Bool
@@ -101,7 +104,11 @@ final class WallModel {
     /// 開いている資料。並びから外れても(貼って「まだ貼っていない」から消えても)、閉じるまでは出しておく
     private(set) var opened: WallCell?
     private(set) var creating = false
-    var onlyUnpasted = false { didSet { if oldValue != onlyUnpasted { opened = nil; reload(keepPlace: false) } } }
+    /// garenne に渡すために選んだ資料(選んだ順)
+    private(set) var picked: [String] = []
+    /// 試験では、本物の garenne を開かないように替える
+    @ObservationIgnored var openGarenne: @MainActor (URL) async -> String? = HandOver.open
+    var onlyUnpasted = false { didSet { if oldValue != onlyUnpasted { opened = nil; picked = []; reload(keepPlace: false) } } }
     /// つまみで決める、カードの幅の目安。実際の幅は、列が端から端までちょうど埋まるように決める
     var targetWidth: Double {
         didSet {
@@ -172,7 +179,7 @@ final class WallModel {
     /// 索引を読み直した(置き場を選び直したときは nil で呼んでから)。
     func update(index: LibraryIndex?, root: URL?) {
         if root != self.root {
-            members = [:]; pending = [:]; pendingBooks = []; textHeights = [:]; aspects = [:]; opened = nil; problem = nil
+            members = [:]; pending = [:]; pendingBooks = []; textHeights = [:]; aspects = [:]; opened = nil; picked = []; problem = nil
         }
         self.index = index
         self.root = root
@@ -216,7 +223,7 @@ final class WallModel {
         let same = filter == self.filter && search == self.search && generation > 0
         self.filter = filter
         self.search = search
-        if !same { opened = nil }
+        if !same { opened = nil; picked = [] }
         reload(keepPlace: same)
     }
 
@@ -230,6 +237,24 @@ final class WallModel {
         // 開いているあいだに入れ先を変えたら、並びに合わせる(開いている途中で、下の壁を動かさない)
         if changedSinceOpen, onlyUnpasted || filter != .xPosts { reload(keepPlace: true) }
         changedSinceOpen = false
+    }
+
+    // MARK: garenne に渡す
+
+    func togglePick(_ id: String) {
+        if let i = picked.firstIndex(of: id) { picked.remove(at: i) } else if picked.count < HandOver.limit { picked.append(id) }
+    }
+
+    func clearPicks() { picked = [] }
+
+    /// 渡せたら、渡したものの選択を外す。渡せなければ、選んだまま、わけを出す
+    @discardableResult
+    func handOver(_ ids: [String]) -> Task<Void, Never>? {
+        guard let url = HandOver.url(ids) else { problem = "この資料は、garenne に渡せない(ID の形が違う)。"; return nil }
+        problem = nil
+        return Task {
+            if let why = await openGarenne(url) { problem = why } else { picked.removeAll(where: ids.contains) }
+        }
     }
 
     /// - Parameter keepPlace: 見ている場所を動かさず、読んであるところまで読み直す
@@ -255,6 +280,8 @@ final class WallModel {
                 list.removeAll { pasted.contains($0) }
             }
             ids = list
+            // 並びから消えたものを、見えないまま渡さない
+            if !picked.isEmpty { let known = Set(list); picked.removeAll { !known.contains($0) } }
         } catch {
             ids = []
             problem = "索引を読めなかった: \(error)"
