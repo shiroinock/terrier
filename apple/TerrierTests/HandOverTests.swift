@@ -48,6 +48,57 @@ final class HandOverTests: XCTestCase {
         XCTAssertNil(w.problem, "渡せたら、前のわけは消す")
     }
 
+    /// garenne の下の CLI は置き場を読めないので、渡した資料だけを手元に写す
+    func testOnlyTheHandedItemsAreCopied() async throws {
+        let f = try F(self)
+        try await f.openWall()
+        let w = f.model.wall
+        var seen: [String] = []
+        w.openGarenne = { _ in seen = w.handed.ids(); return nil }
+        await w.handOver([F.id(3)])?.value
+        XCTAssertNil(w.problem)
+        XCTAssertEqual(seen, [F.id(3)], "garenne を開く前に、写し終えている")
+        let folder = f.tmp.appendingPathComponent("state/terrier/handed/" + F.id(3))
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("item.md")), try Data(contentsOf: f.root.appendingPathComponent(f.path(3))))
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        XCTAssertEqual(names.filter { $0.hasSuffix(".jpg") }.count, 3, "投稿の画像も写す")
+        XCTAssertEqual(names.count, 5)
+        // 資料が消えたら、写しも消す
+        try FileManager.default.removeItem(at: f.root.appendingPathComponent(f.path(3)))
+        try f.publish(Array(F.sample().prefix(3)), pasted: [:])
+        await f.model.reloadIndex()
+        for _ in 0..<200 where !w.handed.ids().isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(w.handed.ids(), [])
+    }
+
+    /// 画像が届かなくても、長くは待たずに、文だけで渡す
+    func testAPictureThatDoesNotComeDoesNotHoldTheHandOver() async throws {
+        let f = try F(self, pictures: false)
+        try await f.openWall()
+        let w = f.model.wall
+        w.pictureWait = .zero
+        w.openGarenne = { _ in nil }
+        await w.handOver([F.id(3)])?.value
+        XCTAssertNil(w.problem)
+        XCTAssertEqual(w.handed.ids(), [F.id(3)])
+    }
+
+    func testWhatCannotBeCopiedIsNotHanded() async throws {
+        let f = try F(self)
+        try await f.openWall()
+        let w = f.model.wall   // openGarenne は、呼ばれたら試験を落とす
+        try FileManager.default.removeItem(at: f.root.appendingPathComponent(f.path(4)))
+        w.togglePick(F.id(1)); w.togglePick(F.id(4))
+        await w.handOver(w.picked)?.value
+        XCTAssertTrue(try XCTUnwrap(w.problem).hasPrefix("garenne に渡さなかった。"))
+        XCTAssertEqual(w.picked, [F.id(1), F.id(4)])
+        XCTAssertEqual(w.handed.ids(), [], "一部だけを残さない")
+        // garenne を開けなかったら、その回に写したものは残さない
+        w.openGarenne = { _ in "garenne が無い" }
+        await w.handOver([F.id(1)])?.value
+        XCTAssertEqual(w.handed.ids(), [])
+    }
+
     func testPressingTwiceHandsOverOnce() async throws {
         let f = try F(self)
         try await f.openWall()

@@ -19,6 +19,11 @@ enum Entry {
     static var userConfigFile: URL? {
         isTestHost ? nil : RootResolver.defaultConfigFile(env: ProcessInfo.processInfo.environment, home: FileManager.default.homeDirectoryForCurrentUser)
     }
+    /// 渡した資料の写しなど、置き場の外に持つ状態の場所(CLI と同じ)
+    static var userStateDir: URL {
+        isTestHost ? FileManager.default.temporaryDirectory.appendingPathComponent("terrier-test-host-state-\(ProcessInfo.processInfo.processIdentifier)")
+            : TelemetryConfig.stateDir(env: ProcessInfo.processInfo.environment, home: FileManager.default.homeDirectoryForCurrentUser)
+    }
     static var userDefaults: UserDefaults { isTestHost ? UserDefaults(suiteName: "terrier-test-host-\(UUID().uuidString)")! : .standard }
 
     @MainActor

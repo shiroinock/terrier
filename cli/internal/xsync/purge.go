@@ -30,7 +30,7 @@ type PurgeItem struct {
 	Copy           bool // a copy in conflicts/ (the other version of an item that could not be merged)
 	Effects        xgone.Effects
 	Changed        bool
-	Pictures       bool // copies of its pictures on this Mac were deleted
+	Pictures       bool // copies on this Mac (of its pictures, or of the item when it was handed over) were deleted
 	Err            error
 }
 
@@ -144,7 +144,7 @@ func Purge(ctx context.Context, po PurgeOptions) (*PurgeResult, error) {
 		}
 		if !o.DryRun {
 			// every time, also for an item that was cleared before: the copies may have come back
-			if pi.Pictures, pi.Err = dropPictures(o.PicturesDir, it.ID); pi.Err == nil {
+			if pi.Pictures, pi.Err = o.dropCopies(it.ID); pi.Err == nil {
 				rr, werr := xgone.ApplyFile(it.Path, it.PostID, mode, now)
 				pi.Changed, pi.Err = rr.Changed, werr
 			}
@@ -172,7 +172,7 @@ func Purge(ctx context.Context, po PurgeOptions) (*PurgeResult, error) {
 		if pi.Err != nil {
 			continue
 		}
-		had, perr := dropPictures(o.PicturesDir, pi.ItemID)
+		had, perr := o.dropCopies(pi.ItemID)
 		pi.Pictures = pi.Pictures || had
 		if perr != nil {
 			pi.Err, res.Done = perr, false
@@ -234,7 +234,7 @@ func clearAll(o Options) (cleared []string, err error) {
 	// what is left of items that are deleted. The folder itself stays: it may hold pictures of another library
 	if seen, xerr := xseen.Load(o.Root); xerr == nil {
 		for _, e := range seen.Entries() {
-			if _, perr := dropPictures(o.PicturesDir, e.ItemID); perr != nil {
+			if _, perr := o.dropCopies(e.ItemID); perr != nil {
 				return cleared, perr
 			}
 		}

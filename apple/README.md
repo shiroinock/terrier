@@ -6,7 +6,7 @@
   ![X のブックマークの壁(投稿と画像は作り物)](docs/wall-light.png)
 
   保管庫(`Vault*.swift`)は、nou の Vault の暗号文を置き場に置いたまま、この画面の中だけで開く。初めは Recovery Key、次からは Touch ID(Secure Enclave の鍵で包んで、この Mac の中に置く)。ほかの画面へ移る・画面のロック・スリープ・10 分触らない、のどれかで閉じ、鍵と中身を捨てる。開いた中身は、置き場・索引・ログ・一時ファイルに書かない。足す・直す・消すは、1 回ごとに暗号化したファイルを 1 つ足す(前の版は「前の版と消したものを捨てる」まで残る)。書きかけは、閉じるときに保管庫の鍵で暗号化して、この Mac の控えに置く。「保管庫の外に出す」を選んだ資料だけは、暗号を外して普通の資料(`items/`)になる。
-  壁の資料は garenne に渡せる(`HandOver.swift`)。開いた面かカードの右クリックの「garenne に渡す」、または ⌘ を押しながらカードを押して選び(10 件まで)、下の帯から渡す。渡すのは `garenne://quote?terrier=<ID>` のリンクだけで、題や本文は載せない。garenne が `terrier show` で読んで、入力欄に引用として入れる(送るのは人)。保管庫の資料は渡せない。
+  壁の資料は garenne に渡せる(`HandOver.swift`)。開いた面かカードの右クリックの「garenne に渡す」、または ⌘ を押しながらカードを押して選び(10 件まで)、下の帯から渡す。渡すのは `garenne://quote?terrier=<ID>` のリンクだけで、題や本文は載せない。リンクを開く前に、その資料の文と縮めた画像を `$XDG_STATE_HOME/terrier/handed/<ID>/` に写し(`TerrierKit` の `HandedStore`。7 日で消える。写せなければ渡さない)、garenne が `terrier show` でその写しを読んで、入力欄に引用として入れる(送るのは人)。保管庫の資料は渡せない。
 - `TerrierTests/`: アプリの試験(画面の書き出しを含む)。
 - `Shortcuts/`: iPhone・Mac のショートカット。
 - `project.yml`: xcodegen の定義。`Terrier.xcodeproj` はコミットしない。

@@ -14,6 +14,7 @@ import (
 
 	"github.com/shiroinock/terrier/cli/internal/check"
 	"github.com/shiroinock/terrier/cli/internal/config"
+	"github.com/shiroinock/terrier/cli/internal/handed"
 	"github.com/shiroinock/terrier/cli/internal/inbox"
 	"github.com/shiroinock/terrier/cli/internal/index"
 	"github.com/shiroinock/terrier/cli/internal/ingest"
@@ -33,7 +34,7 @@ const usage = `terrier — 資料の置き場の CLI
   terrier index build [--root DIR] [--full]     索引(library.sqlite・fulltext.sqlite・manifest.json)を作る
   terrier ingest [--root DIR]                   受付箱を資料にし、本文を取り、索引を出す
   terrier capture ID [--root DIR]               1 件の本文を取り直す
-  terrier show ID... [--root DIR] [--json]      資料を ID で読む(題・URL・本文・手元の画像の場所。X には聞かない)
+  terrier show ID... [--root DIR] [--json]      資料を ID で読む(題・URL・本文・手元の画像の場所。garenne に渡した写しがあれば、それを読む。X には聞かない)
   terrier summarize [ID] [--root DIR] [--limit N] [--dry-run]   X の投稿の要約の下書きを claude で作る(1 回 10 件まで。--limit で変えられる)
   terrier x login [--port N]                    X にログインする(TERRIER_X_CLIENT_ID に X のアプリの Client ID を入れて流す)
   terrier x sync [--dry-run] [--backfill-only]  X のブックマークを資料にする(予算の範囲で)
@@ -383,13 +384,38 @@ func runShow(args []string) error {
 	if err != nil {
 		return err
 	}
-	r, err := config.Root(*root)
-	if err != nil {
-		return err
+	// a copy that was handed over comes first: the library may be closed to this program. --root asks for the library
+	var copies map[string]show.Item
+	if *root == "" {
+		dir, now := handed.Dir(config.StateDir()), time.Now()
+		if herr := handed.Expire(dir, now); herr != nil {
+			fmt.Fprintln(os.Stderr, "警告: 古い写しを消せない:", herr)
+		}
+		copies = show.LoadHanded(dir, ids, now)
 	}
-	items, err := show.Load(r, config.PicturesDir(), ids)
-	if err != nil {
-		return err
+	var rest []string
+	for _, id := range ids {
+		if _, ok := copies[id]; !ok {
+			rest = append(rest, id)
+		}
+	}
+	var read []show.Item
+	if len(rest) > 0 {
+		r, err := config.Root(*root)
+		if err != nil {
+			return err
+		}
+		if read, err = show.Load(r, config.PicturesDir(), rest); err != nil {
+			return err
+		}
+	}
+	items := make([]show.Item, 0, len(ids))
+	for _, id := range ids {
+		if it, ok := copies[id]; ok {
+			items = append(items, it)
+		} else {
+			items, read = append(items, read[0]), read[1:]
+		}
 	}
 	if *asJSON {
 		enc := json.NewEncoder(os.Stdout)

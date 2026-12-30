@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/shiroinock/terrier/cli/internal/handed"
 )
 
 // picture puts a made-up copy of a picture where the Mac app would keep it.
@@ -111,15 +113,45 @@ func TestAPictureThatCannotBeDeletedLeavesTheItemForTheNextRun(t *testing.T) {
 	}
 }
 
-func TestDropPicturesStaysInItsFolder(t *testing.T) {
+func TestDropFolderStaysInItsFolder(t *testing.T) {
 	dir := t.TempDir()
 	p := picture(t, dir, "keep")
 	for _, id := range []string{"", ".", "..", "../keep", "keep"} {
-		if _, err := dropPictures(filepath.Join(dir, "images"), id); err != nil || !there(p) {
+		if _, err := dropFolder(filepath.Join(dir, "images"), id); err != nil || !there(p) {
 			t.Errorf("%q: %v", id, err)
 		}
 	}
-	if _, err := dropPictures(dir, ""); err != nil || !there(p) {
+	if _, err := dropFolder(dir, ""); err != nil || !there(p) {
 		t.Error("空の id でフォルダごと消した")
+	}
+}
+
+// garenne に渡した写しも、投稿の中身と一緒に消す
+func TestTheHandedCopiesGoToo(t *testing.T) {
+	f := rescanFixture(t, 4)
+	dir := handed.Dir(f.state)
+	hand := func(i int) string {
+		p := filepath.Join(dir, f.itemOf(i).ID, "item.md")
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(f.read(i)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	gone, purged, kept := hand(1), hand(2), hand(3)
+	f.dropFromBookmarks(1)
+	f.x.gone[postID(1)] = "Not Found Error"
+	f.rescan(nil)
+	if there(gone) || !there(purged) || !there(kept) {
+		t.Errorf("rescan: 消えた投稿 %v・ほか %v %v\n%s", there(gone), there(purged), there(kept), f.out.String())
+	}
+	res, err := f.purge(func(po *PurgeOptions) { po.PostID = postID(2) })
+	if err != nil || !res.Done || !res.Items[0].Pictures || there(purged) || !there(kept) {
+		t.Errorf("purge: %+v %v", res, err)
+	}
+	if res, err = f.purge(func(po *PurgeOptions) { po.All = true }); err != nil || !res.Done || there(kept) {
+		t.Errorf("purge --all: %+v %v", res, err)
 	}
 }

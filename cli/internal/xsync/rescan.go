@@ -678,7 +678,7 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 		switch a.kind {
 		case "gone":
 			var rr xgone.Result
-			if _, werr = dropPictures(o.PicturesDir, a.it.ID); werr == nil {
+			if _, werr = o.dropCopies(a.it.ID); werr == nil {
 				rr, werr = xgone.ApplyFile(a.it.Path, a.it.PostID, xgone.Unavailable, now, "active", "removed", xgone.StateUnreadable)
 			}
 			changed = rr.Changed
@@ -718,7 +718,7 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 	}
 	for _, c := range goneCopies {
 		var rr xgone.Result
-		_, werr := dropPictures(o.PicturesDir, c.ID)
+		_, werr := o.dropCopies(c.ID)
 		if werr == nil {
 			rr, werr = xgone.ApplyFile(c.Path, c.PostID, xgone.Unavailable, now)
 		}
@@ -748,7 +748,7 @@ func (r *rescanner) finish(ctx context.Context, now time.Time) error {
 		if !ok {
 			continue
 		}
-		if _, perr := dropPictures(o.PicturesDir, id); perr != nil {
+		if _, perr := o.dropCopies(id); perr != nil {
 			o.logf("資料 %s: %v(次の見回りでやり直す)", id, perr)
 		}
 	}

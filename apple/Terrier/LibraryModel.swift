@@ -52,12 +52,13 @@ final class LibraryModel {
     /// - Parameter configFile: CLI と同じ設定ファイル。試験では nil か一時のパスを渡す(実の設定を読まない)。
     init(cacheDir: URL? = nil, defaults: UserDefaults = Entry.userDefaults, env: [String: String] = Entry.userEnvironment,
          configFile: URL? = Entry.userConfigFile,
-         pictures: PictureStore? = nil, vault: VaultModel? = nil) {
+         pictures: PictureStore? = nil, vault: VaultModel? = nil, stateDir: URL = Entry.userStateDir) {
         self.vault = vault ?? VaultModel()
         self.defaults = defaults
         self.cacheDir = cacheDir ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("dev.shiroinock.terrier")
-        wall = WallModel(pictures: pictures ?? PictureStore(dir: self.cacheDir.appendingPathComponent("images")), defaults: defaults)
+        wall = WallModel(pictures: pictures ?? PictureStore(dir: self.cacheDir.appendingPathComponent("images")),
+                         handed: HandedStore(stateDir: stateDir), defaults: defaults)
         root = RootResolver.resolve(env: env, configFile: configFile, saved: defaults.string(forKey: "root"))
         wall.resolvePath = { [weak self] in self?.status.redirects[$0] ?? $0 }
         status.refresh = { [weak self] in await self?.refreshStatus() }
@@ -249,6 +250,7 @@ final class LibraryModel {
 
     private func tick() async -> Bool {
         await reloadIndex()
+        wall.sweepHanded()
         // 受付箱の件数や `conflicts/` は索引と別に変わるので、画面を開いている間は見回りのたびに読み直す
         if screen == .conflicts || screen == .ingest { await refreshStatus() }
         return true
