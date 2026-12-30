@@ -55,7 +55,7 @@ final class HandedStoreTests: XCTestCase {
             XCTAssertEqual(try fm.contentsOfDirectory(atPath: store.dir.path), [], "一部だけを残さない: \(path)")
         }
         XCTAssertThrowsError(try store.put(root: root, [source("../x", "items/\(a)-a.md")]))
-        XCTAssertThrowsError(try store.put(root: root, [source(a, nil, [root.appendingPathComponent("images/none.jpg")])]), "画像を写せない")
+        XCTAssertEqual(try store.put(root: root, [source(a, nil, [root.appendingPathComponent("images/none.jpg")])]), [a], "消えた画像は除いて渡す")
     }
 
     func testCopiesGoAfterAWeek() throws {
@@ -67,23 +67,40 @@ final class HandedStoreTests: XCTestCase {
     }
 
     func testCopiesFollowTheLibrary() throws {
+        func sweep(_ paths: [String: String]? = nil, root r: URL? = nil) { store.sweep(root: r ?? root, ids: store.ids(), paths: paths ?? all) }
         try store.put(root: root, [source(a), source(b)])
-        store.sweep(root: root, paths: all)
-        XCTAssertEqual(store.ids(), [a, b])
-        store.sweep(root: tmp.appendingPathComponent("別の置き場"), paths: [:])
+        sweep()
+        sweep([:], root: tmp.appendingPathComponent("別の置き場"))
         XCTAssertEqual(store.ids(), [a, b], "別の置き場の索引では消さない")
         try write(a, x: "x:\n  state: active\nstatus: archived\n")
-        store.sweep(root: root, paths: all)
+        sweep()
         XCTAssertEqual(store.ids(), [a, b], "人が直しただけなら残す")
         try write(a, x: "x:\n  state: unavailable\n")   // rescan・purge
-        store.sweep(root: root, paths: all)
+        sweep()
         XCTAssertEqual(store.ids(), [b])
         try write(b, x: "")                                // purge --all
-        store.sweep(root: root, paths: all)
+        sweep()
         XCTAssertEqual(store.ids(), [])
-        try write(b)
+        // もともと投稿の中身が無い資料は、直しても消さない
         try store.put(root: root, [source(b)])
-        store.sweep(root: root, paths: [a: "items/\(a)-a.md"])
-        XCTAssertEqual(store.ids(), [], "索引から消えた資料の写し")
+        try write(b, x: "status: archived\n")
+        sweep()
+        XCTAssertEqual(store.ids(), [b])
+    }
+
+    func testOnlyAnItemWhoseFileIsGoneIsTakenForDeleted() throws {
+        try store.put(root: root, [source(a), source(b)])
+        let file = root.appendingPathComponent("items/\(b)-a.md"), away = root.appendingPathComponent("items/.\(b)-a.md.icloud")
+        try fm.moveItem(at: file, to: away)
+        store.sweep(root: root, ids: [a, b], paths: [a: all[a]!])
+        XCTAssertEqual(store.ids(), [a, b], "iCloud から落ちていないだけ")
+        try fm.removeItem(at: away)
+        store.sweep(root: root, ids: [a], paths: [a: all[a]!])
+        XCTAssertEqual(store.ids(), [a, b], "調べていない写しには触らない")
+        store.sweep(root: root, ids: [a, b], paths: [a: all[a]!])
+        XCTAssertEqual(store.ids(), [a])
+        try fm.moveItem(at: root.appendingPathComponent("items"), to: root.appendingPathComponent("x"))
+        store.sweep(root: root, ids: [a], paths: [:])
+        XCTAssertEqual(store.ids(), [a], "置き場が見えないだけのとき、消えたことにしない")
     }
 }

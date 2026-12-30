@@ -250,7 +250,7 @@ final class LibraryModel {
 
     private func tick() async -> Bool {
         await reloadIndex()
-        wall.expireHanded()
+        wall.sweepHanded()
         // 受付箱の件数や `conflicts/` は索引と別に変わるので、画面を開いている間は見回りのたびに読み直す
         if screen == .conflicts || screen == .ingest { await refreshStatus() }
         return true

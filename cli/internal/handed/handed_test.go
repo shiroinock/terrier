@@ -14,6 +14,7 @@ const (
 	wiped = "01jfa2n4w8k3m5q7r9s1000004"
 	away  = "01jfa2n4w8k3m5q7r9s1000005"
 	out   = "01jfa2n4w8k3m5q7r9s1000006"
+	plain = "01jfa2n4w8k3m5q7r9s1000007"
 )
 
 var now = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
@@ -80,6 +81,10 @@ func TestSweepFollowsTheLibrary(t *testing.T) {
 		hand(t, dir, root, id, now)
 	}
 	hand(t, dir, elsewhere, other, now)
+	// 投稿の中身を取っていない資料(x の欄が無い)。人が直しただけでは消さない
+	hand(t, dir, root, plain, now)
+	put(t, filepath.Join(dir, plain, "item.md"), post(plain, ""), now)
+	put(t, filepath.Join(root, "items/clip/2026/12", plain+"-見本.md"), post(plain, "status: archived\n"), now)
 	items := filepath.Join(root, "items/clip/2026/12")
 	put(t, filepath.Join(items, kept+"-見本.md"), post(kept, "status: archived\n"+active), now) // 人が直しただけ
 	put(t, filepath.Join(items, wiped+"-見本.md"), post(wiped, ""), now)                        // purge --all
@@ -88,7 +93,7 @@ func TestSweepFollowsTheLibrary(t *testing.T) {
 	if err := Sweep(dir, root, now); err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[string]bool{kept: true, gone: false, other: true, wiped: false, away: true, out: false} {
+	for id, want := range map[string]bool{kept: true, gone: false, other: true, wiped: false, away: true, out: false, plain: true} {
 		if there(filepath.Join(dir, id)) != want {
 			t.Errorf("%s: 残る=%v のはず", id, want)
 		}
@@ -99,5 +104,23 @@ func TestSweepFollowsTheLibrary(t *testing.T) {
 	}
 	if err := Sweep(dir, root, now); err == nil || !there(filepath.Join(dir, kept)) {
 		t.Errorf("読めない置き場で消した: %v", err)
+	}
+}
+
+// 古いと見たあとに、アプリが新しい写しに替えていたら、消さない
+func TestACopyThatWasRenewedIsNotDeleted(t *testing.T) {
+	dir := t.TempDir()
+	hand(t, dir, "/x", kept, now)
+	if err := removeOld(dir, kept, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := Find(dir, kept, now); !ok {
+		t.Error("新しい写しを消した")
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Errorf("書きかけが残った: %v", left)
+	}
+	if err := removeOld(dir, gone, now); err != nil {
+		t.Errorf("もう無いとき: %v", err)
 	}
 }

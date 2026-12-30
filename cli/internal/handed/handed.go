@@ -13,17 +13,16 @@
 package handed
 
 import (
-	"bytes"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/shiroinock/terrier/cli/internal/doc"
 	"github.com/shiroinock/terrier/cli/internal/ulid"
-	"github.com/shiroinock/terrier/cli/internal/urlnorm"
 )
 
 // Life is how long a copy is kept.
@@ -91,13 +90,38 @@ func expire(dir string, now time.Time) (left []string, err error) {
 		default:
 			continue // not ours
 		}
-		if old {
+		if old && ulid.Valid(name) {
+			errs = append(errs, removeOld(dir, name, now))
+		} else if old {
 			errs = append(errs, os.RemoveAll(filepath.Join(dir, name)))
 		} else if ulid.Valid(name) {
 			left = append(left, name)
 		}
 	}
 	return left, errors.Join(errs...)
+}
+
+// removeOld deletes a copy that was seen to be too old. The app may put a new one in its place at any time, so
+// it is first moved aside and looked at again.
+func removeOld(dir, id string, now time.Time) error {
+	aside, err := os.MkdirTemp(dir, ".old-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(aside)
+	place, moved := filepath.Join(dir, id), filepath.Join(aside, id)
+	if err := os.Rename(place, moved); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if _, _, ok := Find(aside, id, now); ok {
+		if err := os.Rename(moved, place); err != nil && !errors.Is(err, fs.ErrExist) && !errors.Is(err, syscall.ENOTEMPTY) {
+			return err
+		}
+	}
+	return nil
 }
 
 // Sweep is Expire, and also deletes the copies of items that are not in the library root any more, or whose
@@ -154,25 +178,29 @@ func sameFolder(a, b string) bool {
 	return err == nil && os.SameFile(x, y)
 }
 
-// takenOut says whether the item is a post without its content now, and the copy is not the same file.
+// takenOut says whether the copy has the content of a post, and the item does not have it any more.
 func takenOut(copied string, files []string) bool {
-	was, err := os.ReadFile(copied)
-	if err != nil {
+	if !hasPost(copied) {
 		return false
 	}
 	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil || bytes.Equal(b, was) {
-			continue
-		}
-		d, err := doc.Parse(b)
-		if err != nil || !urlnorm.IsXPost(d.String("url")) {
-			continue
-		}
-		// `purge --all` takes the whole x block away
-		if d.Nested("x", "state") == "unavailable" || d.Get("x") == nil {
-			return true
+		if b, err := os.ReadFile(f); err == nil {
+			if d, err := doc.Parse(b); err == nil && !isPost(d) {
+				return true
+			}
 		}
 	}
 	return false
 }
+
+func hasPost(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	d, err := doc.Parse(b)
+	return err == nil && isPost(d)
+}
+
+// isPost: `purge --all` takes the whole x block away, the others leave the state "unavailable".
+func isPost(d *doc.Doc) bool { return d.Get("x") != nil && d.Nested("x", "state") != "unavailable" }

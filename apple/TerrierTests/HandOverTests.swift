@@ -63,11 +63,24 @@ final class HandOverTests: XCTestCase {
         let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         XCTAssertEqual(names.filter { $0.hasSuffix(".jpg") }.count, 3, "投稿の画像も写す")
         XCTAssertEqual(names.count, 5)
-        // 索引から消えたら、写しも消す
+        // 資料が消えたら、写しも消す
+        try FileManager.default.removeItem(at: f.root.appendingPathComponent(f.path(3)))
         try f.publish(Array(F.sample().prefix(3)), pasted: [:])
         await f.model.reloadIndex()
         for _ in 0..<200 where !w.handed.ids().isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(w.handed.ids(), [])
+    }
+
+    /// 画像が届かなくても、長くは待たずに、文だけで渡す
+    func testAPictureThatDoesNotComeDoesNotHoldTheHandOver() async throws {
+        let f = try F(self, pictures: false)
+        try await f.openWall()
+        let w = f.model.wall
+        w.pictureWait = .zero
+        w.openGarenne = { _ in nil }
+        await w.handOver([F.id(3)])?.value
+        XCTAssertNil(w.problem)
+        XCTAssertEqual(w.handed.ids(), [F.id(3)])
     }
 
     func testWhatCannotBeCopiedIsNotHanded() async throws {

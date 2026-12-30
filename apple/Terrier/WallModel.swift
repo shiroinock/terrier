@@ -127,7 +127,9 @@ final class WallModel {
 
     let pictures: PictureStore
     let handed: HandedStore
-    @ObservationIgnored private var expired = Date.distantPast
+    @ObservationIgnored private var swept = Date.distantPast
+    /// 渡す前に、まだ手元に無い画像を待つ長さ
+    @ObservationIgnored var pictureWait: Duration = .seconds(10)
     private let defaults: UserDefaults
     private var index: LibraryIndex?
     private var root: URL?
@@ -190,7 +192,7 @@ final class WallModel {
         needsNewIndex = index.map { !$0.hasCards() } ?? false
         refreshBooks()
         catchUp()
-        sweepHanded()
+        sweepHanded(force: true)
         guard let index, !needsNewIndex, let images = try? index.cardImages() else { return }
         // 索引から消えた投稿の写しは、ここで消す(CLI が別の Mac で消したときも、同期された索引で分かる)
         Task { await pictures.keep(only: images) }
@@ -298,37 +300,32 @@ final class WallModel {
     /// 投稿の画像の写し。まだ見ていないものは、カードに出すときと同じに取る。取れないもの(X から消えた・つながらない)は
     /// 長くは待たずに除く(`terrier show` が、手元に無いと出す)
     private func handOverPictures(_ list: [(id: String, url: URL)]) async -> [String: [URL]] {
-        let pictures = pictures
-        let work = Task {
-            await withTaskGroup(of: (String, URL)?.self) { group in
-                for p in list { group.addTask { (try? await pictures.picture(itemID: p.id, url: p.url)).map { (p.id, $0.file) } } }
-                var out: [String: [URL]] = [:]
-                for await r in group { if let r { out[r.0, default: []].append(r.1) } }
-                return out
+        var out: [String: [URL]] = [:], left = list.count
+        let tasks = list.map { p in
+            Task {
+                if let got = try? await pictures.picture(itemID: p.id, url: p.url) { out[p.id, default: []].append(got.file) }
+                left -= 1
             }
         }
-        let clock = Task { try await Task.sleep(for: .seconds(10)); work.cancel() }
-        defer { clock.cancel() }
-        return await work.value
+        // 取るのをやめても、画像を待つ側はすぐには戻らない(カードと同じ画像を待っているとき)。終わりを待たずに、ここまでの分で渡す
+        let end = ContinuousClock.now + pictureWait
+        while left > 0, ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(30)) }
+        tasks.forEach { $0.cancel() }
+        return out
     }
 
-    /// 索引を読み直したとき、消えた資料と、中身の消えた投稿の写しを消す(別の Mac で消したときも、ここで分かる)
-    private func sweepHanded() {
-        guard let index, let root else { return }
-        let handed = handed
+    /// 7 日たった写しと、消えた資料・中身の消えた投稿の写しを消す。索引が先に届き、資料のファイルがあとから同期されることが
+    /// あるので、索引が変わらなくても、1 分ごとに見る
+    func sweepHanded(force: Bool = false) {
+        guard force || Date().timeIntervalSince(swept) >= 60 else { return }
+        swept = Date()
+        let handed = handed, index = index, root = root
         Task.detached(priority: .utility) {
+            handed.expire()
             let ids = handed.ids()
-            guard !ids.isEmpty, let items = try? index.items(ids: ids) else { return }
-            handed.sweep(root: root, paths: Dictionary(items.map { ($0.id, $0.path) }, uniquingKeysWith: { a, _ in a }))
+            guard !ids.isEmpty, let index, let root, let items = try? index.items(ids: ids) else { return }
+            handed.sweep(root: root, ids: ids, paths: Dictionary(items.map { ($0.id, $0.path) }, uniquingKeysWith: { a, _ in a }))
         }
-    }
-
-    /// 7 日たった写しを消す(見回りのたびに呼ばれるので、1 時間に 1 回だけ)
-    func expireHanded(now: Date = Date()) {
-        guard now.timeIntervalSince(expired) >= 3600 else { return }
-        expired = now
-        let handed = handed
-        Task.detached(priority: .utility) { handed.expire(now: now) }
     }
 
     /// - Parameter keepPlace: 見ている場所を動かさず、読んであるところまで読み直す

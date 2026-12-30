@@ -57,7 +57,11 @@ public struct HandedStore: Sendable {
             let tmp = scratch()
             made.append((it.id, tmp, from, data))
             try fm.createDirectory(at: tmp, withIntermediateDirectories: false, attributes: Self.onlyMe)
-            for p in it.pictures { try Self.write(Data(contentsOf: p), to: tmp.appendingPathComponent(p.lastPathComponent)) }
+            for p in it.pictures {
+                // 画像の写しは、ここまでのあいだに消えることがある(上限の整理・CLI)。取れなかった画像と同じに、除いて渡す
+                guard let picture = try? Data(contentsOf: p) else { continue }
+                try Self.write(picture, to: tmp.appendingPathComponent(p.lastPathComponent))
+            }
             try Self.write(Data(root.path.utf8), to: tmp.appendingPathComponent("root"))
             try Self.write(data, to: tmp.appendingPathComponent("item.md"))
         }
@@ -102,25 +106,33 @@ public struct HandedStore: Sendable {
         for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
             let u = dir.appendingPathComponent(name)
             if Self.isID(name) {
-                if age(u.appendingPathComponent("item.md")).map({ $0 >= Self.life }) ?? true { try? fm.removeItem(at: u) }
+                func isOld(_ folder: URL) -> Bool { age(folder.appendingPathComponent("item.md")).map { $0 >= Self.life } ?? true }
+                guard isOld(u) else { continue }
+                // 見たあとに新しい写しに替わっているかもしれないので、よけてから見直す
+                let aside = scratch()
+                guard (try? fm.moveItem(at: u, to: aside)) != nil else { continue }
+                if !isOld(aside), (try? fm.moveItem(at: aside, to: u)) != nil { continue }
+                try? fm.removeItem(at: aside)
             } else if name.hasPrefix("."), name.hasSuffix(".tmp"), let a = age(u), a >= 3600 {
                 try? fm.removeItem(at: u)
             }
         }
     }
 
-    /// `expire` に加えて、置き場から消えた資料と、投稿の中身が消えた資料の写しを消す。別の置き場から写したものは、7 日まで残す。
-    /// - Parameter paths: 索引にある資料の、ID ごとの相対パス。索引を読めなかったときは呼ばない
-    public func sweep(root: URL, paths: [String: String], now: Date = Date()) {
-        expire(now: now)
-        for id in ids() {
-            let folder = dir.appendingPathComponent(id)
-            guard (try? String(contentsOf: folder.appendingPathComponent("root"), encoding: .utf8)) == root.path else { continue }
-            guard let path = paths[id] else { drop([id]); continue }
-            guard let from = try? Self.file(root: root, Source(id: id, path: path, pictures: [])),
-                  let now = try? Self.read(from), let was = try? Data(contentsOf: folder.appendingPathComponent("item.md")), now != was,
-                  let text = String(data: now, encoding: .utf8), let f = MarkdownFile(parsing: text) else { continue }
-            if Self.isTakenOut(f) { drop([id]) }
+    /// 置き場から消えた資料と、投稿の中身が消えた資料の写しを消す。別の置き場から写したものは、7 日まで残す。
+    /// - Parameters:
+    ///   - ids: 索引で調べた写しの ID。調べたあとに増えた写しには触らない
+    ///   - paths: そのうち索引にあった資料の、置き場からの相対パス
+    public func sweep(root: URL, ids: [String], paths: [String: String]) {
+        let mine = ids.filter { (try? String(contentsOf: copy($0, "root"), encoding: .utf8)) == root.path }
+        let missing = Set(mine.filter { paths[$0] == nil })
+        // 索引に無くても、iCloud から落ちていないだけのことがある。ファイルも無いときだけ、消えたとみなす
+        if !missing.isEmpty, let there = Self.find(missing, in: root) { drop(Array(missing.subtracting(there))) }
+        for id in mine {
+            guard let path = paths[id], let was = try? Data(contentsOf: copy(id, "item.md")), Self.isPost(was) == true,
+                  let from = try? Self.file(root: root, Source(id: id, path: path, pictures: [])),
+                  let now = try? Self.read(from), Self.isPost(now) == false else { continue }
+            drop([id])
         }
     }
 
@@ -128,12 +140,27 @@ public struct HandedStore: Sendable {
 
     private static let onlyMe: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
 
-    /// X の投稿で、中身を消してあるか(`purge --all` は x の欄ごと消す)
-    private static func isTakenOut(_ f: MarkdownFile) -> Bool {
-        if f.nested("x", "state") == "unavailable" { return true }
-        guard let host = f.scalar("url").flatMap(URL.init(string:))?.host?.lowercased() else { return false }
-        let isX = ["x.com", "twitter.com"].contains { host == $0 || host.hasSuffix("." + $0) }
-        return isX && !f.front.contains { $0.hasPrefix("x:") }
+    private func copy(_ id: String, _ name: String) -> URL { dir.appendingPathComponent(id).appendingPathComponent(name) }
+
+    /// 投稿の中身があるか(`purge --all` は x の欄ごと消し、ほかは「unavailable」にする)。読めなければ nil
+    private static func isPost(_ data: Data) -> Bool? {
+        guard let f = String(data: data, encoding: .utf8).flatMap(MarkdownFile.init(parsing:)) else { return nil }
+        return f.front.contains { $0.hasPrefix("x:") } && f.nested("x", "state") != "unavailable"
+    }
+
+    /// items/ にファイルのある資料の ID(落ちていないものの `.<名前>.icloud` も)。全部は見られなかったら nil
+    private static func find(_ ids: Set<String>, in root: URL) -> Set<String>? {
+        var failed = false
+        guard let e = FileManager.default.enumerator(at: root.appendingPathComponent("items"), includingPropertiesForKeys: nil,
+                                                     errorHandler: { _, _ in failed = true; return false }) else { return nil }
+        var found = Set<String>()
+        for case let u as URL in e {
+            var name = Substring(u.lastPathComponent)
+            if name.hasPrefix(".") { name = name.dropFirst() }
+            let id = String(name.prefix(26))
+            if ids.contains(id), name.hasSuffix(".md") || name.hasSuffix(".md.icloud") { found.insert(id) }
+        }
+        return failed ? nil : found
     }
 
     /// 資料の ID は索引やフォルダの名前から来る値なので、ULID の形でなければ使わない
