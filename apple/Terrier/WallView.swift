@@ -11,7 +11,7 @@ struct WallView: View {
             // スクロールバーをいつも出す設定では、その分を空けておく(出たり消えたりするたびに、幅が変わらないように)
             let w = max(1, geo.size.width - WallScroller.lane)
             ScrollView {
-                WallCards(wall: wall).frame(width: w).frame(maxWidth: .infinity, alignment: .leading)
+                WallCards(wall: wall).padding(.bottom, wall.picked.isEmpty ? 0 : PickBar.room).frame(width: w).frame(maxWidth: .infinity, alignment: .leading)
             }
             .onAppear { wall.resize(width: w) }
             .onChange(of: w) { _, w in wall.resize(width: w) }

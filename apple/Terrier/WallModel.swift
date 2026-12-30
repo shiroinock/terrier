@@ -106,6 +106,7 @@ final class WallModel {
     private(set) var creating = false
     /// garenne に渡すために選んだ資料(選んだ順)
     private(set) var picked: [String] = []
+    private(set) var isHanding = false
     /// 試験では、本物の garenne を開かないように替える
     @ObservationIgnored var openGarenne: @MainActor (URL) async -> String? = HandOver.open
     var onlyUnpasted = false { didSet { if oldValue != onlyUnpasted { opened = nil; picked = []; reload(keepPlace: false) } } }
@@ -242,7 +243,9 @@ final class WallModel {
     // MARK: garenne に渡す
 
     func togglePick(_ id: String) {
-        if let i = picked.firstIndex(of: id) { picked.remove(at: i) } else if picked.count < HandOver.limit { picked.append(id) }
+        if let i = picked.firstIndex(of: id) { picked.remove(at: i); return }
+        // 索引を読み直しているあいだは、もう無い資料のカードがまだ見えていることがある
+        if picked.count < HandOver.limit, ids.contains(id) { picked.append(id) }
     }
 
     func clearPicks() { picked = [] }
@@ -250,9 +253,12 @@ final class WallModel {
     /// 渡せたら、渡したものの選択を外す。渡せなければ、選んだまま、わけを出す
     @discardableResult
     func handOver(_ ids: [String]) -> Task<Void, Never>? {
+        guard !isHanding else { return nil }   // 続けて押しても、2 度は渡さない
         guard let url = HandOver.url(ids) else { problem = "この資料は、garenne に渡せない(ID の形が違う)。"; return nil }
         problem = nil
+        isHanding = true
         return Task {
+            defer { isHanding = false }
             if let why = await openGarenne(url) { problem = why } else { picked.removeAll(where: ids.contains) }
         }
     }

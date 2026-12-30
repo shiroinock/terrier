@@ -7,6 +7,7 @@ import TerrierKit
 enum HandOver {
     /// 1 回に渡せる数
     static let limit = 10
+    static let bundleID = "io.github.shiroinock.garenne"
 
     /// `garenne://quote?terrier=<ID>&terrier=<ID>`。ID は索引から来る値なので、ULID の形でなければ作らない
     static func url(_ ids: [String]) -> URL? {
@@ -24,7 +25,9 @@ enum HandOver {
 
     /// 開けなければ、わけを返す
     @MainActor static func open(_ url: URL) async -> String? {
-        guard let app = NSWorkspace.shared.urlForApplication(toOpen: url) else {
+        // ほかのアプリも garenne: を名乗れるので、garenne だけに渡す
+        let app = NSWorkspace.shared.urlsForApplications(toOpen: url).first { Bundle(url: $0)?.bundleIdentifier == bundleID }
+        guard let app else {
             return "garenne に渡せない。リンクを受け取れる garenne が、この Mac に無い(garenne を新しくすると渡せる)。"
         }
         do {
@@ -68,7 +71,7 @@ struct CardMenu: View {
         Divider()
         Button(isPicked ? "選択から外す" : "選択に加える") { wall.togglePick(cell.id) }
             .disabled(!isPicked && wall.picked.count >= HandOver.limit)
-        Button("garenne に渡す") { wall.handOver([cell.id]) }
+        Button("garenne に渡す") { wall.handOver([cell.id]) }.disabled(wall.isHanding)
         Button("引用をコピー") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(HandOver.quote(cell.item), forType: .string)
@@ -78,15 +81,17 @@ struct CardMenu: View {
 
 /// カードを選んでいるあいだ、壁の下に出す帯
 struct PickBar: View {
+    /// 帯の下に隠れるカードも、スクロールして読めるように空けておく高さ
+    static let room: CGFloat = 84
     let wall: WallModel
 
     var body: some View {
         HStack(spacing: 14) {
             Text("\(wall.picked.count) 件を選択中").font(.headline)
             if wall.picked.count >= HandOver.limit { Text("一度に渡せるのは \(HandOver.limit) 件まで").font(.callout).foregroundStyle(Lievre.muted) }
-            Button("選択をやめる") { wall.clearPicks() }.keyboardShortcut(.cancelAction)
+            Button("選択をやめる") { wall.clearPicks() }.keyboardShortcut(.cancelAction).disabled(wall.isHanding)
             Button { wall.handOver(wall.picked) } label: { Label("garenne に渡す", systemImage: "arrow.up.forward.app") }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.borderedProminent).disabled(wall.isHanding)
         }
         .foregroundStyle(Lievre.text)
         .padding(.horizontal, 18).padding(.vertical, 12)

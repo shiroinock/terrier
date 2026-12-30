@@ -48,6 +48,20 @@ final class HandOverTests: XCTestCase {
         XCTAssertNil(w.problem, "渡せたら、前のわけは消す")
     }
 
+    func testPressingTwiceHandsOverOnce() async throws {
+        let f = try F(self)
+        try await f.openWall()
+        let w = f.model.wall
+        var got = 0
+        w.openGarenne = { _ in got += 1; try? await Task.sleep(for: .milliseconds(50)); return nil }
+        w.togglePick(F.id(1))
+        let first = w.handOver(w.picked)
+        XCTAssertNil(w.handOver(w.picked))
+        await first?.value
+        XCTAssertEqual(got, 1)
+        XCTAssertFalse(w.isHanding)
+    }
+
     func testPicksThatLeaveTheListAreDropped() async throws {
         let f = try F(self)
         try await f.openWall()
@@ -59,6 +73,8 @@ final class HandOverTests: XCTestCase {
         try f.publish(Array(F.sample().dropLast()), pasted: [0: [F.ui]])
         await f.model.reloadIndex(); try await f.settle()
         XCTAssertEqual(w.picked, [F.id(0)], "並びから消えたものは、見えないまま渡さない")
+        w.togglePick(F.id(11))
+        XCTAssertEqual(w.picked, [F.id(0)], "もう無い資料は選べない")
         f.model.go(to: .collection(F.ui)); try await f.settle()
         XCTAssertEqual(w.picked, [], "別の画面へ移ると、選択は外れる")
     }

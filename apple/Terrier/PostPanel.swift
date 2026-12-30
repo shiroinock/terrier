@@ -83,6 +83,7 @@ struct PostPanel: View {
                 if let u = cell.page { Link(cell.pageLabel, destination: u).buttonStyle(.bordered) }
                 Spacer()
                 Button { wall.handOver([cell.id]) } label: { Label("garenne に渡す", systemImage: "arrow.up.forward.app") }
+                    .disabled(wall.isHanding)
                 Button("閉じる") { wall.close() }.keyboardShortcut(.cancelAction)
             }
         }
