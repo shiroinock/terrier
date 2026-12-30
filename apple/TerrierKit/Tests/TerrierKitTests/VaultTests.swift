@@ -455,7 +455,7 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual([text(s.open(k), "a"), text(s.open(k), "b")], ["作り物 A", "作り物 B"])
     }
 
-    /// 封をしたあとで、束が消され、写しに戻された
+    /// 取り込みを確定したあとで、束が消され、写しに戻された
     func testRollingBackToTheImportIsNoticed() throws {
         let s = try makeStore(), k = try key(), imp = s.dir.appendingPathComponent("import.vault"), old = try Data(contentsOf: imp)
         try s.compact(s.open(k), key: k)

@@ -6,7 +6,7 @@ public enum VaultEditError: Error, Equatable {
     case cycle              // フォルダを、自分の下のフォルダに入れようとした
     case notEmpty           // 中身のあるフォルダは消せない
     case changed            // 画面に出したあとに、別の Mac で直された
-    case notSealed          // 写したままの束に、まだ封をしていない
+    case notSealed          // 取り込みを、まだ確定していない
     case badPicture
     case pictureMissing     // 画像を開けないので、外に出せない
     case isFolder
@@ -110,20 +110,25 @@ public struct VaultEditor: Sendable {
         func trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard !(trim(d.title).isEmpty && trim(d.url).isEmpty && trim(d.markdown).isEmpty && d.pictures.isEmpty && d.added.isEmpty) else { throw VaultEditError.empty }
         let library = VaultLibrary(contents), when = VaultStore.stamp(now)
-        if d.isFolder, !library.under(d.id).isDisjoint(with: d.folders) { throw VaultEditError.cycle }
+        // どの資料もフォルダになれるので、印の無いものも見る。前からある輪は、ほかの所を直すのを妨げない
+        if !library.under(d.id).isDisjoint(with: Set(d.folders).subtracting(d.before)) { throw VaultEditError.cycle }
 
         var j = (d.base.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]
         let old = VaultLibrary.oldPlacements(d.type, j)
         // 古い形の記録は、nou と同じく、直したときに新しい形へ替える。知らない項目は残す
         if d.type == "folder" {
-            j["collection_order"] = j["sibling_order"] ?? NSNull()
-            j["is_collection"] = d.isFolder
+            j["collection_order"] = VaultLibrary.number(j["sibling_order"]) ?? VaultLibrary.number(j["collection_order"]) ?? NSNull()
+            // 古い形のフォルダは、印が無くてもフォルダ。新しい形では印だけが頼りなので、いつも付ける(nou の移し替えと同じ)
+            j["is_collection"] = true
             for k in ["name", "sibling_order"] { j[k] = nil }
         } else if d.type == "clip" { j["note"] = nil }
         // 入っているフォルダは、関係の記録で持つ。まだ届いていないかもしれないフォルダは、消さずに残す
         j["parent_id"] = nil
         let unseen = old.map(\.parent).filter { library.entries[$0] == nil }
-        j["folder_ids"] = unseen.isEmpty ? nil : unseen
+        // アーカイブしてあっても、古い書き方のおかげで木の上でその下に見えているフォルダは、その書き方も残す(消すと、いちばん上に出てしまう)
+        let kept = old.prefix(1).filter { o in d.folders.contains(o.parent) && library.folderParents[d.id]?.contains(o.parent) == true
+            && library.children[o.parent]?.contains { $0.id == d.id && $0.archived } == true }.map(\.parent)
+        j["folder_ids"] = (kept + unseen).isEmpty ? nil : kept + unseen
         func orNull(_ s: String) -> Any { trim(s).isEmpty ? NSNull() : s }
         j["title"] = orNull(trim(d.title))
         j["url"] = orNull(trim(d.url))
@@ -135,7 +140,7 @@ public struct VaultEditor: Sendable {
             j["collection_order"] = NSNull()
             j["created_at"] = when
         }
-        if j["collection_kind"] == nil { j["collection_kind"] = d.isFolder ? "normal" : NSNull() }
+        if j["collection_kind"] == nil { j["collection_kind"] = j["is_collection"] as? Bool == true ? "normal" : NSNull() }
         j["updated_at"] = when
         j[VaultDraft.mark] = d.token.uuidString
 

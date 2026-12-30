@@ -36,7 +36,7 @@ final class VaultModel {
     private(set) var state: State = .none
     private(set) var library: VaultLibrary?
     private(set) var problems = VaultStore.Problems()
-    /// 写したままの束を使っている:数を人に見せ、合っていれば封をする
+    /// 写したままの束を使っている:数を人に見せ、合っていれば取り込みを確定する
     private(set) var imported: VaultStore.Imported?
     private(set) var sealing = false
     /// 書きかけ。閉じるときは、保管庫の鍵で暗号化してこの Mac の中に控え、次に開いたときに戻す
@@ -214,12 +214,15 @@ final class VaultModel {
         do { try store.sweep(c, key: key); return true } catch { return false }
     }
 
-    /// 封をしてよいか:全部開けて、画像もそろっている
+    /// 取り込みを確定してよいか:全部開けて、画像もそろっている
     var canSeal: Bool { imported.map { !problems.mayBeStale && $0.opened == $0.records && $0.present == $0.pictures } ?? false }
 
     /// 写したままの束を、鍵付きの束に置き換える。人が数を確かめてから押す
-    func seal() async {
-        guard state == .open, canSeal, !sealing, let store, let key, let confirmed = imported else { return }
+    /// - Parameter confirmed: 人が確かめたときに見えていた数
+    func seal(_ confirmed: VaultStore.Imported) async {
+        guard state == .open, imported != nil, !sealing, let store, let key else { return }
+        guard imported == confirmed else { return message = Self.changedWhileAsking }
+        guard canSeal else { return }
         sealing = true
         message = nil
         let token = self.token, seen = remembered(store)
@@ -227,11 +230,11 @@ final class VaultModel {
             key.use { k -> String? in
                 let c = store.open(k, remembered: seen)
                 guard c.needsSealing else { return nil }
-                // 見せた数と違うものに、封をしない
-                guard c.imported == confirmed, !c.problems.mayBeStale else { return "数を見せたあとに、置き場の中身が変わった。もう一度確かめてから封をする" }
+                // 見せた数と違うものを、確定しない
+                guard c.imported == confirmed, !c.problems.mayBeStale else { return Self.changedWhileAsking }
                 do { try store.compact(c, key: k); return nil } catch {
-                    // 束は書けていて、前のファイルの片付けだけができなかったのなら、封はできている(片付けは、次に開いたときにまた試す)
-                    return store.open(k, remembered: seen).needsSealing ? "封をできなかった(置き場に書けない・空きが足りないなど)。写したものは、そのまま残っている" : nil
+                    // 束は書けていて、前のファイルの片付けだけができなかったのなら、確定はできている(片付けは、次に開いたときにまた試す)
+                    return store.open(k, remembered: seen).needsSealing ? "取り込みを確定できなかった(置き場に書けない・空きが足りないなど)。写したものは、そのまま残っている" : nil
                 }
             } ?? nil
         }.value
@@ -240,6 +243,8 @@ final class VaultModel {
         await reload()
         if token == self.token { message = failed }
     }
+
+    nonisolated private static let changedWhileAsking = "数を見せたあとに、置き場の中身が変わった。もう一度確かめてから、取り込みを確定する"
 
     private func show(_ c: VaultStore.Contents, _ l: VaultLibrary) {
         problems = c.problems
@@ -328,7 +333,7 @@ final class VaultModel {
         case VaultEditError.cycle: return "フォルダを、自分の中のフォルダには入れられない"
         case VaultEditError.notEmpty: return "中身のあるフォルダは消せない。先に中を空にする"
         case VaultEditError.changed: return "別の Mac で直されていた。読み直したので、確かめてからもう一度"
-        case VaultEditError.notSealed: return "写したものに封をしてから直せる"
+        case VaultEditError.notSealed: return "取り込みを確定してから直せる"
         case VaultEditError.badPicture: return "画像は JPEG・PNG・WebP・GIF・AVIF の、1 枚 10MB まで"
         case VaultEditError.pictureGone(let name): return "画像「\(name)」は、書いているあいだに別の Mac で捨てられた。この画像を外してから保存する"
         case VaultEditError.pictureMissing: return "開けない画像がある(iCloud からまだ落ちてきていないかもしれない)ので、外に出さなかった"
@@ -341,7 +346,7 @@ final class VaultModel {
 
     // MARK: 足す・直す・消す
 
-    /// 写したままの束を使っているあいだは、直さない(先に、人が数を確かめて封をする)
+    /// 写したままの束を使っているあいだは、直さない(先に、人が数を確かめて、取り込みを確定する)
     var canEdit: Bool { state == .open && imported == nil && !busy && draft == nil }
 
     func add(folder isFolder: Bool) { guard canEdit else { return }; begin(VaultDraft(folder: isFolder, in: folder)) }

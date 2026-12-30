@@ -386,7 +386,7 @@ public struct VaultStore: Sendable {
             if s.tombstone { (s.nonce, s.ciphertext) = (nil, nil) }
             return s
         }
-        // 初めの封では、生きている資料の画像は、指していないように見えても消さない(写したものの形を取り違えて、失わないため)
+        // 取り込みの確定では、生きている資料の画像は、指していないように見えても消さない(写したものの形を取り違えて、失わないため)
         let living = contents.needsSealing ? Set(contents.records.filter { $0.value.current.plaintext != nil || !$0.value.others.isEmpty }.map { key.ownerToken(itemID: $0.key) }) : []
         let used = inUse(contents, key)
         var covers = contents.clock

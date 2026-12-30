@@ -84,11 +84,76 @@ final class VaultEditorTests: XCTestCase {
         XCTAssertEqual(m.library.parents["f2"], ["f1"])
         try m.change("f1") { $0.title = "上を直した" }
         XCTAssertEqual(try m.json("f1")["知らない"] as? String, "残す"); XCTAssertEqual(try m.json("f1")["collection_order"] as? Int, 3)
-        XCTAssertEqual(m.library.roots, ["f1", "f3"].sorted { m.library.entries[$0]!.title < m.library.entries[$1]!.title })
+        XCTAssertEqual(m.library.roots, ["f1", "f3"], "持っていた順番を失わない")
         XCTAssertThrowsError(try m.change("f1") { $0.folders = ["f2"] }) { XCTAssertEqual($0 as? VaultEditError, .cycle) }
         // 外したら、古い書き方からも戻ってこない
         try m.change("c1") { $0.folders = [] }
         XCTAssertNil(m.library.parents["c1"])
+    }
+
+    /// 印の無い親にも、フォルダと同じ決まりを当てる
+    func testUnmarkedParentsAreGuarded() throws {
+        let m = try mac([("p", "item", ["title": "印の無い親"]), ("c", "item", ["title": "中", "is_collection": true, "folder_ids": ["p"]])])
+        XCTAssertThrowsError(try m.change("p") { $0.folders = ["c"] }) { XCTAssertEqual($0 as? VaultEditError, .cycle) }
+        XCTAssertThrowsError(try m.edit.delete(XCTUnwrap(m.library.entries["p"]), after: m.now)) { XCTAssertEqual($0 as? VaultEditError, .notEmpty) }
+        try m.change("p") { $0.title = "直した" }
+        XCTAssertEqual(try m.json("p")["is_collection"] as? Bool, nil, "印は、勝手に付けない"); XCTAssertEqual(m.library.folders, ["p": ["c"]])
+    }
+
+    /// アーカイブしたフォルダの題を直しても、アーカイブのままで、入れ子も動かない。外せば、戻ってこない
+    func testAnArchivedFolderStaysArchived() throws {
+        let m = try mac([("a", "folder", ["name": "上"]), ("b", "folder", ["name": "下", "parent_id": "a", "status": "archived"])])
+        for _ in 0..<2 {
+            try m.change("b") { $0.title += "・直した" }
+            XCTAssertEqual(m.library.folders, ["a": ["b"]]); XCTAssertEqual(m.library.children["a"]?.map(\.archived), [true])
+        }
+        try m.change("b") { $0.folders = [] }
+        XCTAssertEqual(m.library.folders, [:]); XCTAssertNil(m.library.parents["b"])
+    }
+
+    /// 前からある輪は、ほかの所を直すのを妨げない
+    func testALoopCanStillBeEdited() throws {
+        let m = try mac([("a", "folder", ["name": "A", "parent_id": "b"]), ("b", "folder", ["name": "B", "parent_id": "a"])])
+        try m.change("a") { $0.title = "直した" }
+        XCTAssertEqual(m.library.entries["a"]?.title, "直した"); XCTAssertEqual(m.library.parents, ["a": ["b"], "b": ["a"]])
+        try m.change("a") { $0.folders = [] }
+        XCTAssertEqual(m.library.folders, ["a": ["b"]])
+    }
+
+    /// 新旧の形をでたらめに混ぜた保管庫で、何も変えずに保存しても、取り込みを確定しても、入れ子は変わらない
+    func testSavingDoesNotMoveFolders() throws {
+        var seed: UInt64 = 20
+        func roll(_ n: Int) -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int((seed >> 33) % UInt64(n)) }
+        for round in 0..<40 {
+            var records: [(String, String, [String: Any])] = []
+            for i in 0..<8 {
+                let type = ["item", "item", "folder", "folder", "clip", "note"][roll(6)]
+                var j: [String: Any] = [type == "folder" ? "name" : "title": "作り物 \(i)"]
+                if roll(2) == 0 { j["is_collection"] = roll(2) == 0 }
+                if roll(3) == 0 { j["sibling_order"] = roll(4) }
+                if roll(3) == 0 { j["collection_order"] = roll(4) }
+                if roll(3) == 0 { j["status"] = "archived" }
+                // 親は、いつも前のもの(輪にしない)か、見当たらないもの
+                func parent() -> String { i == 0 || roll(8) == 0 ? "無い" : "i\(roll(i))" }
+                if roll(2) == 0 { if type == "folder" { j["parent_id"] = parent() } else { j["folder_ids"] = (0..<roll(3)).map { _ in parent() } } }
+                records.append(("i\(i)", type, j))
+                for k in 0..<2 where roll(3) == 0 {
+                    records.append(("r\(i)-\(k)", "item_relation", ["owner_item_id": "i\(i)", "source_item_id": parent(), "target_item_id": "i\(i)", "relation_type": "contains",
+                                                                    "position": roll(2) == 0 ? NSNull() : roll(4) as Any, "status": roll(3) == 0 ? "archived" : "inbox"]))
+                }
+            }
+            let m = try mac(records), before = m.library
+            for i in 0..<8 where roll(2) == 0 {
+                try m.change("i\(i)") { _ in }
+                let after = m.library
+                XCTAssertEqual(after.folderParents.mapValues(Set.init), before.folderParents.mapValues(Set.init), "\(round) 回目 i\(i)"); XCTAssertEqual(after.children.mapValues(Set.init), before.children.mapValues(Set.init), "\(round) 回目 i\(i)")
+                XCTAssertEqual(Set(after.roots), Set(before.roots), "\(round) 回目 i\(i)")
+            }
+            let edited = m.library
+            try m.store.compact(m.now, key: m.key)
+            XCTAssertEqual(m.library.folders, edited.folders); XCTAssertEqual(m.library.roots, edited.roots)
+            try FileManager.default.removeItem(at: m.store.dir)
+        }
     }
 
     func testTwoMacsThenChoose() throws {
