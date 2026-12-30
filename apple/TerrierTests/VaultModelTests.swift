@@ -67,6 +67,9 @@ final class VaultModelTests: XCTestCase {
         try VaultStore.place(JSONEncoder().encode(env), at: dir.appendingPathComponent("key.json"))
     }
 
+    /// いま見えている数で確定する
+    private func seal(_ m: VaultModel) async { if let i = m.imported { await m.seal(i) } }
+
     private func opened() async throws -> VaultModel {
         try makeVault()
         let m = model()
@@ -118,13 +121,13 @@ final class VaultModelTests: XCTestCase {
         try fm.moveItem(at: blob, to: away)
         await m.reload()
         XCTAssertFalse(m.canSeal)
-        await m.seal()
+        await seal(m)
         XCTAssertTrue(fm.fileExists(atPath: dir.appendingPathComponent("import.vault").path))
         try fm.moveItem(at: away, to: blob)
         await m.reload()
         XCTAssertTrue(m.canSeal)
         let before = m.library?.entries.count
-        await m.seal()
+        await seal(m)
         XCTAssertNil(m.imported); XCTAssertEqual(m.library?.entries.count, before); XCTAssertTrue(m.problems.isEmpty)
         XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("import.vault").path))
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: dir.appendingPathComponent("base").path).count, 1)
@@ -139,10 +142,10 @@ final class VaultModelTests: XCTestCase {
         let m = model(); m.look(root: root)
         await m.open(recovery: code)
         XCTAssertEqual(m.state, .open); XCTAssertEqual(m.library?.entries.isEmpty, false)
-        await m.seal()
+        await seal(m)
         XCTAssertTrue(m.message?.contains("確定できなかった") ?? false); XCTAssertNotNil(m.imported); XCTAssertEqual(m.library?.entries.isEmpty, false)
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
-        await m.seal()
+        await seal(m)
         XCTAssertNil(m.message, "うまくいったら、前の知らせを残さない"); XCTAssertNil(m.imported)
     }
 
@@ -171,8 +174,12 @@ final class VaultModelTests: XCTestCase {
         var j = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: imp)) as? [String: Any])
         j["records"] = Array(try XCTUnwrap(j["records"] as? [Any]).dropLast())
         try JSONSerialization.data(withJSONObject: j).write(to: imp)
-        await m.seal()
+        let shown = try XCTUnwrap(m.imported)
+        await m.seal(shown)
         XCTAssertNotNil(m.message); XCTAssertEqual(m.imported?.records, 6)
+        // 確かめているあいだに読み直して、画面の数が変わった
+        await m.seal(shown)
+        XCTAssertNotNil(m.message); XCTAssertNotNil(m.imported)
         XCTAssertTrue(FileManager.default.fileExists(atPath: imp.path))
     }
 
@@ -182,7 +189,7 @@ final class VaultModelTests: XCTestCase {
         try fm.createDirectory(at: dir.appendingPathComponent("base"), withIntermediateDirectories: true)
         try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
         defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path) }
-        await m.seal()
+        await seal(m)
         XCTAssertNil(m.imported); XCTAssertNil(m.message); XCTAssertTrue(m.untidy)
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         await m.reload()
@@ -300,7 +307,7 @@ final class VaultModelTests: XCTestCase {
     private func editable() async throws -> VaultModel {
         let m = try await opened()
         XCTAssertFalse(m.canEdit, "確定するまでは直さない")
-        await m.seal()
+        await seal(m)
         XCTAssertTrue(m.canEdit)
         return m
     }
@@ -481,7 +488,7 @@ final class VaultModelTests: XCTestCase {
         try await snap.renderLoaded(VaultView(vault: m, root: root), size: size, name: "mac-vault-seal-light.png")
         m.look(root: root)
         if m.state != .open { await m.open(recovery: code) }
-        await m.seal(); m.go(to: "i1")
+        await seal(m); m.go(to: "i1")
         try await snap.renderLoaded(VaultView(vault: m, root: root), size: size, name: "mac-vault-open-light.png")
         m.look(root: root)
         if m.state != .open { await m.open(recovery: code); m.go(to: "i1") }
@@ -586,7 +593,7 @@ final class VaultModelTests: XCTestCase {
         }
         try fm.moveItem(at: away, to: blob)
         try fm.removeItem(at: late)
-        await open(); await m.reload(); await m.seal()
+        await open(); await m.reload(); await seal(m)
         XCTAssertNil(m.imported)
         try await check("確定のあと", lib, parts: Self.columns) { await open() }
         try await check("編集", lib, parts: Self.columns) { await open(); if m.draft == nil { await m.edit("i1") }; XCTAssertNotNil(m.draft) }

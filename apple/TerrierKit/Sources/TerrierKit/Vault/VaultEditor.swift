@@ -125,7 +125,10 @@ public struct VaultEditor: Sendable {
         // 入っているフォルダは、関係の記録で持つ。まだ届いていないかもしれないフォルダは、消さずに残す
         j["parent_id"] = nil
         let unseen = old.map(\.parent).filter { library.entries[$0] == nil }
-        j["folder_ids"] = unseen.isEmpty ? nil : unseen
+        // アーカイブしてあっても、古い書き方のおかげで木の上でその下に見えているフォルダは、その書き方も残す(消すと、いちばん上に出てしまう)
+        let kept = old.prefix(1).filter { o in d.folders.contains(o.parent) && library.folderParents[d.id]?.contains(o.parent) == true
+            && library.children[o.parent]?.contains { $0.id == d.id && $0.archived } == true }.map(\.parent)
+        j["folder_ids"] = (kept + unseen).isEmpty ? nil : kept + unseen
         func orNull(_ s: String) -> Any { trim(s).isEmpty ? NSNull() : s }
         j["title"] = orNull(trim(d.title))
         j["url"] = orNull(trim(d.url))
@@ -218,7 +221,7 @@ public struct VaultEditor: Sendable {
         guard let r = c.records[e.id], Set(r.heads) == Set(e.heads) else { throw VaultEditError.changed }
     }
 
-    private struct Relation { let id, from, to, kind: String, archived: Bool, position: Any?, heads: [VaultStore.Dot] }
+    private struct Relation { let id, from, to, kind: String, heads: [VaultStore.Dot] }
 
     /// 生きている関係の記録
     private func relations(_ c: VaultStore.Contents) -> [Relation] {
@@ -226,7 +229,7 @@ public struct VaultEditor: Sendable {
             guard let v = ([r.current] + r.others).first(where: { $0.plaintext != nil }), v.type == "item_relation", let d = v.plaintext,
                   let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
                   let from = j["source_item_id"] as? String, let to = j["target_item_id"] as? String, let kind = j["relation_type"] as? String else { return nil }
-            return Relation(id: id, from: from, to: to, kind: kind, archived: j["status"] as? String == "archived", position: j["position"], heads: r.heads)
+            return Relation(id: id, from: from, to: to, kind: kind, heads: r.heads)
         }
     }
 
@@ -243,21 +246,13 @@ public struct VaultEditor: Sendable {
     private func relations(of d: VaultDraft, old: [(parent: String, archived: Bool, order: Double)], _ l: VaultLibrary, _ c: VaultStore.Contents, _ now: Date) throws -> [VaultStore.Draft] {
         let have = relations(c)
         var out: [VaultStore.Draft] = []
-        func kept(_ f: String) -> Bool { d.before.contains(f) && l.folderParents[d.id]?.contains(f) == true }
         // 外したフォルダだけを外し、足したフォルダだけを足す(書いているあいだに、別の Mac で足された・外されたものを戻さない)
         let inside = have.filter { $0.kind == "contains" && $0.to == d.id }
         out += inside.filter { d.before.contains($0.from) && !d.folders.contains($0.from) }.map(gone)
         for f in Set(d.folders).sorted() where l.entries[f] != nil && !inside.contains(where: { $0.from == f }) {
             let o = old.first { $0.parent == f }
             guard o != nil || !d.before.contains(f) else { continue }
-            out.append(try relation(d.id, f, d.id, "contains", position: o.map { Int($0.order) } ?? NSNull(), archived: (o?.archived ?? false) && !kept(f), c, now))
-        }
-        // 古い書き方のおかげで、アーカイブしてあってもその下に見えているフォルダは、書き方を替えたあとも同じ所に見えるようにする
-        for f in Set(d.folders).sorted() where kept(f) {
-            let mine = inside.filter { $0.from == f }
-            guard !mine.isEmpty, mine.allSatisfy(\.archived) else { continue }
-            let new = try relation(d.id, f, d.id, "contains", position: mine[0].position ?? NSNull(), c, now)
-            out += mine.filter { $0.id != new.id }.map(gone) + [new]
+            out.append(try relation(d.id, f, d.id, "contains", position: o.map { Int($0.order) } ?? NSNull(), archived: o?.archived ?? false, c, now))
         }
 
         return out + (try links(d.id, d.markdown, l, c, now))

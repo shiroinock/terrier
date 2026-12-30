@@ -100,6 +100,17 @@ final class VaultEditorTests: XCTestCase {
         XCTAssertEqual(try m.json("p")["is_collection"] as? Bool, nil, "印は、勝手に付けない"); XCTAssertEqual(m.library.folders, ["p": ["c"]])
     }
 
+    /// アーカイブしたフォルダの題を直しても、アーカイブのままで、入れ子も動かない。外せば、戻ってこない
+    func testAnArchivedFolderStaysArchived() throws {
+        let m = try mac([("a", "folder", ["name": "上"]), ("b", "folder", ["name": "下", "parent_id": "a", "status": "archived"])])
+        for _ in 0..<2 {
+            try m.change("b") { $0.title += "・直した" }
+            XCTAssertEqual(m.library.folders, ["a": ["b"]]); XCTAssertEqual(m.library.children["a"]?.map(\.archived), [true])
+        }
+        try m.change("b") { $0.folders = [] }
+        XCTAssertEqual(m.library.folders, [:]); XCTAssertNil(m.library.parents["b"])
+    }
+
     /// 前からある輪は、ほかの所を直すのを妨げない
     func testALoopCanStillBeEdited() throws {
         let m = try mac([("a", "folder", ["name": "A", "parent_id": "b"]), ("b", "folder", ["name": "B", "parent_id": "a"])])
@@ -135,7 +146,7 @@ final class VaultEditorTests: XCTestCase {
             for i in 0..<8 where roll(2) == 0 {
                 try m.change("i\(i)") { _ in }
                 let after = m.library
-                XCTAssertEqual(after.folderParents.mapValues(Set.init), before.folderParents.mapValues(Set.init), "\(round) 回目 i\(i)"); XCTAssertEqual(after.parents.mapValues(Set.init), before.parents.mapValues(Set.init), "\(round) 回目 i\(i)")
+                XCTAssertEqual(after.folderParents.mapValues(Set.init), before.folderParents.mapValues(Set.init), "\(round) 回目 i\(i)"); XCTAssertEqual(after.children.mapValues(Set.init), before.children.mapValues(Set.init), "\(round) 回目 i\(i)")
                 XCTAssertEqual(Set(after.roots), Set(before.roots), "\(round) 回目 i\(i)")
             }
             let edited = m.library

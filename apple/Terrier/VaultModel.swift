@@ -218,8 +218,11 @@ final class VaultModel {
     var canSeal: Bool { imported.map { !problems.mayBeStale && $0.opened == $0.records && $0.present == $0.pictures } ?? false }
 
     /// 写したままの束を、鍵付きの束に置き換える。人が数を確かめてから押す
-    func seal() async {
-        guard state == .open, canSeal, !sealing, let store, let key, let confirmed = imported else { return }
+    /// - Parameter confirmed: 人が確かめたときに見えていた数
+    func seal(_ confirmed: VaultStore.Imported) async {
+        guard state == .open, imported != nil, !sealing, let store, let key else { return }
+        guard imported == confirmed else { return message = Self.changedWhileAsking }
+        guard canSeal else { return }
         sealing = true
         message = nil
         let token = self.token, seen = remembered(store)
@@ -228,7 +231,7 @@ final class VaultModel {
                 let c = store.open(k, remembered: seen)
                 guard c.needsSealing else { return nil }
                 // 見せた数と違うものを、確定しない
-                guard c.imported == confirmed, !c.problems.mayBeStale else { return "数を見せたあとに、置き場の中身が変わった。もう一度確かめてから、取り込みを確定する" }
+                guard c.imported == confirmed, !c.problems.mayBeStale else { return Self.changedWhileAsking }
                 do { try store.compact(c, key: k); return nil } catch {
                     // 束は書けていて、前のファイルの片付けだけができなかったのなら、確定はできている(片付けは、次に開いたときにまた試す)
                     return store.open(k, remembered: seen).needsSealing ? "取り込みを確定できなかった(置き場に書けない・空きが足りないなど)。写したものは、そのまま残っている" : nil
@@ -240,6 +243,8 @@ final class VaultModel {
         await reload()
         if token == self.token { message = failed }
     }
+
+    nonisolated private static let changedWhileAsking = "数を見せたあとに、置き場の中身が変わった。もう一度確かめてから、取り込みを確定する"
 
     private func show(_ c: VaultStore.Contents, _ l: VaultLibrary) {
         problems = c.problems

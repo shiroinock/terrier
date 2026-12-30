@@ -394,9 +394,9 @@ private struct VaultEditForm: View {
     }
 
     private func folders(_ d: Binding<VaultDraft>) -> some View {
-        // 自分とその下には入れられない
+        // 自分とその下には入れられない(もう入っているものは、外せるように出す)
         let under = library.under(d.wrappedValue.id)
-        let all = library.entries.values.filter { $0.isFolder && !under.contains($0.id) }.sorted { ($0.title, $0.id) < ($1.title, $1.id) }
+        let all = library.entries.values.filter { $0.isFolder && (!under.contains($0.id) || d.wrappedValue.folders.contains($0.id)) }.sorted { ($0.title, $0.id) < ($1.title, $1.id) }
         let chosen = d.wrappedValue.folders.compactMap { library.entries[$0]?.title }
         return Menu {
             ForEach(all) { f in
@@ -445,7 +445,8 @@ private struct VaultPicture: View {
 private struct VaultSeal: View {
     let vault: VaultModel
     let imported: VaultStore.Imported
-    @State private var asking = false
+    /// 押したときに見えていた数。確かめているあいだに変わったら、確定しない
+    @State private var asked: VaultStore.Imported?
 
     /// 帯にも、押したあとの確かめにも、同じことを書く
     private static let effects = "確定すると、写したままのファイル(import.vault)を terrier の形式に作り直して置き換え、nou で消した資料の暗号文を捨てる。そのあと、足す・直す・消すができるようになる。アプリから元には戻せない。~/nou-export の書き出しと、nou のデータは残る。"
@@ -464,11 +465,11 @@ private struct VaultSeal: View {
                     .font(.callout).foregroundStyle(Lievre.muted).lineLimit(9)   // 高さに上限を置く。fixedSize だと、狭い幅で測られたときに 1 文字ずつ折り返した高さを求める
             }
             Spacer(minLength: 0)
-            Button("中身を確かめた。取り込みを確定する") { asking = true }.disabled(!vault.canSeal || vault.sealing)
-                .confirmationDialog("取り込みを確定する?", isPresented: $asking) {
-                    Button("確定する") { Task { await vault.seal() } }
+            Button("中身を確かめた。取り込みを確定する") { asked = imported }.disabled(!vault.canSeal || vault.sealing)
+                .confirmationDialog("取り込みを確定する?", isPresented: Binding(get: { asked != nil }, set: { if !$0 { asked = nil } }), presenting: asked) { a in
+                    Button("確定する") { Task { await vault.seal(a) } }
                     Button("やめる", role: .cancel) {}
-                } message: { Text(Self.effects) }
+                } message: { Text("記録 \($0.records) 件・画像 \($0.pictures) 枚。" + Self.effects) }
         }
         .padding(16)
         .background(Lievre.accentSoft)
