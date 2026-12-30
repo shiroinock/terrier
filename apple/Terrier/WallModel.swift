@@ -248,6 +248,9 @@ final class WallModel {
         if picked.count < HandOver.limit, ids.contains(id) { picked.append(id) }
     }
 
+    /// 選んでいるあいだ、中身の下に空けておく高さ
+    var bottomRoom: CGFloat { picked.isEmpty ? 0 : PickBar.room }
+
     func clearPicks() { picked = [] }
 
     /// 渡せたら、渡したものの選択を外す。渡せなければ、選んだまま、わけを出す
@@ -271,7 +274,7 @@ final class WallModel {
         let want = keepPlace ? max(loaded, Self.page) : Self.page
         if !keepPlace { generation += 1; cells = [:]; clearPlaces(); scroller.scroll(to: 0) }
         loaded = 0
-        guard let index else { ids = []; cells = [:]; replacing = false; clearPlaces(); return }
+        guard let index else { ids = []; picked = []; cells = [:]; replacing = false; clearPlaces(); return }
         do {
             var list = try index.itemIDs(filter: filter, search: search)
             if case .collection(let book) = filter {
@@ -286,12 +289,12 @@ final class WallModel {
                 list.removeAll { pasted.contains($0) }
             }
             ids = list
-            // 並びから消えたものを、見えないまま渡さない
-            if !picked.isEmpty { let known = Set(list); picked.removeAll { !known.contains($0) } }
         } catch {
             ids = []
             problem = "索引を読めなかった: \(error)"
         }
+        // 並びから消えたものを、見えないまま渡さない(索引を読めなかったときは、全部外れる)
+        if !picked.isEmpty { let known = Set(ids); picked.removeAll { !known.contains($0) } }
         load(want, replace: true)
     }
 
@@ -435,7 +438,7 @@ final class WallModel {
         let before = spot, wasShown = shown
         change()
         guard let now = spot[id]?.y else { showCards(); return }
-        let target = min(max(0, seen.minY + now - y), max(0, contentHeight - seen.height)), move = target - seen.minY
+        let target = min(max(0, seen.minY + now - y), max(0, contentHeight + bottomRoom - seen.height)), move = target - seen.minY
         guard animated, Self.motion != nil else { scroller.scroll(to: target); showCards(at: target); return }
         // まず、見た目を変えずに全体をずらしてスクロールの場所を合わせ、そこから新しい場所へ動かす
         let after = spot
