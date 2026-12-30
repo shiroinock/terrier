@@ -510,13 +510,14 @@ final class VaultModelTests: XCTestCase {
             v.subviews.forEach(walk)
         }
         walk(host)
-        let window = CGRect(origin: .zero, size: size).insetBy(dx: -1, dy: -1)
-        if abs(host.frame.height - size.height) > 1 { out.append("画面全体の高さ \(Int(host.frame.height))") }
+        // 最小の窓は、画面の最小(560)にツールバーの分を足した高さになる。それより高くなったら、中身が窓を押し広げている
+        let window = host.convert(host.bounds, to: nil).insetBy(dx: -1, dy: -1)
+        if host.frame.height > size.height + 1, host.frame.height - host.safeAreaInsets.top > size.height + 1 { out.append("画面全体の高さ \(Int(host.frame.height))") }
         if splits.isEmpty { out.append("NavigationSplitView が見つからない") }
         for r in splits where !window.contains(r) { out.append("サイドバーと右の面の高さ \(Int(r.height))(下端 \(Int(r.minY)))") }
-        for p in parts {
+        for p in ["vault-sidebar"] + parts {
             guard let r = found[p] else { out.append("\(p) が無い"); continue }
-            if !window.contains(r) || r.height < 20 { out.append("\(p) が y \(Int(r.minY))〜\(Int(r.maxY))") }
+            if !window.contains(r) || r.height < 20 || r.width < 100 { out.append("\(p) が y \(Int(r.minY))〜\(Int(r.maxY))・幅 \(Int(r.width))") }
         }
         return out
     }
