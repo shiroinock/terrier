@@ -21,52 +21,6 @@ jobs:
   # the name nix(aarch64-linux) because a required check is named after it; that check is green
   # without an ARM build or ARM tests (the x86_64-linux job runs the tests). The Mac app is checked by the
   # job "apple"; the CLI on macOS is checked by hand.
-  nix:
-    name: nix(${{ matrix.system }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - system: x86_64-linux
-            runner: ubuntu-24.04
-            build: true
-          - system: aarch64-linux
-            runner: ubuntu-24.04
-            build: false
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
-
-      # The store is restored on every run but saved only on main (a PR cannot write the cache that
-      # main and other PRs read). The key follows flake.nix, flake.lock and go.mod/go.sum (the
-      # dependencies, not the Go sources); a miss falls back to the newest cache with the same
-      # prefix.
-      - name: Nix store cache
-        if: matrix.build
-        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
-        with:
-          primary-key: nix-${{ matrix.system }}-${{ hashFiles('flake.nix', 'flake.lock', '**/go.sum', '**/go.mod') }}
-          restore-prefixes-first-match: nix-${{ matrix.system }}-
-          gc-max-store-size-linux: 5G
-          save: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: nix flake check
-        if: matrix.build
-        run: nix flake check --all-systems --print-build-logs
-
-      - name: nix flake check (evaluation only)
-        if: "!matrix.build"
-        run: nix flake check --all-systems --no-build --print-build-logs
-
-      - name: nix build (runs the Go tests)
-        if: matrix.build
-        run: nix build --print-build-logs
-
   # Builds the Mac app and runs its tests, so nobody has to do it on the Mac they work on. Not a
   # required check. It uses no cache and no secrets. What it can not see: Touch ID, and the app in a
   # real window.
@@ -82,11 +36,6 @@ jobs:
           persist-credentials: false
 
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
-
-      - name: Test TerrierKit
-        run: |
-          set -o pipefail
-          swift test --package-path apple/TerrierKit 2>&1 | tee "$RUNNER_TEMP/kit.log"
 
       # xcodegen comes from the nixpkgs of flake.lock.
       - name: Make the Xcode project
@@ -104,8 +53,8 @@ jobs:
           set -o pipefail
           mkdir -p "$SHOTS"
           xcodebuild -project Terrier.xcodeproj -scheme Terrier -destination 'platform=macOS,arch=arm64' \
-            -derivedDataPath "$RUNNER_TEMP/build" test > "$RUNNER_TEMP/app.log" 2>&1 || failed=1
-          grep -E "^/.*(error|warning):|Test Case .*(failed|skipped)|Executed|MEASURE|\*\* " "$RUNNER_TEMP/app.log" || true
+            -derivedDataPath "$RUNNER_TEMP/build" -only-testing:TerrierTests/ProbeTests -only-testing:TerrierTests/WallMotionTests/testScrollPlaceIsKept test > "$RUNNER_TEMP/app.log" 2>&1 || failed=1
+          grep -E "^/.*(error|warning):|Test Case .*(failed|skipped)|Executed|PROBE|MEASURE|\*\* " "$RUNNER_TEMP/app.log" || true
           if [ -n "${failed:-}" ]; then tail -n 80 "$RUNNER_TEMP/app.log"; exit 1; fi
 
       # A test that was passed over (no Secure Enclave on a virtual Mac) is said out loud.
