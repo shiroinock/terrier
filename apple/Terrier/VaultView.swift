@@ -181,7 +181,7 @@ private struct VaultFolders: View {
     @State private var row: [String]?
 
     private func node(_ id: String, above: [String] = []) -> Node {
-        let below = (library.children[id] ?? []).map(\.id).filter { library.entries[$0]?.isFolder == true && !above.contains($0) && $0 != id }
+        let below = (library.folders[id] ?? []).filter { !above.contains($0) && $0 != id }
         return Node(id: above + [id], title: library.entries[id]?.title ?? "", children: below.isEmpty ? nil : below.map { node($0, above: above + [id]) })
     }
 
@@ -191,7 +191,7 @@ private struct VaultFolders: View {
         guard let f = vault.folder else { return [] }
         if let row, row.last == f { return row }
         var path = [f], seen: Set<String> = [f]
-        while let up = library.parents[path[0]]?.first(where: { library.entries[$0]?.isFolder == true && !seen.contains($0) }), !library.roots.contains(path[0]) { path.insert(up, at: 0); seen.insert(up) }
+        while let up = library.folderParents[path[0]]?.first(where: { !seen.contains($0) }), !library.roots.contains(path[0]) { path.insert(up, at: 0); seen.insert(up) }
         return path
     }
 
@@ -276,7 +276,7 @@ private struct VaultToolbar: ToolbarContent {
                     Button("メモ・リンク") { vault.add(folder: false) }
                     Button("フォルダ") { vault.add(folder: true) }
                 } label: { Label("足す", systemImage: "plus") }
-                    .disabled(!vault.canEdit).help(vault.imported == nil ? "いまのフォルダに足す" : "写したものに封をしてから足せる")
+                    .disabled(!vault.canEdit).help(vault.imported == nil ? "いまのフォルダに足す" : "取り込みを確定すると足せる")
                 Button("編集") { if let e = vault.target { Task { await vault.edit(e.id) } } }
                     .keyboardShortcut("e", modifiers: .command).disabled(!vault.canEdit || vault.target == nil || vault.target?.hasOtherVersions == true)
                 Menu {
@@ -394,8 +394,8 @@ private struct VaultEditForm: View {
     }
 
     private func folders(_ d: Binding<VaultDraft>) -> some View {
-        // フォルダは、自分とその下には入れられない
-        let under = d.wrappedValue.isFolder ? library.under(d.wrappedValue.id) : []
+        // 自分とその下には入れられない
+        let under = library.under(d.wrappedValue.id)
         let all = library.entries.values.filter { $0.isFolder && !under.contains($0.id) }.sorted { ($0.title, $0.id) < ($1.title, $1.id) }
         let chosen = d.wrappedValue.folders.compactMap { library.entries[$0]?.title }
         return Menu {
@@ -441,26 +441,34 @@ private struct VaultPicture: View {
     }
 }
 
-/// 初めの封。写したものがそろっているかを、数で見せて、人が決める
+/// 取り込みの確定。写したものがそろっているかを、数で見せて、人が決める
 private struct VaultSeal: View {
     let vault: VaultModel
     let imported: VaultStore.Imported
+    @State private var asking = false
+
+    /// 帯にも、押したあとの確かめにも、同じことを書く
+    private static let effects = "確定すると、写したままのファイル(import.vault)を terrier の形式に作り直して置き換え、nou で消した資料の暗号文を捨てる。そのあと、足す・直す・消すができるようになる。アプリから元には戻せない。~/nou-export の書き出しと、nou のデータは残る。"
 
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("nou から写したもの(まだ封をしていない)").font(.headline).foregroundStyle(Lievre.text)
+                Text("nou から写したもの(取り込みは、まだ確定していない)").font(.headline).foregroundStyle(Lievre.text)
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 2) {
                     row("記録", "\(imported.records) 件(うち消した印 \(imported.tombstones) 件)", "\(imported.opened) 件を開けた", imported.opened == imported.records)
                     row("画像", "\(imported.pictures) 枚", "\(imported.present) 枚がそろっている", imported.present == imported.pictures)
                 }
                 Text(vault.canSeal
-                    ? "左の数が、terrier nou vault の出した数と同じか、中身がひととおり見えるかを確かめてから、封をする。封をすると、写したままの束(import.vault)を鍵付きの束に置き換え、消した資料の暗号文を捨てる。~/nou-export の書き出しは、そのまま残る。"
-                    : "数がそろうまで、封はできない。眺めることはできる。")
-                    .font(.callout).foregroundStyle(Lievre.muted).lineLimit(6)   // 高さに上限を置く。fixedSize だと、狭い幅で測られたときに 1 文字ずつ折り返した高さを求める
+                    ? "左の数が terrier nou vault の出した数と同じか、中身がひととおり見えるかを確かめる。" + Self.effects
+                    : "数がそろうまで、取り込みを確定できない。眺めることはできる。")
+                    .font(.callout).foregroundStyle(Lievre.muted).lineLimit(9)   // 高さに上限を置く。fixedSize だと、狭い幅で測られたときに 1 文字ずつ折り返した高さを求める
             }
             Spacer(minLength: 0)
-            Button("数を確かめた。封をする") { Task { await vault.seal() } }.disabled(!vault.canSeal || vault.sealing)
+            Button("中身を確かめた。取り込みを確定する") { asking = true }.disabled(!vault.canSeal || vault.sealing)
+                .confirmationDialog("取り込みを確定する?", isPresented: $asking) {
+                    Button("確定する") { Task { await vault.seal() } }
+                    Button("やめる", role: .cancel) {}
+                } message: { Text(Self.effects) }
         }
         .padding(16)
         .background(Lievre.accentSoft)

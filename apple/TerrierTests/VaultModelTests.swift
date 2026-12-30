@@ -140,7 +140,7 @@ final class VaultModelTests: XCTestCase {
         await m.open(recovery: code)
         XCTAssertEqual(m.state, .open); XCTAssertEqual(m.library?.entries.isEmpty, false)
         await m.seal()
-        XCTAssertTrue(m.message?.contains("封をできなかった") ?? false); XCTAssertNotNil(m.imported); XCTAssertEqual(m.library?.entries.isEmpty, false)
+        XCTAssertTrue(m.message?.contains("確定できなかった") ?? false); XCTAssertNotNil(m.imported); XCTAssertEqual(m.library?.entries.isEmpty, false)
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
         await m.seal()
         XCTAssertNil(m.message, "うまくいったら、前の知らせを残さない"); XCTAssertNil(m.imported)
@@ -165,7 +165,7 @@ final class VaultModelTests: XCTestCase {
         XCTAssertEqual(m.state, .open); XCTAssertEqual(m.problems.damagedFiles, ["import.vault"]); XCTAssertFalse(m.canSeal)
     }
 
-    /// 数を見せたあとに中身が変わったら、封をしない
+    /// 数を見せたあとに中身が変わったら、確定しない
     func testSealsOnlyWhatWasShown() async throws {
         let m = try await opened(), imp = root.appendingPathComponent("vault/sample/import.vault")
         var j = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: imp)) as? [String: Any])
@@ -176,7 +176,7 @@ final class VaultModelTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: imp.path))
     }
 
-    /// 封はできて、前のファイルの片付けだけができなかった
+    /// 確定はできて、前のファイルの片付けだけができなかった
     func testSealedEvenIfTidyingFails() async throws {
         let m = try await opened(), dir = root.appendingPathComponent("vault/sample"), fm = FileManager.default
         try fm.createDirectory(at: dir.appendingPathComponent("base"), withIntermediateDirectories: true)
@@ -299,7 +299,7 @@ final class VaultModelTests: XCTestCase {
 
     private func editable() async throws -> VaultModel {
         let m = try await opened()
-        XCTAssertFalse(m.canEdit, "封をするまでは直さない")
+        XCTAssertFalse(m.canEdit, "確定するまでは直さない")
         await m.seal()
         XCTAssertTrue(m.canEdit)
         return m
@@ -550,18 +550,18 @@ final class VaultModelTests: XCTestCase {
         }
     }
 
-    /// 封をする前の帯(長い説明)があっても、画面は窓の高さを越えない
+    /// 取り込みを確定する前の帯(長い説明)があっても、画面は窓の高さを越えない
     func testAnUnsealedVaultFitsTheWindow() async throws {
         try makeVault(more: 600)
         let lib = library(), m = lib.vault
-        try await check("封の前", lib, parts: ["vault-seal"] + Self.columns) {
+        try await check("確定の前", lib, parts: ["vault-seal"] + Self.columns) {
             if m.state != .open { await m.open(recovery: code) }
             XCTAssertEqual(m.state, .open); XCTAssertNotNil(m.imported)
             m.go(to: "i1")
         }
     }
 
-    /// 閉じた画面・知らせの帯・封のあと・編集も、同じに測る
+    /// 閉じた画面・知らせの帯・確定のあと・編集も、同じに測る
     func testOtherVaultScreensFitTheWindow() async throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let none = library()
@@ -588,7 +588,7 @@ final class VaultModelTests: XCTestCase {
         try fm.removeItem(at: late)
         await open(); await m.reload(); await m.seal()
         XCTAssertNil(m.imported)
-        try await check("封のあと", lib, parts: Self.columns) { await open() }
+        try await check("確定のあと", lib, parts: Self.columns) { await open() }
         try await check("編集", lib, parts: Self.columns) { await open(); if m.draft == nil { await m.edit("i1") }; XCTAssertNotNil(m.draft) }
     }
 }
