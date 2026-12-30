@@ -155,10 +155,11 @@ struct WallFixture {
         XCTFail("並べ直しが終わらない")
     }
 
+    /// 読み込みが済むまで待つ。前のカードが並んでいるだけでは、続きを読み終えたとは言えない
     func settle() async throws {
-        for _ in 0..<100 {
+        for _ in 0..<500 {
             try await Task.sleep(for: .milliseconds(20))
-            if model.wall.isEmpty || !model.wall.columns.joined().isEmpty { break }
+            if model.wall.isSettled, model.wall.isEmpty || !model.wall.columns.joined().isEmpty { break }
         }
         try await Task.sleep(for: .milliseconds(60))
     }
