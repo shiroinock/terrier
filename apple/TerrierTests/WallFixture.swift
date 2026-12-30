@@ -69,6 +69,8 @@ struct WallFixture {
         model = LibraryModel(cacheDir: tmp.appendingPathComponent("cache"), defaults: UserDefaults(suiteName: "terrier-wall-\(UUID().uuidString)")!,
                              env: ["TERRIER_ROOT": root.path], configFile: nil,
                              pictures: PictureStore(dir: images, session: URLSession(configuration: c)))
+        // どの試験も、本物の garenne は開かない
+        model.wall.openGarenne = { _ in XCTFail("garenne を開こうとした"); return nil }
         for i in posts.indices { try writeItem(i, posts[i], books: pasted[i] ?? []) }
         try publish(posts, pasted: pasted, cards: cards)
     }

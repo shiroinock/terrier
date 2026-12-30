@@ -17,6 +17,9 @@ struct WallCell: Identifiable, Hashable {
     let handle: String?
 
     var id: String { item.id }
+    /// 元のページ
+    var page: URL? { item.url.flatMap(URL.init(string:)).flatMap { ["http", "https"].contains($0.scheme?.lowercased()) ? $0 : nil } }
+    var pageLabel: String { handle == nil ? "元のページを開く" : "X で開く" }
     /// 索引の文は 600 字、引用は 300 字(どちらも Unicode の符号の数)で切り、終わりの空白を落として「…」を付けてある。
     /// 全部は、開いたときにファイルから読む
     let isCut: Bool
@@ -101,7 +104,12 @@ final class WallModel {
     /// 開いている資料。並びから外れても(貼って「まだ貼っていない」から消えても)、閉じるまでは出しておく
     private(set) var opened: WallCell?
     private(set) var creating = false
-    var onlyUnpasted = false { didSet { if oldValue != onlyUnpasted { opened = nil; reload(keepPlace: false) } } }
+    /// garenne に渡すために選んだ資料(選んだ順)
+    private(set) var picked: [String] = []
+    private(set) var isHanding = false
+    /// 試験では、本物の garenne を開かないように替える
+    @ObservationIgnored var openGarenne: @MainActor (URL) async -> String? = HandOver.open
+    var onlyUnpasted = false { didSet { if oldValue != onlyUnpasted { opened = nil; picked = []; reload(keepPlace: false) } } }
     /// つまみで決める、カードの幅の目安。実際の幅は、列が端から端までちょうど埋まるように決める
     var targetWidth: Double {
         didSet {
@@ -172,7 +180,7 @@ final class WallModel {
     /// 索引を読み直した(置き場を選び直したときは nil で呼んでから)。
     func update(index: LibraryIndex?, root: URL?) {
         if root != self.root {
-            members = [:]; pending = [:]; pendingBooks = []; textHeights = [:]; aspects = [:]; opened = nil; problem = nil
+            members = [:]; pending = [:]; pendingBooks = []; textHeights = [:]; aspects = [:]; opened = nil; picked = []; problem = nil
         }
         self.index = index
         self.root = root
@@ -216,7 +224,7 @@ final class WallModel {
         let same = filter == self.filter && search == self.search && generation > 0
         self.filter = filter
         self.search = search
-        if !same { opened = nil }
+        if !same { opened = nil; picked = [] }
         reload(keepPlace: same)
     }
 
@@ -232,6 +240,32 @@ final class WallModel {
         changedSinceOpen = false
     }
 
+    // MARK: garenne に渡す
+
+    func togglePick(_ id: String) {
+        if let i = picked.firstIndex(of: id) { picked.remove(at: i); return }
+        // 索引を読み直しているあいだは、もう無い資料のカードがまだ見えていることがある
+        if picked.count < HandOver.limit, ids.contains(id) { picked.append(id) }
+    }
+
+    /// 選んでいるあいだ、中身の下に空けておく高さ
+    var bottomRoom: CGFloat { picked.isEmpty ? 0 : PickBar.room }
+
+    func clearPicks() { picked = [] }
+
+    /// 渡せたら、渡したものの選択を外す。渡せなければ、選んだまま、わけを出す
+    @discardableResult
+    func handOver(_ ids: [String]) -> Task<Void, Never>? {
+        guard !isHanding else { return nil }   // 続けて押しても、2 度は渡さない
+        guard let url = HandOver.url(ids) else { problem = "この資料は、garenne に渡せない(ID の形が違う)。"; return nil }
+        problem = nil
+        isHanding = true
+        return Task {
+            defer { isHanding = false }
+            if let why = await openGarenne(url) { problem = why } else { picked.removeAll(where: ids.contains) }
+        }
+    }
+
     /// - Parameter keepPlace: 見ている場所を動かさず、読んであるところまで読み直す
     private func reload(keepPlace: Bool) {
         token += 1
@@ -240,7 +274,7 @@ final class WallModel {
         let want = keepPlace ? max(loaded, Self.page) : Self.page
         if !keepPlace { generation += 1; cells = [:]; clearPlaces(); scroller.scroll(to: 0) }
         loaded = 0
-        guard let index else { ids = []; cells = [:]; replacing = false; clearPlaces(); return }
+        guard let index else { ids = []; picked = []; cells = [:]; replacing = false; clearPlaces(); return }
         do {
             var list = try index.itemIDs(filter: filter, search: search)
             if case .collection(let book) = filter {
@@ -259,6 +293,8 @@ final class WallModel {
             ids = []
             problem = "索引を読めなかった: \(error)"
         }
+        // 並びから消えたものを、見えないまま渡さない(索引を読めなかったときは、全部外れる)
+        if !picked.isEmpty { let known = Set(ids); picked.removeAll { !known.contains($0) } }
         load(want, replace: true)
     }
 
@@ -402,7 +438,7 @@ final class WallModel {
         let before = spot, wasShown = shown
         change()
         guard let now = spot[id]?.y else { showCards(); return }
-        let target = min(max(0, seen.minY + now - y), max(0, contentHeight - seen.height)), move = target - seen.minY
+        let target = min(max(0, seen.minY + now - y), max(0, contentHeight + bottomRoom - seen.height)), move = target - seen.minY
         guard animated, Self.motion != nil else { scroller.scroll(to: target); showCards(at: target); return }
         // まず、見た目を変えずに全体をずらしてスクロールの場所を合わせ、そこから新しい場所へ動かす
         let after = spot
