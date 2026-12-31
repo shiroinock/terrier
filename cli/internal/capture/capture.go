@@ -3,6 +3,7 @@
 package capture
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -31,6 +32,7 @@ type Result struct {
 	// Sections are the CLI-owned body sections, in order: heading → text.
 	Sections []Section
 	Video    *Video
+	PDF      []byte
 }
 
 // Section is "## <Heading>\n\n<Text>".
@@ -132,6 +134,11 @@ func (f *Fetcher) Web(ctx context.Context, raw string) (*Result, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
+	bodyReader := bufio.NewReader(resp.Body)
+	prefix, _ := bodyReader.Peek(5)
+	if string(prefix) == "%PDF-" {
+		return readPDF(bodyReader, resp)
+	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" && !strings.Contains(ct, "html") && !strings.Contains(ct, "xml") {
 		return nil, fmt.Errorf("HTML ではない(%s)", ct)
 	}
@@ -139,7 +146,7 @@ func (f *Fetcher) Web(ctx context.Context, raw string) (*Result, error) {
 	if max <= 0 {
 		max = 10 << 20
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
+	body, err := io.ReadAll(io.LimitReader(bodyReader, max+1))
 	if err != nil {
 		return nil, err
 	}
