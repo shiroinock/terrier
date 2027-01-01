@@ -12,6 +12,7 @@ final class StatusModel {
         guard let code = x.lastFailure ?? x.lastError else { return nil }
         let reason: String = switch code {
         case "seen_dataless": "iCloud から x-seen.tsv を取り寄せられない (EDEADLK)"
+        case "seen_write": "x-seen.tsv を保存できない"
         case "seen_read": "x-seen.tsv を読めない"
         case "config_read": "config/x.yaml を読めない"
         case "post_write": "投稿を保存できない"

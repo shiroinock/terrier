@@ -468,6 +468,8 @@ func syncErrorText(reason string) string {
 	switch reason {
 	case "seen_dataless":
 		return "iCloud から x-seen.tsv を取り寄せられない (EDEADLK)"
+	case "seen_write":
+		return "x-seen.tsv を保存できない"
 	case "seen_read":
 		return "x-seen.tsv を読めない"
 	case "config_read":

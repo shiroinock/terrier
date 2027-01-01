@@ -292,7 +292,32 @@ func TestUnwrittenSeenEntriesAreNotCounted(t *testing.T) {
 	}
 	res := f.sync(nil)
 	st := f.state2()
-	if res.Created != 2 || res.Stopped != StopError || st.LastTotal == nil || *st.LastTotal != 0 {
+	if res.Created != 2 || res.Stopped != StopError || st.LastFailure != "seen_write" || st.LastTotal == nil || *st.LastTotal != 0 {
 		t.Fatalf("%+v total=%v", res, st.LastTotal)
+	}
+}
+
+func TestWriteFailureRestoresDisplayedTotalOnly(t *testing.T) {
+	f := newFixture(t, 1)
+	f.login()
+	f.sync(nil)
+	st := f.state2()
+	shared := st.manifest(f.root, 300)
+	shared.Total = 3
+	shared.LastFailure = "state_write"
+	shared.LastFailureAt = stamp(f.now.Add(time.Minute))
+	shared.ConsecutiveFailures = new(1)
+	shared.Used = 999
+	shared.BackfillDone = !st.BackfillDone
+	b, err := json.Marshal(map[string]any{"x": shared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.root, "index", "manifest.json"), b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := f.state2()
+	if got.LastTotal == nil || *got.LastTotal != 3 || got.Used() != st.Used() || got.BackfillDone != st.BackfillDone {
+		t.Fatal("共有先から表示用の件数だけを引き継げなかった")
 	}
 }

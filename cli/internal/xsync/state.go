@@ -90,7 +90,7 @@ func loadState(stateDir, root string) (State, error) {
 
 // 手元に書けず共有先にだけ残った失敗を次の回にも数える。
 // ログイン前・前回成功より古い記録は使わず、認証・予算・カーソルは
-// 共有先から復元しない。使うのは保存失敗の時刻と回数だけ。
+// 共有先から復元しない。使うのは保存失敗の時刻・回数と表示用の台帳件数だけ。
 func (st *State) restoreWriteFailure(root string) {
 	var prev struct{ X ManifestStatus }
 	b, err := os.ReadFile(filepath.Join(root, "index", "manifest.json"))
@@ -110,6 +110,9 @@ func (st *State) restoreWriteFailure(root string) {
 		if t, err := time.Parse(time.RFC3339, prior); err == nil && at.Before(t) {
 			return
 		}
+	}
+	if x.Total >= 0 {
+		st.LastTotal = new(x.Total)
 	}
 	st.ConsecutiveFailures = new(x.failureCount())
 	st.LastFailure, st.LastFailureAt = "state_write", stamp(at)

@@ -219,25 +219,28 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 
 // runner is one run of Sync.
 type runner struct {
-	o           *Options
-	res         *Result
-	st          *State
-	seen        *xseen.Set
-	cfg         Config
-	now         time.Time
-	keys        map[string]bool
-	per         int // resources a post costs (the most seen so far, at least perPost): the page is sized by it
-	obs         int // the most seen in this run (kept for the next run)
-	lib         *ingest.Library
-	colls       []string
-	sess        *session
-	partialPage bool
+	o            *Options
+	res          *Result
+	st           *State
+	seen         *xseen.Set
+	cfg          Config
+	now          time.Time
+	keys         map[string]bool
+	per          int // resources a post costs (the most seen so far, at least perPost): the page is sized by it
+	obs          int // the most seen in this run (kept for the next run)
+	lib          *ingest.Library
+	colls        []string
+	sess         *session
+	writeFailure string
 }
 
 // 途中で投稿を保存できなくても、その後に止まった理由を優先する。
 func (r *runner) outcome() (string, string) {
 	stop := r.res.Stopped
-	if r.partialPage || (r.res.Failed > 0 && (stop == "" || stop == StopBudget)) {
+	if r.writeFailure != "" {
+		return StopError, r.writeFailure
+	}
+	if r.res.Failed > 0 && (stop == "" || stop == StopBudget) {
 		return StopError, "post_write"
 	}
 	if stop == StopBudget {
@@ -253,7 +256,11 @@ func (r *runner) persist() error {
 	for k := range r.keys {
 		r.st.Keys = append(r.st.Keys, k)
 	}
-	return saveState(r.o.StateDir, r.o.Root, *r.st)
+	err := saveState(r.o.StateDir, r.o.Root, *r.st)
+	if err != nil {
+		r.writeFailure = "state_write"
+	}
+	return err
 }
 
 // checkDay starts a new count when the UTC day turned while the run was going. It is looked at before
@@ -364,7 +371,7 @@ func (r *runner) stop(ctx context.Context, err error) error {
 		res.Stopped = StopError
 		return ctx.Err()
 	case errors.Is(err, errPartialPage):
-		r.partialPage = true
+		r.writeFailure = "post_write"
 		res.Stopped = StopError
 		r.o.logf("X の読み込みを止めた: %v", err)
 		return nil
@@ -485,6 +492,7 @@ func (r *runner) page(ctx context.Context, size int, token string, fromBackfill 
 		}
 	}
 	if serr := r.seen.Save(); serr != nil {
+		r.writeFailure = "seen_write"
 		return "", fresh, known, fmt.Errorf("取り込み済みの控えを書けない: %w", serr)
 	}
 	r.st.LastTotal = new(r.seen.Len())
