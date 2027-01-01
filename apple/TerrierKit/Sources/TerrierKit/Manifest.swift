@@ -25,15 +25,32 @@ public struct Manifest: Decodable, Equatable, Sendable {
         }
     }
 
+    public struct XSync: Decodable, Equatable, Sendable {
+        public var connected: Bool
+        public var lastSuccess: String?
+        public var consecutiveFailures: Int?
+        public var lastFailure: String?
+        public var lastFailureAt: String?
+        public var lastError: String?
+        public var lastErrorAt: String?
+
+        enum CodingKeys: String, CodingKey {
+            case connected, lastSuccess = "last_success", consecutiveFailures = "consecutive_failures"
+            case lastFailure = "last_failure", lastFailureAt = "last_failure_at"
+            case lastError = "last_error", lastErrorAt = "last_error_at"
+        }
+    }
+
     public var version: Int
     public var generation: Int
     public var builtAt: String
     public var counts: [String: Int]
     public var files: [String: FileInfo]
     public var ingest: Ingest?
+    public var x: XSync?
 
     enum CodingKeys: String, CodingKey {
-        case version, generation, counts, files, ingest
+        case version, generation, counts, files, ingest, x
         case builtAt = "built_at"
     }
 

@@ -5,6 +5,22 @@ import TerrierKit
 
 @MainActor
 final class StatusModelTests: XCTestCase {
+    func testSyncStatus() throws {
+        func read(_ extra: String) throws -> Manifest.XSync? {
+            let json = #"{"version":1,"generation":2,"built_at":"now","counts":{},"files":{}"# + extra + "}"
+            return try JSONDecoder().decode(Manifest.self, from: Data(json.utf8)).x
+        }
+        XCTAssertNil(try read(""))
+        let old = try XCTUnwrap(read(#","x":{"connected":true,"last_run":"yesterday","last_error":"credits"}"#))
+        XCTAssertNil(old.lastSuccess)
+        XCTAssertNil(old.consecutiveFailures)
+        XCTAssertEqual(StatusModel.syncError(old), "X の利用残高不足または支出上限")
+        let x = try XCTUnwrap(read(#","x":{"connected":true,"last_success":"before","consecutive_failures":2,"last_failure":"seen_dataless","last_failure_at":"now"}"#))
+        XCTAssertEqual(x.lastSuccess, "before")
+        XCTAssertEqual(x.consecutiveFailures, 2)
+        XCTAssertEqual(StatusModel.syncError(x), "iCloud から x-seen.tsv を取り寄せられない (EDEADLK)（now）")
+    }
+
     var root: URL!
 
     override func setUpWithError() throws {

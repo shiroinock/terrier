@@ -394,7 +394,7 @@ func runXStatus(args []string) error {
 		return err
 	}
 	in, err := xsync.Status(o)
-	if err != nil {
+	if in == nil {
 		return err
 	}
 	switch {
@@ -405,11 +405,19 @@ func runXStatus(args []string) error {
 	default:
 		fmt.Printf("接続: @%s(%s から。トークンは %s)\n", in.Username, in.ConnectedAt, in.Store)
 	}
-	if !in.Enabled {
+	if in.ConfigUnavailable {
+		fmt.Println("同期: config/x.yaml を読めない")
+	} else if !in.Enabled {
 		fmt.Println("同期: config/x.yaml で止めている")
 	}
-	fmt.Printf("取り込み済み: %d 件\n", in.TakenIn)
-	fmt.Printf("今日(UTC)の resource: %d / %d\n", in.Used, in.Budget)
+	if in.SeenUnavailable {
+		fmt.Println("取り込み済み: 不明(x-seen.tsv を読めない)")
+	} else {
+		fmt.Printf("取り込み済み: %d 件\n", in.TakenIn)
+	}
+	if !in.ConfigUnavailable {
+		fmt.Printf("今日(UTC)の resource: %d / %d\n", in.Used, in.Budget)
+	}
 	switch {
 	case in.BackfillDone:
 		fmt.Println("古いブックマーク: 読み終えた")
@@ -429,10 +437,55 @@ func runXStatus(args []string) error {
 	case in.LastRescan != "":
 		fmt.Printf("見回り: %s に終えた\n", in.LastRescan)
 	}
-	if in.LastError != "" {
-		fmt.Printf("最後のエラー: %s(%s)\n", in.LastError, in.LastErrorAt)
+	if in.Connected {
+		success := in.LastSuccess
+		if success == "" {
+			success = "記録なし"
+		}
+		fmt.Printf("最後に成功した同期: %s\n", success)
+		if in.ConsecutiveFailures == nil {
+			fmt.Println("連続失敗: 記録なし")
+		} else {
+			fmt.Printf("連続失敗: %d 回\n", *in.ConsecutiveFailures)
+		}
+		reason, at := in.LastFailure, in.LastFailureAt
+		if reason == "" {
+			reason, at = in.LastError, in.LastErrorAt
+		}
+		if reason == "" {
+			fmt.Println("最後のエラー: 記録なし")
+		} else {
+			fmt.Printf("最後のエラー: %s(%s)\n", syncErrorText(reason), at)
+		}
 	}
-	return nil
+	return err
+}
+
+func syncErrorText(reason string) string {
+	switch reason {
+	case "seen_dataless":
+		return "iCloud から x-seen.tsv を取り寄せられない (EDEADLK)"
+	case "seen_write":
+		return "x-seen.tsv を保存できない"
+	case "seen_read":
+		return "x-seen.tsv を読めない"
+	case "config_read":
+		return "config/x.yaml を読めない"
+	case "post_write":
+		return "投稿を保存できない"
+	case "index_write":
+		return "索引を作れない"
+	case "state_write":
+		return "同期の状態を保存できない"
+	case xsync.StopLoginRequired:
+		return "再ログインが必要"
+	case xsync.StopCredits:
+		return "X の利用残高不足または支出上限"
+	case xsync.StopRateLimited:
+		return "X の回数上限"
+	default:
+		return "同期を完了できない"
+	}
 }
 
 func runXLogout(args []string) error {

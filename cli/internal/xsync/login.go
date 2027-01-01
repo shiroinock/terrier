@@ -220,8 +220,7 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 	if cfg, _, cerr := LoadConfig(o.Root); cerr == nil {
 		budget = cfg.DailyBudget
 	}
-	if merr := index.WriteXStatus(o.Root, ManifestStatus{Connected: true, LastRun: st.LastRun, Used: st.Used(), Budget: budget,
-		BackfillDone: st.BackfillDone, LastRescan: st.LastRescan, RescanHeld: heldPosts(st)}); merr != nil {
+	if merr := index.WriteXStatus(o.Root, st.manifest(o.Root, budget)); merr != nil {
 		telemetry.Logger().WarnContext(ctx, "x manifest not written", telemetry.Err(merr))
 	}
 	telemetry.Logger().InfoContext(ctx, "x login done", "store", o.Store.Name())
@@ -340,45 +339,42 @@ func Logout(ctx context.Context, o Options) (revoked bool, err error) {
 
 // Info is what `terrier x status` shows.
 type Info struct {
-	Connected     bool
-	Username      string
-	ConnectedAt   string
-	LoginRequired bool
-	Store         string
-	LastRun       string
-	LastCreated   int
-	LastMerged    int
-	LastError     string
-	LastErrorAt   string
-	LastRescan    string
-	RescanPhase   string // "" when no rescan is going on
-	Used, Budget  int
-	BackfillDone  bool
-	BackfillOpen  bool // a place to go on from is kept
-	TakenIn       int
-	Enabled       bool
+	Health
+	SeenUnavailable   bool
+	ConfigUnavailable bool
+	Connected         bool
+	Username          string
+	ConnectedAt       string
+	LoginRequired     bool
+	Store             string
+	LastRun           string
+	LastCreated       int
+	LastMerged        int
+	LastError         string
+	LastErrorAt       string
+	LastRescan        string
+	RescanPhase       string // "" when no rescan is going on
+	Used, Budget      int
+	BackfillDone      bool
+	BackfillOpen      bool // a place to go on from is kept
+	TakenIn           int
+	Enabled           bool
 }
 
 // Status reads the state; it asks nothing of X.
 func Status(o Options) (*Info, error) {
-	cfg, _, err := LoadConfig(o.Root)
-	if err != nil {
-		return nil, err
-	}
+	cfg, _, configErr := LoadConfig(o.Root)
 	st, err := loadState(o.StateDir, o.Root)
 	if err != nil {
 		return nil, err
 	}
 	now := o.now()
 	st.rollover(now)
-	seen, err := loadSeenCount(o.Root)
-	if err != nil {
-		return nil, err
-	}
-	return &Info{Connected: st.UserID != "", Username: st.Username, ConnectedAt: st.ConnectedAt, LoginRequired: st.LoginRequired,
+	seen, seenErr := loadSeenCount(o.Root)
+	return &Info{Health: st.Health, SeenUnavailable: seenErr != nil, ConfigUnavailable: configErr != nil, Connected: st.UserID != "", Username: st.Username, ConnectedAt: st.ConnectedAt, LoginRequired: st.LoginRequired,
 		Store: o.Store.Name(), LastRun: st.LastRun, LastCreated: st.LastCreated, LastMerged: st.LastMerged, LastError: st.LastError,
 		LastErrorAt: st.LastErrorAt, LastRescan: st.LastRescan, RescanPhase: rescanPhase(st), Used: st.Used(), Budget: cfg.DailyBudget, BackfillDone: st.BackfillDone,
-		BackfillOpen: st.BackfillToken != "", TakenIn: seen, Enabled: cfg.On()}, nil
+		BackfillOpen: st.BackfillToken != "", TakenIn: seen, Enabled: cfg.On()}, errors.Join(configErr, seenErr)
 }
 
 func rescanPhase(st State) string {
