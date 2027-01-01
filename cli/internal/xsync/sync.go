@@ -125,7 +125,7 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		}
 		st.record(now, stop, reason, 0)
 		serr := saveState(o.StateDir, o.Root, st)
-		merr := index.WriteXStatus(o.Root, st.manifest(cfg.DailyBudget))
+		merr := index.WriteXStatus(o.Root, st.manifest(o.Root, cfg.DailyBudget))
 		return errors.Join(cause, serr, merr)
 	}
 	if configErr != nil {
@@ -171,7 +171,7 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		st.PerPost = r.obs // what this run saw: one odd page does not shrink the pages for good
 	}
 	st.LastRun, st.LastCreated, st.LastMerged = stamp(now), res.Created, res.Merged
-	st.LastTotal = seen.Len()
+	st.LastTotal = new(seen.Len())
 	stop, reason := r.outcome()
 	res.BackfillDone = st.BackfillDone
 	// an index for what was written, or the first one (the manifest is where the app reads the state of
@@ -188,7 +188,7 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		case ierr != nil:
 			o.logf("索引を作れない: %v", ierr)
 			st.IndexPending = true
-			if reason == "" {
+			if reason == "" && res.Pages > 0 {
 				stop, reason = StopError, "index_write"
 			}
 		default:
@@ -202,7 +202,7 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		st.record(o.now(), StopError, "state_write", 0)
 		err = errors.Join(err, serr)
 	}
-	ms := st.manifest(cfg.DailyBudget)
+	ms := st.manifest(o.Root, cfg.DailyBudget)
 	if merr := index.WriteXStatus(o.Root, ms); merr != nil {
 		o.logf("manifest に書けない: %v", merr)
 	}

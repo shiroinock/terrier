@@ -254,9 +254,9 @@ func Rescan(ctx context.Context, ro RescanOptions) (*RescanResult, error) {
 	}
 	if !o.DryRun {
 		if total, err := loadSeenCount(o.Root); err == nil {
-			st.LastTotal = total
+			st.LastTotal = &total
 		}
-		ms := st.manifest(cfg.DailyBudget)
+		ms := st.manifest(o.Root, cfg.DailyBudget)
 		if merr := index.WriteXStatus(o.Root, ms); merr != nil {
 			o.logf("manifest に書けない: %v", merr)
 		}

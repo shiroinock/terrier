@@ -18,7 +18,7 @@ import (
 // it says where this Mac stands.
 type State struct {
 	Health
-	LastTotal   int    `json:"last_total,omitempty"`
+	LastTotal   *int   `json:"last_total,omitempty"`
 	UserID      string `json:"user_id,omitempty"`
 	Username    string `json:"username,omitempty"`
 	ConnectedAt string `json:"connected_at,omitempty"`
@@ -169,26 +169,48 @@ func loadSeenCount(root string) (int, error) {
 // 含まれるので、共有するのは固定の理由コードだけ。
 type Health struct {
 	LastSuccess         string `json:"last_success,omitempty"`
-	ConsecutiveFailures int    `json:"consecutive_failures"`
+	ConsecutiveFailures *int   `json:"consecutive_failures,omitempty"`
 	LastFailure         string `json:"last_failure,omitempty"`
 	LastFailureAt       string `json:"last_failure_at,omitempty"`
 }
 
+func (h Health) failureCount() int {
+	if h.ConsecutiveFailures == nil {
+		return 0
+	}
+	return *h.ConsecutiveFailures
+}
+
 func (st *State) record(at time.Time, stop, reason string, pages int) {
 	if reason != "" {
-		st.ConsecutiveFailures++
+		st.ConsecutiveFailures = new(st.failureCount() + 1)
 		st.LastFailure, st.LastFailureAt = reason, stamp(at)
 		st.LastError, st.LastErrorAt = stop, stamp(at)
 	} else if pages > 0 {
 		st.LastSuccess = stamp(at)
-		st.ConsecutiveFailures = 0
+		st.ConsecutiveFailures = new(0)
 		st.LastError, st.LastErrorAt = "", ""
 	}
 }
 
-func (st State) manifest(budget int) ManifestStatus {
+func (st State) manifest(root string, budget int) ManifestStatus {
+	// 旧版では手元に件数を保存していなかった。更新後初めての同期で
+	// 台帳を読めなければ、前回の共有済み件数だけを引き継ぐ。
+	total := 0
+	if st.LastTotal != nil {
+		total = *st.LastTotal
+	} else if st.LastRun != "" {
+		var prev struct {
+			X struct {
+				Total int `json:"taken_in"`
+			}
+		}
+		if b, err := os.ReadFile(filepath.Join(root, "index", "manifest.json")); err == nil && json.Unmarshal(b, &prev) == nil {
+			total = prev.X.Total
+		}
+	}
 	return ManifestStatus{Health: st.Health, Connected: true, LoginRequired: st.LoginRequired,
 		LastRun: st.LastRun, Created: st.LastCreated, Merged: st.LastMerged,
-		Used: st.Used(), Budget: budget, BackfillDone: st.BackfillDone, Total: st.LastTotal,
+		Used: st.Used(), Budget: budget, BackfillDone: st.BackfillDone, Total: total,
 		LastError: st.LastError, LastErrorAt: st.LastErrorAt, LastRescan: st.LastRescan, RescanHeld: heldPosts(st)}
 }

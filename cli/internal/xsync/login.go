@@ -220,7 +220,7 @@ func Login(ctx context.Context, o LoginOptions) (*xapi.User, error) {
 	if cfg, _, cerr := LoadConfig(o.Root); cerr == nil {
 		budget = cfg.DailyBudget
 	}
-	if merr := index.WriteXStatus(o.Root, st.manifest(budget)); merr != nil {
+	if merr := index.WriteXStatus(o.Root, st.manifest(o.Root, budget)); merr != nil {
 		telemetry.Logger().WarnContext(ctx, "x manifest not written", telemetry.Err(merr))
 	}
 	telemetry.Logger().InfoContext(ctx, "x login done", "store", o.Store.Name())

@@ -446,10 +446,10 @@ func runXStatus(args []string) error {
 			success = "記録なし"
 		}
 		fmt.Printf("最後に成功した同期: %s\n", success)
-		if in.LastSuccess == "" && in.ConsecutiveFailures == 0 {
+		if in.ConsecutiveFailures == nil {
 			fmt.Println("連続失敗: 記録なし")
 		} else {
-			fmt.Printf("連続失敗: %d 回\n", in.ConsecutiveFailures)
+			fmt.Printf("連続失敗: %d 回\n", *in.ConsecutiveFailures)
 		}
 		reason, at := in.LastFailure, in.LastFailureAt
 		if reason == "" {

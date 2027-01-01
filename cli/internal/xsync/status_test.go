@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -101,7 +102,7 @@ func TestSyncHealthSkipsAndRecovery(t *testing.T) {
 			t.Fatal("設定のエラーなし")
 		}
 		info, err := Status(o)
-		if err == nil || info == nil || info.ConsecutiveFailures != 1 || info.LastFailure != "config_read" || info.LastSuccess != first {
+		if err == nil || info == nil || info.failureCount() != 1 || info.LastFailure != "config_read" || info.LastSuccess != first {
 			t.Fatalf("status: %+v %v", info, err)
 		}
 	}
@@ -109,11 +110,11 @@ func TestSyncHealthSkipsAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := f.sync(func(o *Options) { o.BackfillOnly = true })
-	if r.Pages != 0 || f.state2().ConsecutiveFailures != 1 {
+	if r.Pages != 0 || f.state2().failureCount() != 1 {
 		t.Fatal("0ページで失敗が消えた")
 	}
 	f.sync(nil)
-	if st := f.state2(); st.ConsecutiveFailures != 0 || st.LastFailure != "config_read" || st.LastSuccess != stamp(f.now) {
+	if st := f.state2(); st.ConsecutiveFailures == nil || st.failureCount() != 0 || st.LastFailure != "config_read" || st.LastSuccess != stamp(f.now) {
 		t.Fatalf("復帰: %+v", st.Health)
 	}
 }
@@ -128,7 +129,7 @@ func TestFailureBeforeReadingSeen(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.sync(nil)
-	if st := f.state2(); st.ConsecutiveFailures != 1 || st.LastFailure != StopLoginRequired {
+	if st := f.state2(); st.failureCount() != 1 || st.LastFailure != StopLoginRequired {
 		t.Fatal(st.Health)
 	}
 	f.now = f.now.Add(24 * time.Hour)
@@ -143,7 +144,7 @@ func TestFailureBeforeReadingSeen(t *testing.T) {
 		t.Fatal(err)
 	}
 	var m struct{ X ManifestStatus }
-	if err := json.Unmarshal(b, &m); err != nil || m.X.Used != 0 || m.X.Budget != 0 || m.X.ConsecutiveFailures != 2 || m.X.LastFailure != "config_read" {
+	if err := json.Unmarshal(b, &m); err != nil || m.X.Used != 0 || m.X.Budget != 0 || m.X.failureCount() != 2 || m.X.LastFailure != "config_read" {
 		t.Fatalf("%+v %v", m.X, err)
 	}
 }
@@ -154,5 +155,62 @@ func TestStopAfterPostFailure(t *testing.T) {
 		if stop, last := r.outcome(); stop != reason || last != reason {
 			t.Errorf("%s: %s %s", reason, stop, last)
 		}
+	}
+}
+
+func TestLegacyStatusBeforeFirstResult(t *testing.T) {
+	f := newFixture(t, 2)
+	f.login()
+	f.sync(nil)
+	st := f.state2()
+	st.Health, st.LastTotal = Health{}, nil
+	st.LastError = StopCredits
+	if err := saveState(f.state, f.root, st); err != nil {
+		t.Fatal(err)
+	}
+	m := st.manifest(f.root, 300)
+	if m.ConsecutiveFailures != nil || m.Total != 2 {
+		t.Fatalf("旧版: %+v", m)
+	}
+	if err := os.Mkdir(filepath.Join(f.root, "config", "x.yaml"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Sync(context.Background(), f.opts()); err == nil {
+		t.Fatal("読み取り失敗が必要")
+	}
+	b, err := os.ReadFile(filepath.Join(f.root, "index", "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var man struct{ X ManifestStatus }
+	if err := json.Unmarshal(b, &man); err != nil || man.X.Total != 2 || man.X.failureCount() != 1 {
+		t.Fatalf("%+v %v", man.X, err)
+	}
+}
+
+func TestBudgetSkipWithPendingIndex(t *testing.T) {
+	f := newFixture(t, 1)
+	f.login()
+	f.sync(nil)
+	st := f.state2()
+	st.IndexPending = true
+	for i := 0; i < DefaultDailyBudget; i++ {
+		st.Keys = append(st.Keys, strconv.Itoa(i))
+	}
+	if err := saveState(f.state, f.root, st); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(f.root, "index")
+	if err := os.Rename(dir, dir+".bak"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(time.Minute)
+	r := f.sync(nil)
+	got := f.state2()
+	if r.Stopped != StopBudget || r.Pages != 0 || !got.IndexPending || got.LastSuccess != st.LastSuccess || got.failureCount() != 0 || got.LastFailure != "" {
+		t.Fatalf("%+v %+v", r, got.Health)
 	}
 }
