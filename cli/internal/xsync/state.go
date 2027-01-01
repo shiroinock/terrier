@@ -146,7 +146,7 @@ type ManifestStatus struct {
 	Created       int    `json:"created"`
 	Merged        int    `json:"merged"`
 	Used          int    `json:"resources_today"`
-	Budget        int    `json:"daily_budget"`
+	Budget        int    `json:"daily_budget,omitempty"`
 	BackfillDone  bool   `json:"backfill_done"`
 	Total         int    `json:"taken_in"`
 	LastError     string `json:"last_error,omitempty"`

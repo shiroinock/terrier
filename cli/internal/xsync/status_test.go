@@ -117,3 +117,42 @@ func TestSyncHealthSkipsAndRecovery(t *testing.T) {
 		t.Fatalf("復帰: %+v", st.Health)
 	}
 }
+
+func TestFailureBeforeReadingSeen(t *testing.T) {
+	f := newFixture(t, 1)
+	f.login()
+	f.sync(nil)
+	st := f.state2()
+	st.LoginRequired = true // 見回りがログイン切れを検出した
+	if err := saveState(f.state, f.root, st); err != nil {
+		t.Fatal(err)
+	}
+	f.sync(nil)
+	if st := f.state2(); st.ConsecutiveFailures != 1 || st.LastFailure != StopLoginRequired {
+		t.Fatal(st.Health)
+	}
+	f.now = f.now.Add(24 * time.Hour)
+	if err := os.WriteFile(filepath.Join(f.root, "config", "x.yaml"), []byte("daily_budget: -1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Sync(context.Background(), f.opts()); err == nil {
+		t.Fatal("不正な設定で成功した")
+	}
+	b, err := os.ReadFile(filepath.Join(f.root, "index", "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct{ X ManifestStatus }
+	if err := json.Unmarshal(b, &m); err != nil || m.X.Used != 0 || m.X.Budget != 0 || m.X.ConsecutiveFailures != 2 || m.X.LastFailure != "config_read" {
+		t.Fatalf("%+v %v", m.X, err)
+	}
+}
+
+func TestStopAfterPostFailure(t *testing.T) {
+	for _, reason := range []string{StopLoginRequired, StopCredits, StopRateLimited, StopError} {
+		r := runner{res: &Result{Failed: 1, Stopped: reason}}
+		if stop, last := r.outcome(); stop != reason || last != reason {
+			t.Errorf("%s: %s %s", reason, stop, last)
+		}
+	}
+}

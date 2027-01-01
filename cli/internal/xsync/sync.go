@@ -117,20 +117,21 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	st.rollover(now)
 	// 台帳を読めないときも、ロックを放す前に失敗を記録する。
-	fail := func(reason string, cause error) (*Result, error) {
+	fail := func(stop, reason string, cause error) error {
 		if o.DryRun || st.UserID == "" {
-			return nil, cause
+			return cause
 		}
-		st.record(now, StopError, reason, 0)
+		st.record(now, stop, reason, 0)
 		serr := saveState(o.StateDir, o.Root, st)
 		merr := index.WriteXStatus(o.Root, st.manifest(cfg.DailyBudget))
-		return nil, errors.Join(cause, serr, merr)
+		return errors.Join(cause, serr, merr)
 	}
 	if configErr != nil {
-		return fail("config_read", configErr)
+		cfg.DailyBudget = 0 // 未検証の値は共有しない
+		return nil, fail(StopError, "config_read", configErr)
 	}
-	st.rollover(now)
 	res.Used, res.BackfillDone = st.Used(), st.BackfillDone
 	if st.UserID == "" {
 		return nil, errors.New("X にログインしていない。terrier x login を流す")
@@ -141,17 +142,16 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 			// posts written before the login ran out are still waiting for their index
 			if _, ierr := index.Build(index.Options{Root: o.Root, StateDir: o.StateDir}); ierr == nil {
 				st.IndexPending = false
-				_ = saveState(o.StateDir, o.Root, st)
 			}
 		}
-		return res, nil
+		return res, fail(StopLoginRequired, StopLoginRequired, nil)
 	}
 	seen, err := xseen.Load(o.Root)
 	if err != nil {
 		if errors.Is(err, syscall.EDEADLK) {
-			return fail("seen_dataless", err)
+			return nil, fail(StopError, "seen_dataless", err)
 		}
-		return fail("seen_read", err)
+		return nil, fail(StopError, "seen_read", err)
 	}
 	r := &runner{o: &o, res: res, st: &st, seen: seen, cfg: cfg, now: now, keys: map[string]bool{}, per: max(perPost, st.PerPost)}
 	for _, k := range st.Keys {
@@ -172,13 +172,7 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 	}
 	st.LastRun, st.LastCreated, st.LastMerged = stamp(now), res.Created, res.Merged
 	st.LastTotal = seen.Len()
-	stop, reason := res.Stopped, res.Stopped
-	if stop == StopBudget {
-		reason = ""
-	}
-	if res.Failed > 0 {
-		stop, reason = StopError, "post_write"
-	}
+	stop, reason := r.outcome()
 	res.BackfillDone = st.BackfillDone
 	// an index for what was written, or the first one (the manifest is where the app reads the state of
 	// the sync). An index held back for being too soon after the last one is made at the next run.
@@ -219,18 +213,31 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 
 // runner is one run of Sync.
 type runner struct {
-	o     *Options
-	res   *Result
-	st    *State
-	seen  *xseen.Set
-	cfg   Config
-	now   time.Time
-	keys  map[string]bool
-	per   int // resources a post costs (the most seen so far, at least perPost): the page is sized by it
-	obs   int // the most seen in this run (kept for the next run)
-	lib   *ingest.Library
-	colls []string
-	sess  *session
+	o           *Options
+	res         *Result
+	st          *State
+	seen        *xseen.Set
+	cfg         Config
+	now         time.Time
+	keys        map[string]bool
+	per         int // resources a post costs (the most seen so far, at least perPost): the page is sized by it
+	obs         int // the most seen in this run (kept for the next run)
+	lib         *ingest.Library
+	colls       []string
+	sess        *session
+	partialPage bool
+}
+
+// 途中で投稿を保存できなくても、その後に止まった理由を優先する。
+func (r *runner) outcome() (string, string) {
+	stop := r.res.Stopped
+	if r.partialPage || (r.res.Failed > 0 && (stop == "" || stop == StopBudget)) {
+		return StopError, "post_write"
+	}
+	if stop == StopBudget {
+		return "", ""
+	}
+	return stop, stop
 }
 
 // persist writes the state: the resources counted today, and where the backfill stands. It is done after
@@ -350,6 +357,11 @@ func (r *runner) stop(ctx context.Context, err error) error {
 	case ctx.Err() != nil:
 		res.Stopped = StopError
 		return ctx.Err()
+	case errors.Is(err, errPartialPage):
+		r.partialPage = true
+		res.Stopped = StopError
+		r.o.logf("X の読み込みを止めた: %v", err)
+		return nil
 	case errors.Is(err, errLoginRequired) || (errors.As(err, &xe) && xe.Rejected()):
 		res.Stopped = StopLoginRequired
 		r.st.LoginRequired = true
