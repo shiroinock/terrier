@@ -14,8 +14,25 @@ import (
 )
 
 func TestXSyncDryRunEnablesMaterialization(t *testing.T) {
+	checkMaterialization(t, runXSync, "X にログインしていない", "--dry-run")
+}
+
+func TestXRescanDryRunEnablesMaterialization(t *testing.T) {
+	checkMaterialization(t, runXRescan, "X にログインしていない", "--dry-run")
+}
+
+func TestIngestEnablesMaterialization(t *testing.T) {
+	checkMaterialization(t, runIngest, "")
+}
+
+func TestSummarizeDryRunEnablesMaterialization(t *testing.T) {
+	checkMaterialization(t, runSummarize, "", "--dry-run")
+}
+
+func checkMaterialization(t *testing.T, run func([]string) error, wantErr string, args ...string) {
+	t.Helper()
 	// プロセス全体に効くため、ポリシーを変更するのは子だけにする。
-	const parent = "TERRIER_TEST_XSYNC_POLICY_PARENT"
+	const parent = "TERRIER_TEST_MATERIALIZE_POLICY_PARENT"
 	if os.Getenv(parent) != strconv.Itoa(os.Getppid()) {
 		home := t.TempDir()
 		exe, err := os.Executable()
@@ -60,13 +77,17 @@ func TestXSyncDryRunEnablesMaterialization(t *testing.T) {
 
 	policy(set, off)
 	if got := policy(get, 0); got != off {
-		t.Fatalf("runXSync 前の取り寄せ = %d, want OFF (%d)", got, off)
+		t.Fatalf("実行前の取り寄せ = %d, want OFF (%d)", got, off)
 	}
-	err := runXSync([]string{"--dry-run", "--root", root})
+	err := run(append(args, "--root", root))
 	if got := policy(get, 0); got != on {
-		t.Errorf("runXSync 後の取り寄せ = %d, want ON (%d)", got, on)
+		t.Errorf("実行後の取り寄せ = %d, want ON (%d)", got, on)
 	}
-	if err == nil || !strings.Contains(err.Error(), "X にログインしていない") {
-		t.Errorf("未ログインのエラーを期待したが runXSync は %v を返した", err)
+	if wantErr == "" {
+		if err != nil {
+			t.Errorf("空の置き場での実行に失敗: %v", err)
+		}
+	} else if err == nil || !strings.Contains(err.Error(), wantErr) {
+		t.Errorf("未ログインのエラー %q を期待したが %v を返した", wantErr, err)
 	}
 }

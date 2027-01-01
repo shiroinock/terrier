@@ -332,13 +332,21 @@ func parseN(fs *flag.FlagSet, args []string, min, max int) ([]string, error) {
 	return pos, nil
 }
 
+// launchd の定期ジョブは未取得の資料も読む。未取得のまま数える check には使わない。
+func jobRoot(root string) (string, error) {
+	if err := allowMaterialization(); err != nil {
+		return "", fmt.Errorf("iCloud のファイルの取り寄せを有効にできない: %w", err)
+	}
+	return config.Root(root)
+}
+
 func runIngest(args []string) error {
 	fs := flag.NewFlagSet("ingest", flag.ContinueOnError)
 	root := fs.String("root", "", "置き場")
 	if _, err := parse(fs, args, 0); err != nil {
 		return err
 	}
-	r, err := config.Root(*root)
+	r, err := jobRoot(*root)
 	if err != nil {
 		return err
 	}
@@ -434,7 +442,7 @@ func runSummarize(args []string) error {
 	if err != nil {
 		return err
 	}
-	r, err := config.Root(*root)
+	r, err := jobRoot(*root)
 	if err != nil {
 		return err
 	}
