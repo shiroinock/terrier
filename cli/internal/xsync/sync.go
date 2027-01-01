@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/shiroinock/terrier/cli/internal/index"
@@ -90,12 +91,9 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 	if st, err := os.Stat(o.Root); err != nil || !st.IsDir() {
 		return nil, fmt.Errorf("置き場 %s が開けない(iCloud がまだ無い・パスの打ち間違い?)。作らずに止める", o.Root)
 	}
-	cfg, warn, err := LoadConfig(o.Root)
-	if err != nil {
-		return nil, err
-	}
+	cfg, warn, configErr := LoadConfig(o.Root)
 	res := &Result{Warnings: warn, Budget: cfg.DailyBudget}
-	if !cfg.On() {
+	if configErr == nil && !cfg.On() {
 		res.Disabled = true
 		return res, nil
 	}
@@ -119,6 +117,19 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 台帳を読めないときも、ロックを放す前に失敗を記録する。
+	fail := func(reason string, cause error) (*Result, error) {
+		if o.DryRun || st.UserID == "" {
+			return nil, cause
+		}
+		st.record(now, StopError, reason, 0)
+		serr := saveState(o.StateDir, o.Root, st)
+		merr := index.WriteXStatus(o.Root, st.manifest(cfg.DailyBudget))
+		return nil, errors.Join(cause, serr, merr)
+	}
+	if configErr != nil {
+		return fail("config_read", configErr)
+	}
 	st.rollover(now)
 	res.Used, res.BackfillDone = st.Used(), st.BackfillDone
 	if st.UserID == "" {
@@ -137,7 +148,10 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 	}
 	seen, err := xseen.Load(o.Root)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, syscall.EDEADLK) {
+			return fail("seen_dataless", err)
+		}
+		return fail("seen_read", err)
 	}
 	r := &runner{o: &o, res: res, st: &st, seen: seen, cfg: cfg, now: now, keys: map[string]bool{}, per: max(perPost, st.PerPost)}
 	for _, k := range st.Keys {
@@ -157,10 +171,13 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		st.PerPost = r.obs // what this run saw: one odd page does not shrink the pages for good
 	}
 	st.LastRun, st.LastCreated, st.LastMerged = stamp(now), res.Created, res.Merged
-	if res.Stopped == "" || res.Stopped == StopBudget {
-		st.LastError, st.LastErrorAt = "", ""
-	} else {
-		st.LastError, st.LastErrorAt = res.Stopped, stamp(now)
+	st.LastTotal = seen.Len()
+	stop, reason := res.Stopped, res.Stopped
+	if stop == StopBudget {
+		reason = ""
+	}
+	if res.Failed > 0 {
+		stop, reason = StopError, "post_write"
 	}
 	res.BackfillDone = st.BackfillDone
 	// an index for what was written, or the first one (the manifest is where the app reads the state of
@@ -177,15 +194,21 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		case ierr != nil:
 			o.logf("索引を作れない: %v", ierr)
 			st.IndexPending = true
+			if reason == "" {
+				stop, reason = StopError, "index_write"
+			}
 		default:
 			st.IndexPending = wrote && !ir.Published
 		}
 	}
-	if serr := r.persist(); serr != nil && err == nil {
-		err = serr
+	previous := st.Health
+	st.record(o.now(), stop, reason, res.Pages)
+	if serr := r.persist(); serr != nil {
+		st.Health = previous
+		st.record(o.now(), StopError, "state_write", 0)
+		err = errors.Join(err, serr)
 	}
-	ms := ManifestStatus{Connected: true, LoginRequired: st.LoginRequired, LastRun: st.LastRun, Created: res.Created, Merged: res.Merged,
-		Used: res.Used, Budget: cfg.DailyBudget, BackfillDone: st.BackfillDone, Total: seen.Len(), LastError: st.LastError, LastErrorAt: st.LastErrorAt, LastRescan: st.LastRescan, RescanHeld: heldPosts(st)}
+	ms := st.manifest(cfg.DailyBudget)
 	if merr := index.WriteXStatus(o.Root, ms); merr != nil {
 		o.logf("manifest に書けない: %v", merr)
 	}

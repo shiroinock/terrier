@@ -253,10 +253,10 @@ func Rescan(ctx context.Context, ro RescanOptions) (*RescanResult, error) {
 		res.Phase = r.rs.Phase
 	}
 	if !o.DryRun {
-		total, _ := loadSeenCount(o.Root)
-		ms := ManifestStatus{Connected: true, LoginRequired: st.LoginRequired, LastRun: st.LastRun, Created: st.LastCreated, Merged: st.LastMerged,
-			Used: st.Used(), Budget: cfg.DailyBudget, BackfillDone: st.BackfillDone, Total: total, LastError: st.LastError, LastErrorAt: st.LastErrorAt,
-			LastRescan: st.LastRescan, RescanHeld: heldPosts(st)}
+		if total, err := loadSeenCount(o.Root); err == nil {
+			st.LastTotal = total
+		}
+		ms := st.manifest(cfg.DailyBudget)
 		if merr := index.WriteXStatus(o.Root, ms); merr != nil {
 			o.logf("manifest に書けない: %v", merr)
 		}

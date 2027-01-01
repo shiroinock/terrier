@@ -119,6 +119,25 @@ func TestXLogsHideContentByDefault(t *testing.T) {
 			t.Fatalf("%v → %d", args, code)
 		}
 	}
+	seen := filepath.Join(root, "config", "x-seen.tsv")
+	if err := os.Rename(seen, seen+".bak"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(seen, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := runXSync([]string{"--root", root}); err == nil {
+		t.Fatal("台帳を読めた")
+	}
+	out, err := output(t, "x", "status", "--root", root)
+	if err == nil {
+		t.Fatal("読めない件数を成功扱いした")
+	}
+	for _, want := range []string{"取り込み済み: 不明", "連続失敗: 1 回", "最後に成功した同期:", "最後のエラー: x-seen.tsv を読めない"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%s がない: %s", want, out)
+		}
+	}
 	log := cliLog(t, state)
 	for _, secret := range []string{"SECRET-POST-TEXT", "fake_account", "fake_author", "架空の", "作り物の名前", "ACCESS-SECRET", "REFRESH-SECRET", tmp} {
 		if strings.Contains(log, secret) {

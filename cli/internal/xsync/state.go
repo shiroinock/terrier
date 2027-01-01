@@ -17,6 +17,8 @@ import (
 // State is the work state of the sync of one library on this Mac. It is not in the library (iCloud):
 // it says where this Mac stands.
 type State struct {
+	Health
+	LastTotal   int    `json:"last_total,omitempty"`
 	UserID      string `json:"user_id,omitempty"`
 	Username    string `json:"username,omitempty"`
 	ConnectedAt string `json:"connected_at,omitempty"`
@@ -137,6 +139,7 @@ func (st *State) Used() int { return len(dedupe(append([]string(nil), st.Keys...
 // ManifestStatus is the "x" block of index/manifest.json: what the app can show. It holds numbers
 // and states, never a name or a text.
 type ManifestStatus struct {
+	Health
 	Connected     bool   `json:"connected"`
 	LoginRequired bool   `json:"login_required,omitempty"`
 	LastRun       string `json:"last_run,omitempty"`
@@ -160,4 +163,32 @@ func loadSeenCount(root string) (int, error) {
 		return 0, err
 	}
 	return s.Len(), nil
+}
+
+// Health は同期の結果だけを記録する。エラー本文にはパスや応答が
+// 含まれるので、共有するのは固定の理由コードだけ。
+type Health struct {
+	LastSuccess         string `json:"last_success,omitempty"`
+	ConsecutiveFailures int    `json:"consecutive_failures"`
+	LastFailure         string `json:"last_failure,omitempty"`
+	LastFailureAt       string `json:"last_failure_at,omitempty"`
+}
+
+func (st *State) record(at time.Time, stop, reason string, pages int) {
+	if reason != "" {
+		st.ConsecutiveFailures++
+		st.LastFailure, st.LastFailureAt = reason, stamp(at)
+		st.LastError, st.LastErrorAt = stop, stamp(at)
+	} else if pages > 0 {
+		st.LastSuccess = stamp(at)
+		st.ConsecutiveFailures = 0
+		st.LastError, st.LastErrorAt = "", ""
+	}
+}
+
+func (st State) manifest(budget int) ManifestStatus {
+	return ManifestStatus{Health: st.Health, Connected: true, LoginRequired: st.LoginRequired,
+		LastRun: st.LastRun, Created: st.LastCreated, Merged: st.LastMerged,
+		Used: st.Used(), Budget: budget, BackfillDone: st.BackfillDone, Total: st.LastTotal,
+		LastError: st.LastError, LastErrorAt: st.LastErrorAt, LastRescan: st.LastRescan, RescanHeld: heldPosts(st)}
 }
