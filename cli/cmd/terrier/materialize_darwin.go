@@ -6,7 +6,7 @@ import (
 )
 
 // launchd から起動すると、未ダウンロードのファイルを読むたびに
-// EDEADLK で失敗し得る。同期中は Go がどのスレッドで読んでも
+// EDEADLK で失敗し得る。定期ジョブの実行中は Go がどのスレッドで読んでも
 // 取り寄せられるようにする。Apple TN3150、setiopolicy_np(3) 参照。
 func allowMaterialization() error {
 	// 配布版は CGO 無効。XNU bsd/sys/resource_private.h の
