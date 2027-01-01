@@ -97,7 +97,7 @@ func runXSync(args []string) error {
 	if _, err := parse(fs, args, 0); err != nil {
 		return err
 	}
-	r, err := config.Root(*root)
+	r, err := jobRoot(*root)
 	if err != nil {
 		return err
 	}
@@ -158,7 +158,7 @@ func runXRescan(args []string) error {
 	if _, err := parse(fs, args, 0); err != nil {
 		return err
 	}
-	r, err := config.Root(*root)
+	r, err := jobRoot(*root)
 	if err != nil {
 		return err
 	}
