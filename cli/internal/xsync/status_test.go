@@ -321,3 +321,20 @@ func TestWriteFailureRestoresDisplayedTotalOnly(t *testing.T) {
 		t.Fatal("共有先から表示用の件数だけを引き継げなかった")
 	}
 }
+
+func TestIndexFailureStopsSync(t *testing.T) {
+	f := newFixture(t, 1)
+	f.login()
+	dir := filepath.Join(f.root, "index")
+	if err := os.Rename(dir, dir+".bak"); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Sync(context.Background(), f.opts())
+	st := f.state2()
+	if err == nil || r == nil || r.Pages == 0 || r.Stopped != StopError || st.LastFailure != "index_write" || !st.IndexPending {
+		t.Fatalf("%+v %v %+v", r, err, st.Health)
+	}
+}

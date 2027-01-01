@@ -194,6 +194,8 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 			st.IndexPending = true
 			if reason == "" && res.Pages > 0 {
 				stop, reason = StopError, "index_write"
+				res.Stopped = stop
+				err = fmt.Errorf("索引を作れない: %w", ierr)
 			}
 		default:
 			st.IndexPending = wrote && !ir.Published
@@ -206,6 +208,7 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 			st.Health = previous
 			st.record(o.now(), StopError, "state_write", 0)
 		}
+		res.Stopped = StopError
 		err = errors.Join(err, serr)
 	}
 	ms := st.manifest(o.Root, cfg.DailyBudget)
