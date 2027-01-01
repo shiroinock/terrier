@@ -198,8 +198,10 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 	previous := st.Health
 	st.record(o.now(), stop, reason, res.Pages)
 	if serr := r.persist(); serr != nil {
-		st.Health = previous
-		st.record(o.now(), StopError, "state_write", 0)
+		if res.Pages > 0 || reason != "" {
+			st.Health = previous
+			st.record(o.now(), StopError, "state_write", 0)
+		}
 		err = errors.Join(err, serr)
 	}
 	ms := st.manifest(o.Root, cfg.DailyBudget)

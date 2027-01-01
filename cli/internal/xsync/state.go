@@ -77,6 +77,11 @@ func loadState(stateDir, root string) (State, error) {
 	if err := json.Unmarshal(b, &st); err != nil {
 		return State{}, errors.New("X の状態のファイルが読めない(消せば login からやり直せる)")
 	}
+	// 旧版のエラーは、次の成功や再ログインで LastError が消える前に
+	// 引き継ぐ。何回連続したかは旧版からは分からない。
+	if st.LastFailure == "" && st.LastError != "" {
+		st.LastFailure, st.LastFailureAt = st.LastError, st.LastErrorAt
+	}
 	return st, nil
 }
 

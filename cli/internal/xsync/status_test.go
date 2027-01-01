@@ -214,3 +214,32 @@ func TestBudgetSkipWithPendingIndex(t *testing.T) {
 		t.Fatalf("%+v %+v", r, got.Health)
 	}
 }
+
+func TestLegacyFailureSurvivesSuccess(t *testing.T) {
+	f := newFixture(t, 1)
+	f.login()
+	st := f.state2()
+	st.LastError, st.LastErrorAt = StopCredits, stamp(f.now)
+	if err := saveState(f.state, f.root, st); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(time.Hour)
+	f.sync(nil)
+	got := f.state2()
+	if got.LastFailure != StopCredits || got.LastFailureAt != st.LastErrorAt || got.LastError != "" || got.LastSuccess != stamp(f.now) {
+		t.Fatalf("%+v", got.Health)
+	}
+}
+
+func TestRescanPersistsCurrentTotal(t *testing.T) {
+	f := rescanFixture(t, 2)
+	st := f.state2()
+	st.LastTotal = new(1)
+	if err := saveState(f.state, f.root, st); err != nil {
+		t.Fatal(err)
+	}
+	f.rescan(nil)
+	if got := f.state2(); got.LastTotal == nil || *got.LastTotal != 2 {
+		t.Fatal("見回り後の手元の件数が古い")
+	}
+}
