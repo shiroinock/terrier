@@ -125,6 +125,9 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		}
 		st.record(now, stop, reason, 0)
 		serr := saveState(o.StateDir, o.Root, st)
+		if serr != nil {
+			st.LastError, st.LastFailure = StopError, "state_write"
+		}
 		merr := index.WriteXStatus(o.Root, st.manifest(o.Root, cfg.DailyBudget))
 		return errors.Join(cause, serr, merr)
 	}
@@ -161,6 +164,8 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		r.plan()
 		return res, nil
 	}
+	// 台帳の読み取りまたは保存が成功した時点の件数だけを使う。
+	st.LastTotal = new(seen.Len())
 	err = r.run(ctx)
 	if err != nil && res.Stopped == "" {
 		res.Stopped = StopError
@@ -171,7 +176,6 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		st.PerPost = r.obs // what this run saw: one odd page does not shrink the pages for good
 	}
 	st.LastRun, st.LastCreated, st.LastMerged = stamp(now), res.Created, res.Merged
-	st.LastTotal = new(seen.Len())
 	stop, reason := r.outcome()
 	res.BackfillDone = st.BackfillDone
 	// an index for what was written, or the first one (the manifest is where the app reads the state of
@@ -483,6 +487,7 @@ func (r *runner) page(ctx context.Context, size int, token string, fromBackfill 
 	if serr := r.seen.Save(); serr != nil {
 		return "", fresh, known, fmt.Errorf("取り込み済みの控えを書けない: %w", serr)
 	}
+	r.st.LastTotal = new(r.seen.Len())
 	if failed == 0 {
 		r.st.Walked = true // a whole page is taken in: from here on a run reads the newest first, then the backfill
 	}

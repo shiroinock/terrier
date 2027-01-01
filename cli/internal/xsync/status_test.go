@@ -3,6 +3,7 @@ package xsync
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -241,5 +242,57 @@ func TestRescanPersistsCurrentTotal(t *testing.T) {
 	f.rescan(nil)
 	if got := f.state2(); got.LastTotal == nil || *got.LastTotal != 2 {
 		t.Fatal("見回り後の手元の件数が古い")
+	}
+}
+
+func TestOnlyManifestWritable(t *testing.T) {
+	f := newFixture(t, 1)
+	f.login()
+	f.sync(nil)
+	dir := filepath.Dir(statePath(f.state, f.root))
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0700)
+	if probe, err := os.CreateTemp(dir, "probe"); err == nil {
+		probe.Close()
+		t.Skip("書き込み禁止でも書ける実行ユーザー")
+	}
+	for n := 1; n <= 2; n++ {
+		f.now = f.now.Add(time.Minute)
+		if _, err := Sync(context.Background(), f.opts()); err == nil {
+			t.Fatal("保存に失敗しなかった")
+		}
+		info, err := Status(f.opts())
+		if err != nil || info.failureCount() != n || info.LastFailure != "state_write" {
+			t.Fatalf("%+v %v", info, err)
+		}
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(time.Minute)
+	f.sync(nil)
+	if got := f.state2(); got.failureCount() != 0 || got.LastFailure != "state_write" || got.LastSuccess != stamp(f.now) {
+		t.Fatal(got.Health)
+	}
+}
+
+func TestUnwrittenSeenEntriesAreNotCounted(t *testing.T) {
+	f := newFixture(t, 2)
+	f.login()
+	// 台帳を読み終えてから、保存する前に書き込めない状態にする。
+	f.x.fail = func(r *http.Request) (int, string) {
+		if filepath.Base(r.URL.Path) == "bookmarks" {
+			if err := os.MkdirAll(xseen.Path(f.root), 0700); err != nil {
+				t.Error(err)
+			}
+		}
+		return 0, ""
+	}
+	res := f.sync(nil)
+	st := f.state2()
+	if res.Created != 2 || res.Stopped != StopError || st.LastTotal == nil || *st.LastTotal != 0 {
+		t.Fatalf("%+v total=%v", res, st.LastTotal)
 	}
 }

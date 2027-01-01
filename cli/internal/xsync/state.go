@@ -82,7 +82,38 @@ func loadState(stateDir, root string) (State, error) {
 	if st.LastFailure == "" && st.LastError != "" {
 		st.LastFailure, st.LastFailureAt = st.LastError, st.LastErrorAt
 	}
+	if st.UserID != "" {
+		st.restoreWriteFailure(root)
+	}
 	return st, nil
+}
+
+// 手元に書けず共有先にだけ残った失敗を次の回にも数える。
+// ログイン前・前回成功より古い記録は使わず、認証・予算・カーソルは
+// 共有先から復元しない。使うのは保存失敗の時刻と回数だけ。
+func (st *State) restoreWriteFailure(root string) {
+	var prev struct{ X ManifestStatus }
+	b, err := os.ReadFile(filepath.Join(root, "index", "manifest.json"))
+	if err != nil || json.Unmarshal(b, &prev) != nil {
+		return
+	}
+	x := prev.X
+	if !x.Connected || x.LastFailure != "state_write" || x.LastSuccess != st.LastSuccess ||
+		x.failureCount() <= st.failureCount() || x.failureCount() >= 1<<31-1 {
+		return
+	}
+	at, err := time.Parse(time.RFC3339, x.LastFailureAt)
+	if err != nil {
+		return
+	}
+	for _, prior := range []string{st.ConnectedAt, st.LastSuccess, st.LastFailureAt} {
+		if t, err := time.Parse(time.RFC3339, prior); err == nil && at.Before(t) {
+			return
+		}
+	}
+	st.ConsecutiveFailures = new(x.failureCount())
+	st.LastFailure, st.LastFailureAt = "state_write", stamp(at)
+	st.LastError, st.LastErrorAt = StopError, stamp(at)
 }
 
 func saveState(stateDir, root string, st State) error {
