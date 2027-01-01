@@ -243,9 +243,6 @@ func (r *runner) outcome() (string, string) {
 	if r.writeFailure != "" {
 		return StopError, r.writeFailure
 	}
-	if r.res.Failed > 0 && (stop == "" || stop == StopBudget) {
-		return StopError, "post_write"
-	}
 	if stop == StopBudget {
 		return "", ""
 	}
