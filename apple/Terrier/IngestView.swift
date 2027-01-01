@@ -53,8 +53,12 @@ struct IngestView: View {
     private func xSync(_ x: Manifest.XSync) -> some View {
         Card(title: "X ブックマークの同期") {
             let failing = (x.consecutiveFailures ?? 0) > 0
-            Text("最後に成功した同期　\(x.lastSuccess ?? "記録なし")")
-                .foregroundStyle(Lievre.text)
+            if let at = x.lastSuccess, let date = DateText.parse(at) {
+                Text("最後に成功した同期　\(Self.relative(date))").font(.title3).foregroundStyle(Lievre.text)
+                Text(at).font(.caption).foregroundStyle(Lievre.subtle)
+            } else {
+                Text("最後に成功した同期　\(x.lastSuccess ?? "記録なし")").foregroundStyle(Lievre.text)
+            }
             Text("連続失敗　\(x.consecutiveFailures.map { "\($0) 回" } ?? "記録なし")")
                 .foregroundStyle(failing ? Lievre.danger : Lievre.text)
             Text("最後のエラー　\(StatusModel.syncError(x) ?? "記録なし")")

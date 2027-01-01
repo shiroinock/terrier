@@ -7,6 +7,17 @@ import TerrierKit
 @MainActor
 @Observable
 final class StatusModel {
+    static func xFailureCount(_ manifest: Manifest?) -> Int {
+        guard let x = manifest?.x, x.connected else { return 0 }
+        return max(0, x.consecutiveFailures ?? 0)
+    }
+
+    // 何回続いても、対処する問題は X 同期の 1 件。実際の回数は左下に出す。
+    static func ingestIssueCount(_ manifest: Manifest?, inboxFailed: Int) -> Int {
+        let captures = manifest?.ingest?.captureFailedTotal ?? 0
+        return captures + inboxFailed + (xFailureCount(manifest) > 0 ? 1 : 0)
+    }
+
     // 復帰後も直近の失敗を残す。旧版には回復前のエラーしかない。
     static func syncError(_ x: Manifest.XSync) -> String? {
         guard let code = x.lastFailure ?? x.lastError else { return nil }
