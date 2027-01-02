@@ -2,16 +2,15 @@ package capture
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
-
-	"context"
-	"os/exec"
 	"time"
 )
 
@@ -19,26 +18,27 @@ func readPDF(ctx context.Context, body io.Reader, resp *http.Response) (*Result,
 	if resp.StatusCode == http.StatusPartialContent {
 		return nil, errors.New("PDF の一部しか届かなかった")
 	}
-	max := int64(50 << 20)
+	limit := int64(50 << 20)
 	if value := os.Getenv("TERRIER_MAX_PDF_BYTES"); value != "" {
 		n, err := strconv.ParseInt(value, 10, 63)
 		if err != nil || n <= 0 {
 			return nil, errors.New("TERRIER_MAX_PDF_BYTES には正の整数を指定する")
 		}
-		max = n
+		limit = n
 	}
-	if resp.ContentLength > max {
+	if resp.ContentLength > limit {
 		return nil, errors.New("PDF が大きすぎる")
 	}
-	data, err := io.ReadAll(io.LimitReader(body, max+1))
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(data)) > max {
+	if int64(len(data)) > limit {
 		return nil, errors.New("PDF が大きすぎる")
 	}
 	// pdftotext は途切れた PDF も修復して読めるため、終端を先に確認する。
-	if !bytes.HasSuffix(bytes.TrimSpace(data), []byte("%%EOF")) {
+	// 末尾には NUL などの余白が付く場合がある。
+	if !bytes.Contains(data[max(0, len(data)-1024):], []byte("%%EOF")) {
 		return nil, errors.New("PDF の終端がない")
 	}
 	// 圧縮データの展開は取り込み本体と別のプロセスで行う。

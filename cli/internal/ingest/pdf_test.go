@@ -153,3 +153,12 @@ func TestFailedPDFItemIsFixedByCapture(t *testing.T) {
 		t.Fatal(d.Body)
 	}
 }
+
+func TestPDFWithPaddingAfterEOF(t *testing.T) {
+	data := append(samplePDF("padded"), 0, 0)
+	dir, d := ingestPDF(t, setup(t), func(w http.ResponseWriter, r *http.Request) { w.Write(data) })
+	checkPDF(t, dir, d, data)
+	if !strings.Contains(d.Body, "padded") {
+		t.Fatal(d.Body)
+	}
+}
