@@ -141,7 +141,7 @@ final class SnapshotTests: XCTestCase {
         XCTAssertNotNil(m.manifest?.ingest)
         m.show(.conflicts)
         // 索引の読み込みと画面の切り替えが始めた読み直しが終わってから、試験用の行を入れる(後から上書きされないように)
-        try await Task.sleep(for: .milliseconds(600))
+        await m.statusRefresh?.value
         // 索引に衝突の行は無いので、同じ id の行は画面の状態に直接入れる(CLI の索引が作る行と同じ形)
         let dup = ConflictRow(itemID: "01jeq9dup00000000000000001", kind: "duplicate-id",
                               paths: "items/note/2026/12/01jeq9dup00000000000000001-読書メモ.md\nitems/note/2026/12/01jeq9dup00000000000000001-読書メモ 2.md",
@@ -166,6 +166,7 @@ final class SnapshotTests: XCTestCase {
         XCTAssertEqual(m.status.sides.map(\.label), ["手元の版", "相手の版"])
         try render(window(ConflictsView(model: m)), size: size, name: "mac-conflicts-copy-light.png")
         m.show(.ingest)
+        await m.statusRefresh?.value
         try render(window(IngestView(model: m)), size: CGSize(width: 1180, height: 820), name: "mac-ingest-light.png")
         try render(window(IngestView(model: m)), size: CGSize(width: 1180, height: 820), name: "mac-ingest-dark.png", dark: true)
 
