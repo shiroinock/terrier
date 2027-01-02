@@ -30,9 +30,10 @@
           vendorHash = "sha256-RUkNlwTA34e0kdv3vRbjqPamZH359I1mz1/DDFBpYX4=";
           env.CGO_ENABLED = "0"; # modernc.org/sqlite は純 Go
           nativeBuildInputs = [ pkgs.makeWrapper ];
+          nativeCheckInputs = [ pkgs.poppler-utils ];
           # 実行時に呼ぶ外部コマンドは暗黙にシステムへ頼らず、wrapper で PATH に足す
           postInstall = ''
-            wrapProgram $out/bin/terrier --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.yt-dlp ]}
+            wrapProgram $out/bin/terrier --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.yt-dlp pkgs.poppler-utils ]}
           '';
           ldflags = [
             "-s"
@@ -202,6 +203,7 @@
               gopls
               sqlite
               yt-dlp
+              poppler-utils
               # ログ・トレースを手元で見る(README の「ログ」)。OTLP/HTTP を localhost:4318 で受ける
               otel-desktop-viewer
             ]

@@ -704,6 +704,12 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 	if ferr != nil {
 		return fail(ferr)
 	}
+	// 添付の保存中にも iCloud の同期やメモの編集が入る。保存後に資料を読み直す。
+	if r.PDF != nil {
+		if err := savePDF(path, r.PDF); err != nil {
+			return fail(err)
+		}
+	}
 	// apply the result onto a fresh copy: the user may have edited the file during the fetch
 	b, err = os.ReadFile(path)
 	if err != nil {
@@ -722,6 +728,9 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 	}
 	if d.String("thumbnail") == "" && r.Thumbnail != "" {
 		d.Set("thumbnail", doc.Str(r.Thumbnail))
+	}
+	if r.PDF != nil && len(r.Sections) == 0 {
+		d.Body = doc.RemoveSection(d.Body, "本文")
 	}
 	if r.Video != nil {
 		d.SetFields("video", "id", doc.Str(r.Video.ID), "channel", doc.OptStr(r.Video.Channel),

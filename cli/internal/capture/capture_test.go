@@ -181,3 +181,23 @@ func TestReservedRanges(t *testing.T) {
 		t.Error("公開アドレスを弾いた")
 	}
 }
+
+func TestPDFRedirectToInternalAddressIsRefused(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("内部へ転送された") }))
+	defer target.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL+"/paper.pdf", 302) }))
+	defer srv.Close()
+	f := New()
+	// Only the initial test server may use loopback.
+	tr := f.HTTP.Transport.(*http.Transport)
+	dial := tr.DialContext
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == srv.Listener.Addr().String() {
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		}
+		return dial(ctx, network, addr)
+	}
+	if _, err := f.Web(t.Context(), srv.URL); err == nil || !strings.Contains(err.Error(), "内部のアドレス") {
+		t.Fatalf("転送: %v", err)
+	}
+}
