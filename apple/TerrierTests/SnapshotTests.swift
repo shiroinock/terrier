@@ -141,7 +141,7 @@ final class SnapshotTests: XCTestCase {
         XCTAssertNotNil(m.manifest?.ingest)
         m.show(.conflicts)
         // 索引の読み込みと画面の切り替えが始めた読み直しが終わってから、試験用の行を入れる(後から上書きされないように)
-        try await Task.sleep(for: .milliseconds(600))
+        await m.statusRefresh?.value
         // 索引に衝突の行は無いので、同じ id の行は画面の状態に直接入れる(CLI の索引が作る行と同じ形)
         let dup = ConflictRow(itemID: "01jeq9dup00000000000000001", kind: "duplicate-id",
                               paths: "items/note/2026/12/01jeq9dup00000000000000001-読書メモ.md\nitems/note/2026/12/01jeq9dup00000000000000001-読書メモ 2.md",
@@ -166,7 +166,29 @@ final class SnapshotTests: XCTestCase {
         XCTAssertEqual(m.status.sides.map(\.label), ["手元の版", "相手の版"])
         try render(window(ConflictsView(model: m)), size: size, name: "mac-conflicts-copy-light.png")
         m.show(.ingest)
+        await m.statusRefresh?.value
         try render(window(IngestView(model: m)), size: CGSize(width: 1180, height: 820), name: "mac-ingest-light.png")
         try render(window(IngestView(model: m)), size: CGSize(width: 1180, height: 820), name: "mac-ingest-dark.png", dark: true)
+
+        let pdfs = try ["風の観測記録", "海辺の植物図鑑"].enumerated().map { n, title in
+            let id = "01hx2kq8w3e5r7t9y1v3j5m7p" + String(n)
+            let item = Item(id: id, path: "items/clip/\(id).md", type: "clip", title: title,
+                            url: "https://example.invalid/paper/\(n)", captureState: "failed")
+            try put(item.path, "---\nid: \(id)\ntype: clip\ncapture:\n  state: failed\n  error: HTML ではない(application/pdf)\n  attempts: 4\n---\n")
+            return item
+        }
+        m.status.refresh = {
+            await m.status.reload(root: root, rows: [], failed: pdfs, mainPaths: [:])
+        }
+        await m.status.refresh?()
+        XCTAssertEqual(m.status.failures.filter { $0.canRetryPDF }.count, 2)
+        try render(window(IngestView(model: m)), size: CGSize(width: 1180, height: 1080), name: "mac-pdf-retry.png")
+        let first = try XCTUnwrap(m.status.failures.first)
+        await m.status.requestPDFs([first], root: root)
+        XCTAssertEqual(m.status.failures.map(\.pdfRetryPending), [true, false])
+        await m.status.requestPDFs(m.status.failures, root: root)
+        XCTAssertEqual(m.status.failures.map(\.pdfRetryPending), [true, true])
+        try render(window(IngestView(model: m)), size: CGSize(width: 1180, height: 1080), name: "mac-pdf-requested.png")
+        m.status.refresh = nil
     }
 }

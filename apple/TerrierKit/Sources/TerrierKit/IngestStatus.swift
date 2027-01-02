@@ -10,6 +10,45 @@ public struct CaptureFailure: Identifiable, Hashable, Sendable {
     public var at: String?
     /// 資料のファイルにある `capture.state`(索引より新しい。手で取り直せていれば `done`)
     public var state: String?
+    /// 失敗時の回数を依頼名に含める。同じ資料への連打や同期で依頼が増えない。
+    fileprivate var pdfClip = false
+    public fileprivate(set) var pdfRetryPending = false
+    public var canRetryPDF: Bool {
+        guard pdfClip, state == "failed", let attempts, attempts > Self.maxRetries,
+              id.utf8.count == 26, id.utf8.allSatisfy({ "0123456789abcdefghjkmnpqrstvwxyz".utf8.contains($0) }),
+              error.hasPrefix("HTML ではない("), error.hasSuffix(")") else { return false }
+        let type = error.dropFirst("HTML ではない(".count).dropLast().prefix { $0 != ";" }
+        return type.trimmingCharacters(in: .whitespaces).lowercased() == "application/pdf"
+    }
+
+    private func requestURL(_ root: URL) -> URL? {
+        guard canRetryPDF, let attempts else { return nil }
+        return root.appendingPathComponent("inbox/retry-pdf-\(id)-\(attempts).request")
+    }
+
+    fileprivate func hasRequest(_ root: URL) -> Bool {
+        guard let url = requestURL(root),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return false }
+        return attrs[.type] as? FileAttributeType == .typeRegular && (attrs[.size] as? NSNumber)?.intValue == 0
+    }
+
+    public func requestPDFRetry(root: URL) throws {
+        guard let url = requestURL(root) else { throw CocoaError(.fileWriteInvalidFileName) }
+        let inbox = url.deletingLastPathComponent()
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: inbox.path) {
+            try fm.createDirectory(at: inbox, withIntermediateDirectories: false)
+        }
+        guard try fm.attributesOfItem(atPath: inbox.path)[.type] as? FileAttributeType == .typeDirectory else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        do {
+            try Data().write(to: url, options: .withoutOverwriting)
+        } catch {
+            if !hasRequest(root) { throw error }
+        }
+    }
+
     /// 手で流せるコマンド。資料の id が安全な文字だけのときだけ作る(同期されたファイルの値をシェルに渡さないため)
     public var command: String? {
         // `$` は末尾の改行にも当たるので、文字を 1 つずつ見る
@@ -59,6 +98,8 @@ public enum IngestStatus {
                 f.attempts = md.nested("capture", "attempts").flatMap { Int($0) }
                 f.at = md.nested("capture", "at")
                 f.state = md.nested("capture", "state")
+                f.pdfClip = it.type == "clip" && md.scalar("type") == "clip" && md.scalar("id") == it.id
+                f.pdfRetryPending = f.hasRequest(root)
             }
             // 手で取り直せて、ファイルが `done` になっているものは、索引が追いつくまでの間も出さない
             return f.state == "done" ? nil : f

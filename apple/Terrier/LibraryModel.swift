@@ -137,7 +137,7 @@ final class LibraryModel {
             return
         }
         screen = s
-        if s == .conflicts || s == .ingest { Task { await refreshStatus() } }
+        if s == .conflicts || s == .ingest { scheduleStatusRefresh() }
         if s == .items { refreshSelectionAfterStatusScreen() }
     }
 
@@ -149,6 +149,16 @@ final class LibraryModel {
         guard let it = selectedItem else { return }
         let root = self.root
         Task { await editor.select(root: root, item: it) }
+    }
+
+    /// 画面切り替えと索引更新が重なっても、最後に頼んだ走査の完了を待てるようにする。
+    private(set) var statusRefresh: Task<Void, Never>?
+    private func scheduleStatusRefresh() {
+        statusRefresh?.cancel()
+        statusRefresh = Task {
+            guard !Task.isCancelled else { return }
+            await refreshStatus()
+        }
     }
 
     /// 衝突と取り込みの画面の中身を、索引と置き場から読み直す。
@@ -202,7 +212,7 @@ final class LibraryModel {
         guard let id = selection else { return }
         let outcome = await Telemetry.shared.withSpan("item.save", ["item.id": .string(id)]) { _ in await op() }
         // 混ぜられなかった版が増えた。待たずに始める(待つ間に別の資料が選ばれると、下で読む editor.base が替わってしまう)
-        if case .savedWithConflict? = outcome { Task { await refreshStatus() } }
+        if case .savedWithConflict? = outcome { scheduleStatusRefresh() }
         guard let outcome, outcome != .unchanged, let b = editor.base else { return }
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         var it = items[i]
@@ -333,7 +343,7 @@ final class LibraryModel {
             refreshSide()
             wall.update(index: l.index, root: root)
             reloadItems()
-            Task { await refreshStatus() }
+            scheduleStatusRefresh()
         case .failed(let m, let message, let key):
             tel.log(.warn, "index load failed", ["generation": .int(m.generation), "previous.kept": .bool(index != nil)],
                     content: ["error": message], span: span)
