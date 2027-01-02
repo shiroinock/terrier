@@ -142,8 +142,10 @@ struct IngestView: View {
 
     @ViewBuilder
     private func retryControls(_ targets: [CaptureFailure]) -> some View {
-        Text("次の取り込みで PDF を取り直します。").foregroundStyle(Lievre.muted).fixedSize(horizontal: true, vertical: false)
-        if !targets.isEmpty {
+        if targets.isEmpty {
+            Text("次の取り込みで PDF を取り直します。").foregroundStyle(Lievre.muted)
+        } else {
+            Text("以前は取得できなかった PDF を取り直せます。").foregroundStyle(Lievre.muted)
             retryButton("PDF \(targets.count) 件を取り直す", targets)
         }
     }
