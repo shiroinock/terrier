@@ -93,8 +93,22 @@ struct IngestView: View {
             if status.failures.isEmpty {
                 Text("ない").foregroundStyle(Lievre.muted)
             } else {
-                Text("取り直しは 3 回まで(5 分 → 1 時間 → 1 日)。「取り直し待ち」は、時間が来れば取り込みが自動でやり直す。「あきらめた」は、手で流すなら下のコマンド。")
-                    .font(.callout).foregroundStyle(Lievre.muted)
+                let targets = status.failures.filter { $0.canRetryPDF && !$0.pdfRetryPending }
+                if status.failures.contains(where: { $0.canRetryPDF }) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            retryControls(targets)
+                        }
+                        VStack(alignment: .leading) {
+                            retryControls(targets)
+                        }
+                    }
+                }
+                if let error = status.pdfError { Text(error).foregroundStyle(Lievre.danger) }
+                if status.failures.contains(where: { !$0.canRetryPDF }) {
+                    Text("自動での取り直しは 5 分後、1 時間後、1 日後の 3 回です。終了後はコマンドで取り直せます。")
+                        .font(.callout).foregroundStyle(Lievre.muted)
+                }
                 ForEach(status.failures) { f in
                     VStack(alignment: .leading, spacing: 3) {
                         Text(f.title.isEmpty ? f.id : f.title).foregroundStyle(Lievre.text).lineLimit(1)
@@ -102,10 +116,18 @@ struct IngestView: View {
                         Text(f.error.isEmpty ? "(エラーの文は読めなかった)" : f.error).font(.caption).foregroundStyle(Lievre.danger).textSelection(.enabled)
                         HStack(spacing: 8) {
                             if let n = f.attempts { Chip(text: "\(n) 回試した", tone: .bad) }
-                            Chip(text: f.gaveUp ? "あきらめた" : "取り直し待ち", tone: f.gaveUp ? .bad : .warn)
+                            if f.canRetryPDF {
+                                Chip(text: f.pdfRetryPending ? "取り直し待ち" : "PDF に対応しました", tone: f.pdfRetryPending ? .warn : .accent)
+                            } else {
+                                Chip(text: f.gaveUp ? "自動取得終了" : "取り直し待ち", tone: f.gaveUp ? .bad : .warn)
+                            }
                             if let at = f.at { Chip(text: DateText.short(at), tone: .plain) }
                             Spacer()
-                            if f.gaveUp, let cmd = f.command { Button("コマンドをコピー") { copy(cmd) }.controlSize(.small) }
+                            if f.canRetryPDF {
+                                if !f.pdfRetryPending { retryButton("この PDF を取り直す", [f]).controlSize(.small) }
+                            } else if f.gaveUp, let cmd = f.command {
+                                Button("コマンドをコピー") { copy(cmd) }.controlSize(.small)
+                            }
                         }
                     }
                     .padding(.vertical, 4)
@@ -116,6 +138,22 @@ struct IngestView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func retryControls(_ targets: [CaptureFailure]) -> some View {
+        Text("次の取り込みで PDF を取り直します。").foregroundStyle(Lievre.muted).fixedSize(horizontal: true, vertical: false)
+        if !targets.isEmpty {
+            retryButton("PDF \(targets.count) 件を取り直す", targets)
+        }
+    }
+
+    private func retryButton(_ title: String, _ targets: [CaptureFailure]) -> some View {
+        Button(title) {
+            guard let root = model.root else { return }
+            Task { await status.requestPDFs(targets, root: root) }
+        }
+        .disabled(status.requestingPDF || model.root == nil)
     }
 
     private func index(_ m: Manifest) -> some View {

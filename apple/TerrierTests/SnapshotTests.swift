@@ -168,5 +168,26 @@ final class SnapshotTests: XCTestCase {
         m.show(.ingest)
         try render(window(IngestView(model: m)), size: CGSize(width: 1180, height: 820), name: "mac-ingest-light.png")
         try render(window(IngestView(model: m)), size: CGSize(width: 1180, height: 820), name: "mac-ingest-dark.png", dark: true)
+
+        let pdfs = try ["風の観測記録", "海辺の植物図鑑"].enumerated().map { n, title in
+            let id = "01hx2kq8w3e5r7t9y1v3j5m7p" + String(n)
+            let item = Item(id: id, path: "items/clip/\(id).md", type: "clip", title: title,
+                            url: "https://example.invalid/paper/\(n)", captureState: "failed")
+            try put(item.path, "---\nid: \(id)\ntype: clip\ncapture:\n  state: failed\n  error: HTML ではない(application/pdf)\n  attempts: 4\n---\n")
+            return item
+        }
+        m.status.refresh = {
+            await m.status.reload(root: root, rows: [], failed: pdfs, mainPaths: [:])
+        }
+        await m.status.refresh?()
+        XCTAssertEqual(m.status.failures.filter { $0.canRetryPDF }.count, 2)
+        try render(window(IngestView(model: m)), size: CGSize(width: 1180, height: 1080), name: "mac-pdf-retry.png")
+        let first = try XCTUnwrap(m.status.failures.first)
+        await m.status.requestPDFs([first], root: root)
+        XCTAssertEqual(m.status.failures.map(\.pdfRetryPending), [true, false])
+        await m.status.requestPDFs(m.status.failures, root: root)
+        XCTAssertEqual(m.status.failures.map(\.pdfRetryPending), [true, true])
+        try render(window(IngestView(model: m)), size: CGSize(width: 1180, height: 1080), name: "mac-pdf-requested.png")
+        m.status.refresh = nil
     }
 }

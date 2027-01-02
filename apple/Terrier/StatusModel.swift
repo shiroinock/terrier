@@ -63,6 +63,30 @@ final class StatusModel {
     private(set) var sides: [Side] = []
     private(set) var loadingSides = false
     private(set) var busy = false
+    private(set) var requestingPDF = false
+    private(set) var pdfError: String?
+
+    func requestPDFs(_ items: [CaptureFailure], root: URL) async {
+        guard !requestingPDF else { return }
+        let targets = items.filter { failures.contains($0) && $0.canRetryPDF && !$0.pdfRetryPending }
+        guard !targets.isEmpty else { return }
+        let current = epoch
+        requestingPDF = true
+        pdfError = nil
+        let errors = await Task.detached(priority: .userInitiated) {
+            targets.compactMap { item -> String? in
+                do {
+                    try item.requestPDFRetry(root: root)
+                    return nil
+                } catch { return error.localizedDescription }
+            }
+        }.value
+        guard epoch == current else { return }
+        if let first = errors.first { pdfError = "\(errors.count) 件の取り直しを依頼できませんでした。\(first)" }
+        await refresh?()
+        if epoch == current { requestingPDF = false }
+    }
+
     var message: Message?
     /// 索引の問い合わせに失敗した理由(前の内容を残したまま出す)
     private(set) var queryError: String?
@@ -105,6 +129,7 @@ final class StatusModel {
     var conflictCount: Int { visibleRows.count + copies.count }
 
     func reset() {
+        requestingPDF = false; pdfError = nil
         rows = []; copies = []; inbox = nil; failures = []; sides = []; selection = nil
         resolved = []; movedAway = []; redirects = [:]; epoch += 1; queryError = nil; busy = false; rawMainPaths = [:]; message = nil; loadToken += 1; scanToken += 1; loadingSides = false
     }
