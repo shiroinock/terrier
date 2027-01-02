@@ -137,7 +137,7 @@ func (f *Fetcher) Web(ctx context.Context, raw string) (*Result, error) {
 	bodyReader := bufio.NewReader(resp.Body)
 	prefix, _ := bodyReader.Peek(5)
 	if string(prefix) == "%PDF-" {
-		return readPDF(bodyReader, resp)
+		return readPDF(ctx, bodyReader, resp)
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" && !strings.Contains(ct, "html") && !strings.Contains(ct, "xml") {
 		return nil, fmt.Errorf("HTML ではない(%s)", ct)

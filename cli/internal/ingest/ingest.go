@@ -4,7 +4,6 @@ package ingest
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -725,11 +724,11 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 		d.Set("thumbnail", doc.Str(r.Thumbnail))
 	}
 	if r.PDF != nil {
-		// Keep earlier versions and unrelated attachments on recapture.
-		name := fmt.Sprintf("terrier-%x.pdf", sha256.Sum256(r.PDF))
-		dir := strings.TrimSuffix(path, ".md")
-		if err := doc.WriteFileAtomic(filepath.Join(dir, name), r.PDF); err != nil {
+		if err := savePDF(path, r.PDF); err != nil {
 			return fail(err)
+		}
+		if len(r.Sections) == 0 {
+			d.Body = doc.RemoveSection(d.Body, "本文")
 		}
 	}
 	if r.Video != nil {

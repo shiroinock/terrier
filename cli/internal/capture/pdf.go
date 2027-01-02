@@ -10,10 +10,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ledongthuc/pdf"
+	"context"
+	"os/exec"
+	"time"
 )
 
-func readPDF(body io.Reader, resp *http.Response) (*Result, error) {
+func readPDF(ctx context.Context, body io.Reader, resp *http.Response) (*Result, error) {
 	if resp.StatusCode == http.StatusPartialContent {
 		return nil, errors.New("PDF の一部しか届かなかった")
 	}
@@ -35,20 +37,43 @@ func readPDF(body io.Reader, resp *http.Response) (*Result, error) {
 	if int64(len(data)) > max {
 		return nil, errors.New("PDF が大きすぎる")
 	}
-	r, err := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		return nil, fmt.Errorf("PDF を開けなかった: %w", err)
+	// pdftotext は途切れた PDF も修復して読めるため、終端を先に確認する。
+	if !bytes.HasSuffix(bytes.TrimSpace(data), []byte("%%EOF")) {
+		return nil, errors.New("PDF の終端がない")
 	}
-	plain, err := r.GetPlainText()
+	// 圧縮データの展開は取り込み本体と別のプロセスで行う。
+	// 受信と同じく長時間止まる資料に備え、抽出にも 45 秒の上限を設ける。
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "pdftotext", "-enc", "UTF-8", "-nopgbrk", "-", "-")
+	cmd.Stdin = bytes.NewReader(data)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("pdftotext を起動できなかった: %w", err)
+	}
+	const maxText = 10 << 20
+	text, readErr := io.ReadAll(io.LimitReader(out, maxText+1))
+	if readErr != nil || len(text) > maxText {
+		cancel()
+	}
+	err = cmd.Wait()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if len(text) > maxText {
+		return nil, errors.New("PDF の本文が大きすぎる")
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("PDF の本文が抜けなかった: %w", err)
 	}
-	var text strings.Builder
-	if _, err := io.Copy(&text, plain); err != nil {
-		return nil, err
-	}
 	result := &Result{PDF: data}
-	if s := strings.TrimSpace(text.String()); s != "" {
+	if s := strings.TrimSpace(string(text)); s != "" {
 		result.Sections = []Section{{Heading: "本文", Text: s}}
 	}
 	return result, nil

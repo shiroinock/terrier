@@ -88,7 +88,7 @@ terrier check       # 同じ id のファイル(衝突コピー)・壊れた fro
 ```
 
 - 同じ URL(`utm_*` などを除き、YouTube は動画 ID、X は投稿 ID で見る)の資料があれば、そこに所属・タグ・メモを足す。無ければ資料を作る(`capture.state: pending`)。URL を先に資料にするので、本文が取れなくても失われない。
-- URL の先が PDF なら、先頭の `%PDF-` で見分けて資料に添付し、取り出した文字を本文にする。文字がない PDF も保存して取得済みにする(OCR はしない)。上限は 50 MiB で、環境変数 `TERRIER_MAX_PDF_BYTES` にバイト数を指定して変えられる。取り直して内容が変わったときは、以前の PDF も残す。
+- URL の先が PDF なら、先頭の `%PDF-` で見分けて資料に添付し、取り出した文字を本文にする。文字がない PDF も保存して取得済みにする(OCR はしない)。上限は 50 MiB で、環境変数 `TERRIER_MAX_PDF_BYTES` にバイト数を指定して変えられる。取り直して内容が変わったときや、注釈を書き込んだときは以前の PDF も残す。文字の抽出には pdftotext (Poppler) を使う。抽出は 45 秒、本文は 10 MiB まで。Nix を使わない場合は pdftotext を PATH に置く。
 - 本文を取れなかったら `capture.state: failed`(理由つき)にして、5 分 → 1 時間 → 1 日の間隔で 3 回まで取り直す。1 回の実行で取る本文は 50 件まで。
 - 取りに行く先は http・https だけで、ループバック・内部のアドレスには行かない。
 - 受付箱から入った X の投稿の URL は、ページの代わりに oEmbed(`publish.x.com/oembed`。ログインも費用も要らない公開の端点)で、本文・投稿者・日(時刻は無いので、本文の末尾に日だけを書き、`published` は付けない)を取る。資料には `x:`(`source: oembed`)が付き、本文は `x:` の同期と同じ形になる。oEmbed が返す HTML は信用せず、文字だけを取り出して Markdown の記法にならないようにする(HTML・画像・リンクは残さない。文中の URL は、Markdown を読むアプリがリンクにすることがある)。投稿が消えている・非公開・X に届かないときは、これまでどおり URL の資料を作り、ページを取りに行く(取れなければ `capture.state: failed` で取り直す)。`terrier capture <id>` で取り直すときは、oEmbed で取った資料は oEmbed にもう一度聞いて本文を書き直し(読めなければそのまま。人がつけた題と、投稿者の名前は変えない)、ページから取った資料はページを取り直し、API の同期で入れた資料は、取り直さないと伝えて何も変えない。ログには投稿の中身を出さない。
@@ -245,7 +245,7 @@ Finder や Dock から開いたアプリには、シェルの環境変数が渡�
 ## 開発
 
 ```sh
-nix develop         # go・gopls・sqlite・yt-dlp・otel-desktop-viewer
+nix develop         # go・gopls・sqlite・yt-dlp・pdftotext・otel-desktop-viewer
 cd cli && go test ./...
 nix build           # テストも流れる
 nix flake check
