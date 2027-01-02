@@ -10,7 +10,7 @@ items/note/2026/12/<ID>-<題>.md         メモ
 items/video/<チャンネル>/<ID>-<題>.md    動画(URL・メモ・概要欄・字幕)
 items/<種類>/…/<ID>-<題>/               添付(資料と同じ名前のフォルダ)
 collections/<ID>-<題>.md                コレクション(資料は複数のコレクションに入れる)
-inbox/                                  受付箱(1 件 1 ファイルの JSON。ここへ置くと CLI が資料にする)
+inbox/                                  受付箱(資料の追加とアプリからの PDF 取り直し依頼)
 index/library.sqlite                    一覧用の索引(読むだけ)
 index/fulltext.sqlite                   本文の全文索引(読むだけ)
 index/manifest.json                     索引の世代と sha256
@@ -68,6 +68,7 @@ sqlite3 index/fulltext.sqlite "select id from fts where fts match 'Transformer'"
 
 - 既存の資料・コレクションの本文と frontmatter の編集(上の決まりを守る)。
 - 受付箱への追加:`inbox/<UTC 時刻>-<端末>-<乱数>.json` に `{"v":1,"url":"…"}` を 1 件 1 ファイルで置く(`terrier inbox add <URL>` でも置ける)。自分で書くときは、`.` で始まる名前に書いてから改名する(書きかけを読ませない。`terrier inbox add` はそうしている)。`url` か `note` のどちらかが要る。使える項目は `url`・`title`・`note`・`collections`(ID か名前)・`tags`・`source`・`created`。1 行目が URL のテキストファイル(`.txt`)でもよい(2 行目以降はメモ)。CLI(`terrier ingest`)が数分のうちに資料にし、同じ URL の資料があれば、そこに所属・タグ・メモを足す。処理したファイルは `inbox/done/YYYY-MM/` へ、読めないものは `inbox/failed/`(理由は `.error`)へ動く。
+- アプリが置く `inbox/retry-pdf-<ID>-<試行回数>.request` は、旧版で PDF 未対応だった資料の取り直し依頼。CLI が次の取り込みで処理するので、編集しない。
 
 ## してはいけないこと
 

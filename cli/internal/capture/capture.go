@@ -140,6 +140,11 @@ func (f *Fetcher) Web(ctx context.Context, raw string) (*Result, error) {
 		return readPDF(ctx, bodyReader, resp)
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" && !strings.Contains(ct, "html") && !strings.Contains(ct, "xml") {
+		// 旧版の形式未対応と、PDF を名乗るが中身が違う応答を区別する。
+		kind, _, _ := strings.Cut(ct, ";")
+		if strings.EqualFold(strings.TrimSpace(kind), "application/pdf") {
+			return nil, errors.New("PDF の先頭がない")
+		}
 		return nil, fmt.Errorf("HTML ではない(%s)", ct)
 	}
 	max := f.MaxBody
