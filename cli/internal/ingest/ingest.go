@@ -131,12 +131,23 @@ func Run(ctx context.Context, o Options) (*Result, error) {
 	}
 
 	// bodies
-	cands := lib.captureCandidates(o.now())
+	requests, err := o.requestedPDFs(lib)
+	if err != nil {
+		return nil, err
+	}
+	cands := append(requests, lib.captureCandidates(o.now())...)
 	for i, ref := range cands {
 		if ctx.Err() != nil || i >= o.MaxCaptures {
 			break
 		}
-		ok, err := o.captureFile(ctx, filepath.Join(o.Root, ref.Path), o.now())
+		var request *index.ItemRef
+		if i < len(requests) {
+			request = &ref
+		}
+		ok, err := o.captureRequested(ctx, filepath.Join(o.Root, ref.Path), o.now(), request)
+		if errors.Is(err, errStalePDFRequest) {
+			continue
+		}
 		if err != nil {
 			o.logf("取り込み %s: %v", ref.ID, err)
 			telemetry.Logger().WarnContext(ctx, "capture errored", "item.id", ref.ID, "item.type", ref.Type, telemetry.Err(err))
@@ -631,6 +642,12 @@ func ulidLike(s string) bool { return ulid.Valid(s) }
 // captureFile fetches the body of one item file and writes the result into it.
 // It returns (false, nil) when the fetch failed and the failure was recorded.
 func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (bool, error) {
+	return o.captureRequested(ctx, path, now, nil)
+}
+
+var errStalePDFRequest = errors.New("PDF の取り直しの対象ではなくなった")
+
+func (o *Options) captureRequested(ctx context.Context, path string, now time.Time, request *index.ItemRef) (bool, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return false, err
@@ -638,6 +655,15 @@ func (o *Options) captureFile(ctx context.Context, path string, now time.Time) (
 	d, err := doc.Parse(b)
 	if err != nil {
 		return false, err
+	}
+	if request != nil {
+		matches, err := o.takePDFRequest(*request, d)
+		if err != nil {
+			return false, err
+		}
+		if !matches {
+			return false, errStalePDFRequest
+		}
 	}
 	if TakenOut(d) {
 		return false, errors.New("X で読めない(または、消すよう求められた)投稿なので、取り直さない")
