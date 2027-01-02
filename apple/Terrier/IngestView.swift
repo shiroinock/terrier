@@ -106,7 +106,7 @@ struct IngestView: View {
                 }
                 if let error = status.pdfError { Text(error).foregroundStyle(Lievre.danger) }
                 if status.failures.contains(where: { !$0.canRetryPDF }) {
-                    Text("自動での取り直しは 5 分後、1 時間後、1 日後の 3 回です。終了後はコマンドで取り直せます。")
+                    Text("取り直しは 3 回まで(5 分 → 1 時間 → 1 日)。「取り直し待ち」は、時間が来れば取り込みが自動でやり直す。「あきらめた」は、手で流すなら下のコマンド。")
                         .font(.callout).foregroundStyle(Lievre.muted)
                 }
                 ForEach(status.failures) { f in
@@ -119,7 +119,7 @@ struct IngestView: View {
                             if f.canRetryPDF {
                                 Chip(text: f.pdfRetryPending ? "取り直し待ち" : "PDF に対応しました", tone: f.pdfRetryPending ? .warn : .accent)
                             } else {
-                                Chip(text: f.gaveUp ? "自動取得終了" : "取り直し待ち", tone: f.gaveUp ? .bad : .warn)
+                                Chip(text: f.gaveUp ? "あきらめた" : "取り直し待ち", tone: f.gaveUp ? .bad : .warn)
                             }
                             if let at = f.at { Chip(text: DateText.short(at), tone: .plain) }
                             Spacer()
