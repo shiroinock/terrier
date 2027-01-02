@@ -17,6 +17,8 @@ import (
 // State is the work state of the sync of one library on this Mac. It is not in the library (iCloud):
 // it says where this Mac stands.
 type State struct {
+	Health
+	LastTotal   *int   `json:"last_total,omitempty"`
 	UserID      string `json:"user_id,omitempty"`
 	Username    string `json:"username,omitempty"`
 	ConnectedAt string `json:"connected_at,omitempty"`
@@ -75,7 +77,46 @@ func loadState(stateDir, root string) (State, error) {
 	if err := json.Unmarshal(b, &st); err != nil {
 		return State{}, errors.New("X の状態のファイルが読めない(消せば login からやり直せる)")
 	}
+	// 旧版のエラーは、次の成功や再ログインで LastError が消える前に
+	// 引き継ぐ。何回連続したかは旧版からは分からない。
+	if st.LastFailure == "" && st.LastError != "" {
+		st.LastFailure, st.LastFailureAt = st.LastError, st.LastErrorAt
+	}
+	if st.UserID != "" {
+		st.restoreWriteFailure(root)
+	}
 	return st, nil
+}
+
+// 手元に書けず共有先にだけ残った失敗を次の回にも数える。
+// ログイン前・前回成功より古い記録は使わず、認証・予算・カーソルは
+// 共有先から復元しない。使うのは保存失敗の時刻・回数と表示用の台帳件数だけ。
+func (st *State) restoreWriteFailure(root string) {
+	var prev struct{ X ManifestStatus }
+	b, err := os.ReadFile(filepath.Join(root, "index", "manifest.json"))
+	if err != nil || json.Unmarshal(b, &prev) != nil {
+		return
+	}
+	x := prev.X
+	if !x.Connected || x.LastFailure != "state_write" || x.LastSuccess != st.LastSuccess ||
+		x.failureCount() <= st.failureCount() || x.failureCount() >= 1<<31-1 {
+		return
+	}
+	at, err := time.Parse(time.RFC3339, x.LastFailureAt)
+	if err != nil {
+		return
+	}
+	for _, prior := range []string{st.ConnectedAt, st.LastSuccess, st.LastFailureAt} {
+		if t, err := time.Parse(time.RFC3339, prior); err == nil && at.Before(t) {
+			return
+		}
+	}
+	if x.Total >= 0 {
+		st.LastTotal = new(x.Total)
+	}
+	st.ConsecutiveFailures = new(x.failureCount())
+	st.LastFailure, st.LastFailureAt = "state_write", stamp(at)
+	st.LastError, st.LastErrorAt = StopError, stamp(at)
 }
 
 func saveState(stateDir, root string, st State) error {
@@ -137,13 +178,14 @@ func (st *State) Used() int { return len(dedupe(append([]string(nil), st.Keys...
 // ManifestStatus is the "x" block of index/manifest.json: what the app can show. It holds numbers
 // and states, never a name or a text.
 type ManifestStatus struct {
+	Health
 	Connected     bool   `json:"connected"`
 	LoginRequired bool   `json:"login_required,omitempty"`
 	LastRun       string `json:"last_run,omitempty"`
 	Created       int    `json:"created"`
 	Merged        int    `json:"merged"`
 	Used          int    `json:"resources_today"`
-	Budget        int    `json:"daily_budget"`
+	Budget        int    `json:"daily_budget,omitempty"`
 	BackfillDone  bool   `json:"backfill_done"`
 	Total         int    `json:"taken_in"`
 	LastError     string `json:"last_error,omitempty"`
@@ -160,4 +202,54 @@ func loadSeenCount(root string) (int, error) {
 		return 0, err
 	}
 	return s.Len(), nil
+}
+
+// Health は同期の結果だけを記録する。エラー本文にはパスや応答が
+// 含まれるので、共有するのは固定の理由コードだけ。
+type Health struct {
+	LastSuccess         string `json:"last_success,omitempty"`
+	ConsecutiveFailures *int   `json:"consecutive_failures,omitempty"`
+	LastFailure         string `json:"last_failure,omitempty"`
+	LastFailureAt       string `json:"last_failure_at,omitempty"`
+}
+
+func (h Health) failureCount() int {
+	if h.ConsecutiveFailures == nil {
+		return 0
+	}
+	return *h.ConsecutiveFailures
+}
+
+func (st *State) record(at time.Time, stop, reason string, pages int) {
+	if reason != "" {
+		st.ConsecutiveFailures = new(st.failureCount() + 1)
+		st.LastFailure, st.LastFailureAt = reason, stamp(at)
+		st.LastError, st.LastErrorAt = stop, stamp(at)
+	} else if pages > 0 {
+		st.LastSuccess = stamp(at)
+		st.ConsecutiveFailures = new(0)
+		st.LastError, st.LastErrorAt = "", ""
+	}
+}
+
+func (st State) manifest(root string, budget int) ManifestStatus {
+	// 旧版では手元に件数を保存していなかった。更新後初めての同期で
+	// 台帳を読めなければ、前回の共有済み件数だけを引き継ぐ。
+	total := 0
+	if st.LastTotal != nil {
+		total = *st.LastTotal
+	} else if st.LastRun != "" {
+		var prev struct {
+			X struct {
+				Total int `json:"taken_in"`
+			}
+		}
+		if b, err := os.ReadFile(filepath.Join(root, "index", "manifest.json")); err == nil && json.Unmarshal(b, &prev) == nil {
+			total = prev.X.Total
+		}
+	}
+	return ManifestStatus{Health: st.Health, Connected: true, LoginRequired: st.LoginRequired,
+		LastRun: st.LastRun, Created: st.LastCreated, Merged: st.LastMerged,
+		Used: st.Used(), Budget: budget, BackfillDone: st.BackfillDone, Total: total,
+		LastError: st.LastError, LastErrorAt: st.LastErrorAt, LastRescan: st.LastRescan, RescanHeld: heldPosts(st)}
 }

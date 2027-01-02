@@ -43,7 +43,7 @@ struct SidebarView: View {
                     ScreenRow(model: model, screen: .conflicts, icon: "exclamationmark.triangle", title: "衝突",
                               count: model.status.conflictCount)
                     ScreenRow(model: model, screen: .ingest, icon: "arrow.down.to.line", title: "取り込み",
-                              count: (model.manifest?.ingest?.captureFailedTotal ?? 0) + (model.status.inbox?.failed.count ?? 0))
+                              count: StatusModel.ingestIssueCount(model.manifest, inboxFailed: model.status.inbox?.failed.count ?? 0))
                 }
                 if !model.tree.isEmpty {
                     Section("コレクション") {
@@ -122,7 +122,7 @@ private struct ScreenRow: View {
     }
 }
 
-/// 取り込みの状況の要約(manifest の ingest ブロック)。詳しくは「取り込み」の画面。
+/// 取り込みの状況の要約(manifest の ingest と x)。詳しくは「取り込み」の画面。
 struct StatusFooter: View {
     let model: LibraryModel
 
@@ -136,6 +136,10 @@ struct StatusFooter: View {
                 }
                 if let n = m.ingest?.captureFailedTotal, n > 0 {
                     Text("本文の取得に失敗 \(n) 件").foregroundStyle(Lievre.onFrameDanger)
+                }
+                let xFailures = StatusModel.xFailureCount(m)
+                if xFailures > 0 {
+                    Text("X 同期が連続で \(xFailures) 回失敗").foregroundStyle(Lievre.onFrameDanger)
                 }
                 if model.counts.conflicts > 0 {
                     Text("衝突 \(model.counts.conflicts) 件").foregroundStyle(Lievre.onFrameWarning)

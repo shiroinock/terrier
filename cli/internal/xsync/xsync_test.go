@@ -1056,6 +1056,9 @@ func TestAPostThatFailsAgainAndAgainDoesNotHoldTheRestBack(t *testing.T) {
 			t.Fatalf("%d 回目: %+v", i+1, last)
 		}
 	}
+	if st := f.state2(); st.ConsecutiveFailures == nil || st.failureCount() != 0 || st.LastSuccess != stamp(f.now) || st.LastFailure != "post_write" {
+		t.Errorf("読み飛ばして完了した回の記録: %+v", st.Health)
+	}
 	if last.Stopped != "" || last.Failed == 0 || !last.BackfillDone {
 		t.Errorf("3 回続けて書けない投稿が、先へ進むのを止めている: %+v", last)
 	}

@@ -130,6 +130,8 @@ final class SnapshotTests: XCTestCase {
         var obj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: mf)) as? [String: Any])
         obj["ingest"] = ["last_run": "2026-12-09T08:50:00+09:00", "created": 3, "merged": 1, "inbox_failed": 1,
                          "captured": 2, "capture_failed_this_run": 1, "capture_failed_total": 1]
+        obj["x"] = ["connected": true, "last_success": "2026-12-08T21:20:00+09:00", "consecutive_failures": 2,
+                    "last_failure": "seen_dataless", "last_failure_at": "2026-12-09T09:20:00+09:00"]
         try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]).write(to: mf)
 
         let d = UserDefaults(suiteName: "terrier-snap-\(UUID().uuidString)")!
@@ -163,6 +165,7 @@ final class SnapshotTests: XCTestCase {
         await m.status.select(.copy(copy.path), root: root)
         XCTAssertEqual(m.status.sides.map(\.label), ["手元の版", "相手の版"])
         try render(window(ConflictsView(model: m)), size: size, name: "mac-conflicts-copy-light.png")
+        m.show(.ingest)
         try render(window(IngestView(model: m)), size: CGSize(width: 1180, height: 820), name: "mac-ingest-light.png")
         try render(window(IngestView(model: m)), size: CGSize(width: 1180, height: 820), name: "mac-ingest-dark.png", dark: true)
     }

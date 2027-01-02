@@ -7,6 +7,37 @@ import TerrierKit
 @MainActor
 @Observable
 final class StatusModel {
+    static func xFailureCount(_ manifest: Manifest?) -> Int {
+        guard let x = manifest?.x, x.connected else { return 0 }
+        return max(0, x.consecutiveFailures ?? 0)
+    }
+
+    // 何回続いても、対処する問題は X 同期の 1 件。実際の回数は左下に出す。
+    static func ingestIssueCount(_ manifest: Manifest?, inboxFailed: Int) -> Int {
+        let captures = manifest?.ingest?.captureFailedTotal ?? 0
+        return captures + inboxFailed + (xFailureCount(manifest) > 0 ? 1 : 0)
+    }
+
+    // 復帰後も直近の失敗を残す。旧版には回復前のエラーしかない。
+    static func syncError(_ x: Manifest.XSync) -> String? {
+        guard let code = x.lastFailure ?? x.lastError else { return nil }
+        let reason: String = switch code {
+        case "seen_dataless": "iCloud から x-seen.tsv を取り寄せられない (EDEADLK)"
+        case "seen_write": "x-seen.tsv を保存できない"
+        case "seen_read": "x-seen.tsv を読めない"
+        case "config_read": "config/x.yaml を読めない"
+        case "post_write": "投稿を保存できない"
+        case "index_write": "索引を作れない"
+        case "state_write": "同期の状態を保存できない"
+        case "login_required": "再ログインが必要"
+        case "credits": "X の利用残高不足または支出上限"
+        case "rate_limited": "X の回数上限"
+        default: "同期を完了できない"
+        }
+        guard let at = x.lastFailureAt ?? x.lastErrorAt else { return reason }
+        return "\(reason)（\(at)）"
+    }
+
     enum Entry: Hashable {
         case row(String)     // ConflictRow.id
         case copy(String)    // conflicts/ の相対パス

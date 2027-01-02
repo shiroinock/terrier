@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/shiroinock/terrier/cli/internal/index"
@@ -90,12 +91,9 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 	if st, err := os.Stat(o.Root); err != nil || !st.IsDir() {
 		return nil, fmt.Errorf("置き場 %s が開けない(iCloud がまだ無い・パスの打ち間違い?)。作らずに止める", o.Root)
 	}
-	cfg, warn, err := LoadConfig(o.Root)
-	if err != nil {
-		return nil, err
-	}
+	cfg, warn, configErr := LoadConfig(o.Root)
 	res := &Result{Warnings: warn, Budget: cfg.DailyBudget}
-	if !cfg.On() {
+	if configErr == nil && !cfg.On() {
 		res.Disabled = true
 		return res, nil
 	}
@@ -120,6 +118,23 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		return nil, err
 	}
 	st.rollover(now)
+	// 台帳を読めないときも、ロックを放す前に失敗を記録する。
+	fail := func(stop, reason string, cause error) error {
+		if o.DryRun || st.UserID == "" {
+			return cause
+		}
+		st.record(now, stop, reason, 0)
+		serr := saveState(o.StateDir, o.Root, st)
+		if serr != nil {
+			st.LastError, st.LastFailure = StopError, "state_write"
+		}
+		merr := index.WriteXStatus(o.Root, st.manifest(o.Root, cfg.DailyBudget))
+		return errors.Join(cause, serr, merr)
+	}
+	if configErr != nil {
+		cfg.DailyBudget = 0 // 未検証の値は共有しない
+		return nil, fail(StopError, "config_read", configErr)
+	}
 	res.Used, res.BackfillDone = st.Used(), st.BackfillDone
 	if st.UserID == "" {
 		return nil, errors.New("X にログインしていない。terrier x login を流す")
@@ -130,14 +145,16 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 			// posts written before the login ran out are still waiting for their index
 			if _, ierr := index.Build(index.Options{Root: o.Root, StateDir: o.StateDir}); ierr == nil {
 				st.IndexPending = false
-				_ = saveState(o.StateDir, o.Root, st)
 			}
 		}
-		return res, nil
+		return res, fail(StopLoginRequired, StopLoginRequired, nil)
 	}
 	seen, err := xseen.Load(o.Root)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, syscall.EDEADLK) {
+			return nil, fail(StopError, "seen_dataless", err)
+		}
+		return nil, fail(StopError, "seen_read", err)
 	}
 	r := &runner{o: &o, res: res, st: &st, seen: seen, cfg: cfg, now: now, keys: map[string]bool{}, per: max(perPost, st.PerPost)}
 	for _, k := range st.Keys {
@@ -147,6 +164,8 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		r.plan()
 		return res, nil
 	}
+	// 台帳の読み取りまたは保存が成功した時点の件数だけを使う。
+	st.LastTotal = new(seen.Len())
 	err = r.run(ctx)
 	if err != nil && res.Stopped == "" {
 		res.Stopped = StopError
@@ -157,11 +176,7 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		st.PerPost = r.obs // what this run saw: one odd page does not shrink the pages for good
 	}
 	st.LastRun, st.LastCreated, st.LastMerged = stamp(now), res.Created, res.Merged
-	if res.Stopped == "" || res.Stopped == StopBudget {
-		st.LastError, st.LastErrorAt = "", ""
-	} else {
-		st.LastError, st.LastErrorAt = res.Stopped, stamp(now)
-	}
+	stop, reason := r.outcome()
 	res.BackfillDone = st.BackfillDone
 	// an index for what was written, or the first one (the manifest is where the app reads the state of
 	// the sync). An index held back for being too soon after the last one is made at the next run.
@@ -177,15 +192,26 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 		case ierr != nil:
 			o.logf("索引を作れない: %v", ierr)
 			st.IndexPending = true
+			if reason == "" && res.Pages > 0 {
+				stop, reason = StopError, "index_write"
+				res.Stopped = stop
+				err = fmt.Errorf("索引を作れない: %w", ierr)
+			}
 		default:
 			st.IndexPending = wrote && !ir.Published
 		}
 	}
-	if serr := r.persist(); serr != nil && err == nil {
-		err = serr
+	previous := st.Health
+	st.record(o.now(), stop, reason, res.Pages)
+	if serr := r.persist(); serr != nil {
+		if res.Pages > 0 || reason != "" {
+			st.Health = previous
+			st.record(o.now(), StopError, "state_write", 0)
+		}
+		res.Stopped = StopError
+		err = errors.Join(err, serr)
 	}
-	ms := ManifestStatus{Connected: true, LoginRequired: st.LoginRequired, LastRun: st.LastRun, Created: res.Created, Merged: res.Merged,
-		Used: res.Used, Budget: cfg.DailyBudget, BackfillDone: st.BackfillDone, Total: seen.Len(), LastError: st.LastError, LastErrorAt: st.LastErrorAt, LastRescan: st.LastRescan, RescanHeld: heldPosts(st)}
+	ms := st.manifest(o.Root, cfg.DailyBudget)
 	if merr := index.WriteXStatus(o.Root, ms); merr != nil {
 		o.logf("manifest に書けない: %v", merr)
 	}
@@ -196,18 +222,31 @@ func Sync(ctx context.Context, o Options) (*Result, error) {
 
 // runner is one run of Sync.
 type runner struct {
-	o     *Options
-	res   *Result
-	st    *State
-	seen  *xseen.Set
-	cfg   Config
-	now   time.Time
-	keys  map[string]bool
-	per   int // resources a post costs (the most seen so far, at least perPost): the page is sized by it
-	obs   int // the most seen in this run (kept for the next run)
-	lib   *ingest.Library
-	colls []string
-	sess  *session
+	o            *Options
+	res          *Result
+	st           *State
+	seen         *xseen.Set
+	cfg          Config
+	now          time.Time
+	keys         map[string]bool
+	per          int // resources a post costs (the most seen so far, at least perPost): the page is sized by it
+	obs          int // the most seen in this run (kept for the next run)
+	lib          *ingest.Library
+	colls        []string
+	sess         *session
+	writeFailure string
+}
+
+// 途中で投稿を保存できなくても、その後に止まった理由を優先する。
+func (r *runner) outcome() (string, string) {
+	stop := r.res.Stopped
+	if r.writeFailure != "" {
+		return StopError, r.writeFailure
+	}
+	if stop == StopBudget {
+		return "", ""
+	}
+	return stop, stop
 }
 
 // persist writes the state: the resources counted today, and where the backfill stands. It is done after
@@ -217,7 +256,11 @@ func (r *runner) persist() error {
 	for k := range r.keys {
 		r.st.Keys = append(r.st.Keys, k)
 	}
-	return saveState(r.o.StateDir, r.o.Root, *r.st)
+	err := saveState(r.o.StateDir, r.o.Root, *r.st)
+	if err != nil {
+		r.writeFailure = "state_write"
+	}
+	return err
 }
 
 // checkDay starts a new count when the UTC day turned while the run was going. It is looked at before
@@ -327,6 +370,11 @@ func (r *runner) stop(ctx context.Context, err error) error {
 	case ctx.Err() != nil:
 		res.Stopped = StopError
 		return ctx.Err()
+	case errors.Is(err, errPartialPage):
+		r.writeFailure = "post_write"
+		res.Stopped = StopError
+		r.o.logf("X の読み込みを止めた: %v", err)
+		return nil
 	case errors.Is(err, errLoginRequired) || (errors.As(err, &xe) && xe.Rejected()):
 		res.Stopped = StopLoginRequired
 		r.st.LoginRequired = true
@@ -444,8 +492,10 @@ func (r *runner) page(ctx context.Context, size int, token string, fromBackfill 
 		}
 	}
 	if serr := r.seen.Save(); serr != nil {
+		r.writeFailure = "seen_write"
 		return "", fresh, known, fmt.Errorf("取り込み済みの控えを書けない: %w", serr)
 	}
+	r.st.LastTotal = new(r.seen.Len())
 	if failed == 0 {
 		r.st.Walked = true // a whole page is taken in: from here on a run reads the newest first, then the backfill
 	}

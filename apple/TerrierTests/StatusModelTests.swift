@@ -5,6 +5,58 @@ import TerrierKit
 
 @MainActor
 final class StatusModelTests: XCTestCase {
+    func testSyncStatus() throws {
+        func read(_ extra: String) throws -> Manifest.XSync? {
+            let json = #"{"version":1,"generation":2,"built_at":"now","counts":{},"files":{}"# + extra + "}"
+            return try JSONDecoder().decode(Manifest.self, from: Data(json.utf8)).x
+        }
+        XCTAssertNil(try read(""))
+        let old = try XCTUnwrap(read(#","x":{"connected":true,"last_run":"yesterday","last_error":"credits"}"#))
+        XCTAssertNil(old.lastSuccess)
+        XCTAssertNil(old.consecutiveFailures)
+        XCTAssertEqual(StatusModel.syncError(old), "X の利用残高不足または支出上限")
+        let x = try XCTUnwrap(read(#","x":{"connected":true,"last_success":"before","consecutive_failures":2,"last_failure":"seen_dataless","last_failure_at":"now"}"#))
+        XCTAssertEqual(x.lastSuccess, "before")
+        XCTAssertEqual(x.consecutiveFailures, 2)
+        XCTAssertEqual(StatusModel.syncError(x), "iCloud から x-seen.tsv を取り寄せられない (EDEADLK)（now）")
+    }
+
+    func testSidebarXFailuresAndIngestIssues() throws {
+        // 本文の累計と今回分、受付箱の現在件数と記録値を区別する。
+        let cases: [(x: String, failures: Int, issues: Int)] = [
+            (#"{"connected":true,"consecutive_failures":1}"#, 1, 6),
+            (#"{"connected":true,"consecutive_failures":7}"#, 7, 6),
+            (#"{"connected":false,"consecutive_failures":7}"#, 0, 5),
+            (#"{"connected":true,"last_error":"credits"}"#, 0, 5),
+            (#"{"connected":true,"consecutive_failures":0,"last_failure":"timeout"}"#, 0, 5),
+            (#"{"connected":true,"consecutive_failures":-2}"#, 0, 5),
+            ("null", 0, 5)
+        ]
+        for row in cases {
+            let json = """
+            {"version":1,"generation":2,"built_at":"now","counts":{},"files":{},
+             "ingest":{"capture_failed_total":3,"capture_failed_this_run":1,"inbox_failed":9},
+             "x":\(row.x)}
+            """
+            let manifest = try JSONDecoder().decode(Manifest.self, from: Data(json.utf8))
+            XCTAssertEqual(StatusModel.xFailureCount(manifest), row.failures, row.x)
+            XCTAssertEqual(StatusModel.ingestIssueCount(manifest, inboxFailed: 2), row.issues, row.x)
+        }
+    }
+
+    func testSidebarIngestIssuesWithoutIngestHistory() throws {
+        let json = """
+        {"version":1,"generation":2,"built_at":"now","counts":{},"files":{},
+         "x":{"connected":true,"consecutive_failures":4}}
+        """
+        let manifest = try JSONDecoder().decode(Manifest.self, from: Data(json.utf8))
+        XCTAssertEqual(StatusModel.xFailureCount(manifest), 4)
+        XCTAssertEqual(StatusModel.ingestIssueCount(manifest, inboxFailed: 0), 1)
+        XCTAssertEqual(StatusModel.xFailureCount(nil), 0)
+        XCTAssertEqual(StatusModel.ingestIssueCount(nil, inboxFailed: 3), 3)
+        XCTAssertEqual(StatusModel.ingestIssueCount(nil, inboxFailed: 0), 0)
+    }
+
     var root: URL!
 
     override func setUpWithError() throws {
